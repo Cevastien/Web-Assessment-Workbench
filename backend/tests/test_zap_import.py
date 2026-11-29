@@ -52,6 +52,8 @@ class ZapImportTests(unittest.TestCase):
 
         with self.assertRaises(Exception):
             verify_finding(finding.id, VerificationRequest(verification="confirmed"), self.session)
+        finding.ai_analysis = {"provider": "test", "result": {"explanation": "Reviewed"}}
+        self.session.commit()
         decision = verify_finding(finding.id, VerificationRequest(
             verification="confirmed", assessor_severity="medium", comment="Evidence reviewed."
         ), self.session)
@@ -88,10 +90,12 @@ class ZapImportTests(unittest.TestCase):
                  "instances":[{"uri":"https://93.184.216.34/app/home"}]}]}]}
         import_zap(self.target.id, UploadFile(filename="zap.json", file=io.BytesIO(json.dumps(report).encode())), self.session)
         finding = self.session.scalars(select(Finding)).one()
+        finding.ai_analysis = {"provider": "test", "result": {"explanation": "Reviewed"}}
+        self.session.commit()
         result = verify_finding_api(finding.id, ApiVerificationRequest(action="Confirm", severity_override="High"), self.session)
         self.assertEqual(result["message"], "Finding confirmed")
         self.assertEqual(result["finding"]["status"], "Confirmed")
-        self.assertEqual(result["finding"]["severity_override"], "high")
+        self.assertIsNone(result["finding"]["severity_override"])
 
 if __name__ == "__main__":
     unittest.main()

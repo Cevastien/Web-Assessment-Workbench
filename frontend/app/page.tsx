@@ -28,6 +28,26 @@ import {
 const API = "/backend";
 const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 const DEMO_STORAGE_KEY = "web-assessment-workbench-demo-v1";
+const AI_PROVIDER_SESSION_KEY = "web-assessment-ai-provider-v1";
+const GEMINI_KEY_SESSION_KEY = "web-assessment-gemini-key-v1";
+
+function aiAnalysisRequestOptions(): RequestInit {
+  try {
+    if (window.sessionStorage.getItem(AI_PROVIDER_SESSION_KEY) === "gemini") {
+      const apiKey = window.sessionStorage.getItem(GEMINI_KEY_SESSION_KEY)?.trim();
+      if (!apiKey) throw new Error("Gemini is selected, but its key is missing from this tab. Re-enter it in Settings and save.");
+      return {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "gemini", api_key: apiKey }),
+      };
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Gemini is selected")) throw error;
+    throw new Error("This browser blocked the saved AI choice. Re-enter the provider settings in this tab and save.");
+  }
+  return { method: "POST" };
+}
 
 const nav = [
   { label: "Dashboard", icon: IconLayoutDashboard },
@@ -183,6 +203,10 @@ export default function Home() {
   const [assessmentSearch, setAssessmentSearch] = useState("");
   const [assessmentFilter, setAssessmentFilter] = useState("All");
   const [settingsView, setSettingsView] = useState("Target & scope");
+  const [aiProviderChoice, setAiProviderChoice] = useState<"qwen" | "gemini">("qwen");
+  const [geminiApiKey, setGeminiApiKey] = useState("");
+  const [aiSettingsReady, setAiSettingsReady] = useState(false);
+  const [aiSettingsVersion, setAiSettingsVersion] = useState(0);
   const [selectedFindingId, setSelectedFindingId] = useState("");
   const [deleteAuditTarget, setDeleteAuditTarget] = useState<Scan | null>(null);
   const [aiRunningIds, setAiRunningIds] = useState<string[]>([]);
@@ -259,6 +283,18 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    try {
+      const provider = window.sessionStorage.getItem(AI_PROVIDER_SESSION_KEY);
+      setAiProviderChoice(provider === "gemini" ? "gemini" : "qwen");
+      setGeminiApiKey(window.sessionStorage.getItem(GEMINI_KEY_SESSION_KEY) ?? "");
+    } catch {
+      setAiProviderChoice("qwen");
+    } finally {
+      setAiSettingsReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
     void loadWorkspace().catch(() => {
       setNoticeError(true);
       setNotice("Could not load assessments from the API. Refresh to try again.");
@@ -277,7 +313,7 @@ export default function Home() {
   }, [scans]);
 
   useEffect(() => {
-    if (DEMO_MODE) return;
+    if (DEMO_MODE || !aiSettingsReady) return;
     const pending = findings.filter((item) => !item.ai_analysis && !attemptedAiIds.current.has(item.id));
     if (!pending.length) return;
     pending.forEach((item) => attemptedAiIds.current.add(item.id));
@@ -288,7 +324,7 @@ export default function Home() {
       for (const item of pending) {
         setAiRunningIds((ids) => [...ids, item.id]);
         try {
-          const response = await fetch(`${API}/findings/${item.id}/analyze`, { method: "POST" });
+          const response = await fetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions());
           const result = await readApiJson(response);
           if (!response.ok) throw new Error(result.detail || "Automatic AI analysis failed");
           setFindings((rows) => rows.map((row) => row.id === item.id ? result as Finding : row));
@@ -297,7 +333,7 @@ export default function Home() {
           failure = error instanceof Error ? error.message : "Automatic AI analysis failed";
           setAiError(failure);
           setNoticeError(true);
-          setNotice(`Automatic AI analysis stopped: ${failure}`);
+          setNotice(`AI review failed: ${failure}`);
           break;
         } finally {
           setAiRunningIds((ids) => ids.filter((id) => id !== item.id));
@@ -308,7 +344,7 @@ export default function Home() {
         setNotice(`AI analyzed ${analyzed} finding${analyzed === 1 ? "" : "s"}. Review evidence before confirming.`);
       }
     })();
-  }, [findings]);
+  }, [findings, aiSettingsReady, aiSettingsVersion]);
 
   useEffect(() => {
     if (!processingScanId || !processingDataReady || !scans.some((scan) => scan.id === processingScanId)) return;
@@ -541,21 +577,43 @@ export default function Home() {
     }
   }
 
-  async function retryQwenAnalysis(item: Finding) {
+  function saveAiProviderSettings() {
+    if (aiProviderChoice === "gemini" && !geminiApiKey.trim()) {
+      setNoticeError(true);
+      setNotice("Enter a Gemini API key before saving this choice.");
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(AI_PROVIDER_SESSION_KEY, aiProviderChoice);
+      if (aiProviderChoice === "gemini") window.sessionStorage.setItem(GEMINI_KEY_SESSION_KEY, geminiApiKey.trim());
+      else window.sessionStorage.removeItem(GEMINI_KEY_SESSION_KEY);
+      findings.filter((finding) => !finding.ai_analysis).forEach((finding) => attemptedAiIds.current.delete(finding.id));
+      setAiError("");
+      setAiSettingsVersion((version) => version + 1);
+      setAiSettingsReady(true);
+      setNoticeError(false);
+      setNotice(aiProviderChoice === "gemini" ? "Gemini is selected for this browser session. New AI reviews will use Gemini." : "Qwen is selected. New AI reviews will use the backend’s configured Qwen service.");
+    } catch {
+      setNoticeError(true);
+      setNotice("This browser could not save the AI choice for this session.");
+    }
+  }
+
+  async function analyzeFinding(item: Finding) {
     setAiError("");
     setNotice("");
     setNoticeError(false);
     setAiRunningIds((ids) => ids.includes(item.id) ? ids : [...ids, item.id]);
     try {
-      const response = await fetch(`${API}/findings/${item.id}/analyze`, { method: "POST" });
+      const response = await fetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions());
       const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.detail || "Qwen analysis failed");
+      if (!response.ok) throw new Error(data.detail || "AI analysis failed");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
-      setNotice("Qwen analysis is ready. Check the evidence and suggested fix before confirming the finding.");
+      setNotice(`${data.ai_analysis?.provider ?? "AI analysis"} is ready. Check the evidence and suggested fix before confirming the finding.`);
     } catch (error) {
-      const message = error instanceof TypeError ? "Could not reach the AI service. Check the backend connection and retry." : error instanceof Error ? error.message : "Qwen analysis failed.";
+      const message = error instanceof TypeError ? "Could not reach the AI service. Check the backend connection and retry." : error instanceof Error ? error.message : "AI analysis failed.";
       setAiError(message);
-      setNotice(message);
+      setNotice(`AI review failed: ${message}`);
       setNoticeError(true);
     } finally {
       setAiRunningIds((ids) => ids.filter((id) => id !== item.id));
@@ -704,10 +762,10 @@ export default function Home() {
       <div className="finding-head"><div><span className="eyebrow">SCANNER OBSERVATION · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification.replace("_", " ")}</span></div>
       <p className="finding-url">{item.url}</p>
       <div className="finding-meta"><span>Scanner’s original label: <b>{item.scanner_severity}</b></span></div>
-      {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-analysis-title"><div><div className="eyebrow">QWEN REVIEW</div><h3>{ai?.suggested_severity ?? "Risk level unavailable"}</h3></div><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>{(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div><p>{ai?.explanation}</p><p><b>Why this could matter:</b> {ai?.why_it_matters}</p><p><b>What could happen:</b> {ai?.possible_impact}</p><p><b>Why Qwen chose this risk level:</b> {ai?.reasoning}</p><p><b>How strong the evidence is:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Parts of the page involved:</b> {ai?.affected_parameters?.join(", ")}</p>}{actionSection("Check whether this is a real issue", ai?.investigation_steps)}{ai?.remediation && <p><b>Suggested fix:</b> {ai.remediation}</p>}{actionSection("Steps for the website developer", ai?.fix_steps)}{actionSection("Check that the fix worked", ai?.verification_steps)}{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on security check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}<small>AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()}</small></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI REVIEW NOT READY</div><p>{aiRunningIds.includes(item.id) ? "The assistant is reviewing this alert…" : "We couldn’t get an AI review yet. This alert has not been assessed, and no AI repair instructions are available. You can leave it for later; confirmation stays unavailable until the review is complete."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void retryQwenAnalysis(item)}>Try AI review again</button>}{Boolean(aiError) && <details className="technical-details"><summary>Technical details</summary><p>{aiError}</p></details>}</section>}
+      {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-analysis-title"><div><div className="eyebrow">AI REVIEW · {item.ai_analysis.provider}</div><h3>{ai?.suggested_severity ?? "Risk level unavailable"}</h3></div><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>{(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div><p>{ai?.explanation}</p><p><b>Why this could matter:</b> {ai?.why_it_matters}</p><p><b>What could happen:</b> {ai?.possible_impact}</p><p><b>Why the AI chose this risk level:</b> {ai?.reasoning}</p><p><b>How strong the evidence is:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Parts of the page involved:</b> {ai?.affected_parameters?.join(", ")}</p>}{actionSection("Check whether this is a real issue", ai?.investigation_steps)}{ai?.remediation && <p><b>Suggested fix:</b> {ai.remediation}</p>}{actionSection("Steps for the website developer", ai?.fix_steps)}{actionSection("Check that the fix worked", ai?.verification_steps)}{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on security check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}<small>AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()}</small><button className="secondary reanalyze-button" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "AI is reviewing…" : `Re-analyze with ${aiProviderChoice === "gemini" ? "Gemini" : "Qwen"}`}</button></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI REVIEW NOT READY</div><p>{aiRunningIds.includes(item.id) ? "The assistant is reviewing this alert…" : "We couldn’t get an AI review yet. This alert has not been assessed, and no AI repair instructions are available. You can leave it for later; confirmation stays unavailable until the review is complete."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Try AI review again</button>}{Boolean(aiError) && <details className="technical-details"><summary>Technical details</summary><p>{aiError}</p></details>}</section>}
       <details className="technical-details"><summary>Scanner evidence and technical details</summary><div className="evidence-section"><div className="eyebrow">ORIGINAL SCANNER DESCRIPTION</div><p className="finding-description">{plainText(item.description) || "No scanner description was supplied."}</p></div><section className="panel scanner-remediation"><div className="eyebrow">ORIGINAL SCANNER SUGGESTION</div><p>{plainText(item.remediation) || "The scanner did not include a suggested fix."}</p></section><p><b>Observed evidence:</b> {item.evidence || "No evidence supplied."}</p><pre>{JSON.stringify(item.classification, null, 2)}</pre></details>
       <label className="comment-label">Verification notes<textarea rows={2} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Did the evidence and proposed fix match?" /></label>
-      <div className="decision-actions"><span className="ai-auto-status">{item.ai_analysis ? "Your role: verify Qwen’s guidance, then decide" : aiRunningIds.includes(item.id) ? "Qwen is analyzing…" : "Waiting for Qwen analysis"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Keep for review</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Reject finding</button><button className="primary" disabled={!item.ai_analysis} title={!item.ai_analysis ? "Qwen analysis is required before confirmation" : "Confirm after verifying Qwen’s finding and fix"} onClick={() => void decideFinding(item, "confirmed")}>Confirm finding</button></div>
+      <div className="decision-actions"><span className="ai-auto-status">{item.ai_analysis ? "Your role: check the AI’s guidance, then decide" : aiRunningIds.includes(item.id) ? "AI is analyzing…" : "Waiting for AI analysis"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Keep for review</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Reject finding</button><button className="primary" disabled={!item.ai_analysis} title={!item.ai_analysis ? "AI analysis is required before confirmation" : "Confirm after verifying the finding and proposed fix"} onClick={() => void decideFinding(item, "confirmed")}>Confirm finding</button></div>
     </article>;
   }
 
@@ -771,20 +829,21 @@ export default function Home() {
           {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
           {selectedFinding ? <><button className="back-link" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={16} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
             <div className="finding-table-heading"><div><h2>Finding directory</h2><p>{filteredFindings.length} scanner observations · review each instance against its evidence</p></div></div>
-            <div className="table-scroll"><table className="data-table findings-table"><thead><tr><th>Vulnerability</th><th>Qwen severity</th><th>Affected instances</th><th>Affected endpoint</th><th>Evidence</th><th>AI analysis</th><th>Human review</th><th /></tr></thead><tbody>{filteredFindings.map((item) => { const instanceCount = findings.filter((candidate) => candidate.scan_id === item.scan_id && candidate.title === item.title && candidate.category === item.category && candidate.scanner_severity === item.scanner_severity).length; const suggestedSeverity = item.ai_analysis?.result.suggested_severity; const displaySeverity = suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : item.scanner_severity; return <tr key={item.id}><td><b>{item.title}</b><small>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small></td><td><span className={`severity-tag ${displaySeverity.toLowerCase()}`}>{suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : `ZAP: ${item.scanner_severity}`}</span></td><td>{instanceCount}</td><td className="endpoint-cell">{item.url}</td><td className="evidence-cell">{plainText(item.evidence) || "No instance evidence"}</td><td><span className={`ai-state ${item.ai_analysis ? "complete" : aiError ? "unavailable" : ""}`}>{item.ai_analysis ? "Analyzed" : aiRunningIds.includes(item.id) ? "Analyzing" : aiError ? "Unavailable" : "Pending"}</span></td><td><span className={`decision ${item.verification}`}>{item.verification.replace("_", " ")}</span></td><td><button className="table-action" onClick={() => setSelectedFindingId(item.id)}>Review</button></td></tr>; })}</tbody></table></div>
+            <div className="table-scroll"><table className="data-table findings-table"><thead><tr><th>Vulnerability</th><th>AI suggested severity</th><th>Affected instances</th><th>Affected endpoint</th><th>Evidence</th><th>AI analysis</th><th>Human review</th><th /></tr></thead><tbody>{filteredFindings.map((item) => { const instanceCount = findings.filter((candidate) => candidate.scan_id === item.scan_id && candidate.title === item.title && candidate.category === item.category && candidate.scanner_severity === item.scanner_severity).length; const suggestedSeverity = item.ai_analysis?.result.suggested_severity; const displaySeverity = suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : item.scanner_severity; return <tr key={item.id}><td><b>{item.title}</b><small>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small></td><td><span className={`severity-tag ${displaySeverity.toLowerCase()}`}>{suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : `ZAP: ${item.scanner_severity}`}</span></td><td>{instanceCount}</td><td className="endpoint-cell">{item.url}</td><td className="evidence-cell">{plainText(item.evidence) || "No instance evidence"}</td><td><span className={`ai-state ${item.ai_analysis ? "complete" : aiError ? "unavailable" : ""}`}>{item.ai_analysis ? "Analyzed" : aiRunningIds.includes(item.id) ? "Analyzing" : aiError ? "Unavailable" : "Pending"}</span></td><td><span className={`decision ${item.verification}`}>{item.verification.replace("_", " ")}</span></td><td><button className="table-action" onClick={() => setSelectedFindingId(item.id)}>Review</button></td></tr>; })}</tbody></table></div>
           </> : <section className="panel empty-state"><div className="empty-icon"><IconAlertTriangle /></div><h2>{findings.length ? "No findings match these filters" : "No findings imported"}</h2><p>{findings.length ? "Change or clear your filters to see findings." : "Upload a ZAP JSON report to build the review directory."}</p>{!findings.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New assessment</button>}</section>}
         </>}
 
         {section === "Reports" && (scans.length ? <div className="report-list">{scans.map((scan) => { const stats = statsFor(scan); const info = targetFor(scan); return <article className="panel report-row" key={scan.id}><div className="report-icon"><IconFileText /></div><div className="report-main"><b>{info?.name ?? "Assessment report"}</b><p>{scan.source} · {new Date(scan.created_at).toLocaleString()}</p><div className="audit-summary"><span>{scan.findings_count} findings</span><span>{stats.needsReview} needs review</span><span>{stats.rows.filter((item) => item.verification === "confirmed").length} confirmed</span></div></div><div className="report-actions"><a className="secondary" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">Open PDF report</a><button className="clear-audit" onClick={() => setDeleteAuditTarget(scan)}>Clear audit</button></div></article>; })}</div> : <section className="panel empty-state"><div className="empty-icon"><IconFileText /></div><h2>No reports available</h2><p>Import scanner evidence and review findings before opening an assessment report.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New assessment</button></section>)}
 
         {section === "Settings" && <>
-          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Target & scope</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Connected services</button></div>
+          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Target & scope</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI provider</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Connected services</button></div>
           {settingsView === "Target & scope" && <>
             {targets.length > 1 && <label className="target-selector">Selected target<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
             {registered ? <><section className="panel target-card"><div className="target-card-head"><div className="target-symbol"><IconGlobe /></div><div><h2>{registered.name}</h2><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><span className="status connected"><i />Authorization recorded</span></div><div className="target-details">{!DEMO_MODE && <div><b>AUTHORIZED CONTACT</b><span>{registered.owner_contact}</span></div>}{registered.application_description && <div><b>APPLICATION</b><span>{registered.application_description}</span></div>}<div><b>IN-SCOPE URLS</b><span>{registered.in_scope.join(", ")}</span></div>{registered.out_of_scope.length > 0 && <div><b>OUT-OF-SCOPE URLS</b><span>{registered.out_of_scope.join(", ")}</span></div>}</div><div className="target-callout"><IconLock size={15} />Uploaded observations outside the saved scope are excluded from this workspace.</div></section>
               <section className="panel directory-panel"><div className="directory-heading"><div><h2>Finding path directory</h2><p>Report URLs with imported findings and assessor review status.</p></div></div>{(() => { const directory = new Map<string, Finding[]>(); findings.forEach((item) => { const path = endpointPath(item.url); directory.set(path, [...(directory.get(path) ?? []), item]); }); const rows = [...directory.entries()].sort(([a], [b]) => a.localeCompare(b)); return rows.length ? <div className="directory-list">{rows.map(([path, items]) => <article className="directory-row" key={path}><div className="directory-path"><a href={items[0].url} target="_blank" rel="noreferrer">{path}</a><small>Seen in {new Set(items.map((item) => item.scan_id)).size} imported report(s)</small></div><span className="directory-count">{items.length} finding instances</span><span className="directory-count">{items.filter((item) => item.ai_analysis).length} AI analyses</span><span className="directory-count">{items.filter((item) => item.verification !== "needs_review").length} human reviewed</span><button className="secondary" onClick={() => { setFindingPathFilter(path); setSection("Vulnerability Findings"); }}>Review</button></article>)}</div> : <p className="directory-empty">Imported report URLs will appear here after your first assessment.</p>; })()}</section></> : <section className="panel empty-state"><div className="empty-icon"><IconGlobe /></div><h2>No targets registered</h2><p>Register a target, confirm authorization, and define its scope before importing a report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Register target</button></section>}
           </>}
           {settingsView === "Connected services" && <><div className="service-toolbar"><p>Live health checks refresh every 15 seconds.</p><button className="secondary" onClick={() => void refreshHealth()}><IconRefresh size={15} /> Refresh status</button></div><div className="service-grid">{services.map((service) => { const value = health?.services[service.key]; return <article className="service" key={service.key}><service.icon size={18} /><div className="servicetext"><b>{service.name}</b><small>{value?.detail ?? "Checking connection…"}</small></div><span className={`status ${value?.status ?? "starting"}`}><i />{value?.status === "ready" ? "Ready for JSON Import" : value?.status ?? "starting"}</span></article>; })}</div><div className="footnote"><IconLock size={16} /><span>A connected status reflects the API health response; it does not guarantee that every model request will succeed.</span></div></>}
+          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Choose which AI reviews findings</h2><p>Qwen stays available as the default. Choose Gemini for this browser session whenever you want to use your own Google AI Studio key.</p><label>AI provider<select value={aiProviderChoice} onChange={(event) => setAiProviderChoice(event.target.value as "qwen" | "gemini")}><option value="qwen">Qwen · current backend setup</option><option value="gemini">Google Gemini</option></select></label>{aiProviderChoice === "gemini" && <label>Google AI Studio API key<input type="password" autoComplete="off" spellCheck={false} value={geminiApiKey} onChange={(event) => setGeminiApiKey(event.target.value)} placeholder="Paste your Gemini API key" /><small><a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer">Get an API key from Google AI Studio</a></small></label>}<div className="ai-key-privacy"><IconLock size={16} /><span>{aiProviderChoice === "gemini" ? "The key is kept in this browser tab session and sent to the backend only when you request analysis. It is not saved with findings or in the database. Google's free Gemini API tier may use submitted prompts to improve its services; avoid sending confidential scan data through that tier." : "Selecting Qwen uses the provider already configured on the backend. On Render this is Hugging Face; in the local Docker setup it is Ollama."}</span></div><button className="primary" disabled={!aiSettingsReady} onClick={saveAiProviderSettings}>Save AI choice</button><p className="ai-provider-note">Changing providers affects new reviews. To replace an existing result, open the finding and choose “Re-analyze.” The previous AI result will be replaced.</p></section>}
         </>}
       </div>
     </main>
