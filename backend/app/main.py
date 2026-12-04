@@ -92,8 +92,8 @@ class ApiVerificationRequest(BaseModel):
     severity_override: str | None = Field(default=None, pattern="^(High|Medium|Low|Info)$")
 
 class AiAnalysisRequest(BaseModel):
-    provider: str | None = Field(default=None, pattern="^(huggingface|gemini)$")
-    # Gemini credentials are accepted per request and are never written to the DB.
+    provider: str | None = Field(default=None, pattern="^(huggingface|gemini|groq)$")
+    # User-supplied provider credentials are accepted per request and never written to the DB.
     api_key: str | None = Field(default=None, min_length=1, max_length=512)
 
 def redact_sensitive_text(value: str) -> str:
@@ -622,13 +622,14 @@ async def analyze_finding(finding_id: str, request: AiAnalysisRequest | None = B
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
     ai_provider = (request.provider if request and request.provider else os.getenv("AI_PROVIDER", "ollama")).lower()
-    gemini_api_key = request.api_key.strip() if request and request.api_key else ""
+    provider_api_key = request.api_key.strip() if request and request.api_key else ""
     if ai_provider == "huggingface" and not os.getenv("HF_TOKEN", ""):
         raise HTTPException(status_code=503, detail="Hugging Face is not configured. Add HF_TOKEN to the backend environment and restart the app.")
-    if ai_provider == "gemini" and not gemini_api_key:
-        raise HTTPException(status_code=400, detail="Add your Gemini API key in Settings before requesting an AI review.")
-    if ai_provider not in {"ollama", "huggingface", "gemini"}:
-        raise HTTPException(status_code=503, detail="Choose Qwen or Gemini as the AI provider.")
+    if ai_provider in {"gemini", "groq"} and not provider_api_key:
+        provider_label = "Gemini" if ai_provider == "gemini" else "Groq"
+        raise HTTPException(status_code=400, detail=f"Add your {provider_label} API key in Settings before requesting an AI review.")
+    if ai_provider not in {"ollama", "huggingface", "gemini", "groq"}:
+        raise HTTPException(status_code=503, detail="Choose Qwen, Gemini, or Groq as the AI provider.")
     scan = db.get(Scan, finding.scan_id)
     target = db.get(Target, scan.target_id) if scan else None
     observation = {
@@ -707,12 +708,12 @@ async def analyze_finding(finding_id: str, request: AiAnalysisRequest | None = B
                     suffix = f": {provider_error}" if provider_error else ""
                     raise HTTPException(status_code=502, detail=f"Hugging Face inference request failed (HTTP {response.status_code}){suffix}")
                 content = response.json()["choices"][0]["message"]["content"]
-            else:
+            elif ai_provider == "gemini":
                 provider_name = "Google Gemini"
                 model_name = "gemini-3.1-flash-lite"
                 response = await client.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
-                    headers={"x-goog-api-key": gemini_api_key, "Content-Type": "application/json"},
+                    headers={"x-goog-api-key": provider_api_key, "Content-Type": "application/json"},
                     json={
                         "systemInstruction": {"parts": [{"text": system}]},
                         "contents": [{"role": "user", "parts": [{"text": json.dumps(observation, ensure_ascii=False)}]}],
@@ -724,7 +725,7 @@ async def analyze_finding(finding_id: str, request: AiAnalysisRequest | None = B
                         provider_error = response.json().get("error", {}).get("message", "")
                     except (ValueError, AttributeError):
                         provider_error = ""
-                    provider_error = redact_sensitive_text(str(provider_error))[:240]
+                    provider_error = redact_sensitive_text(str(provider_error)).replace(provider_api_key, "[REDACTED]")[:240]
                     if response.status_code == 429:
                         hint = "Gemini's free request limit was reached. Wait for the quota to reset or check Google AI Studio usage."
                     elif response.status_code in {400, 403}:
@@ -741,6 +742,39 @@ async def analyze_finding(finding_id: str, request: AiAnalysisRequest | None = B
                     block_reason = response_data.get("promptFeedback", {}).get("blockReason")
                     suffix = f" Google blocked this request ({block_reason})." if block_reason else ""
                     raise HTTPException(status_code=502, detail=f"Gemini returned no analysis text.{suffix} Try again or check the key's quota and model access.")
+            else:
+                provider_name = "Groq"
+                model_name = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+                response = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": "Bearer " + provider_api_key, "Content-Type": "application/json"},
+                    json={
+                        "model": model_name,
+                        "messages": messages,
+                        "temperature": 0.2,
+                        "max_completion_tokens": 1300,
+                        "response_format": {"type": "json_object"},
+                    },
+                )
+                if not response.is_success:
+                    try:
+                        provider_error_data = response.json()
+                        provider_error = provider_error_data.get("error", {}).get("message", "") if isinstance(provider_error_data, dict) else ""
+                    except (ValueError, AttributeError):
+                        provider_error = ""
+                    provider_error = redact_sensitive_text(str(provider_error)).replace(provider_api_key, "[REDACTED]")[:240]
+                    if response.status_code == 429:
+                        hint = "Groq's request limit was reached. Wait and retry or check your Groq account limits."
+                    elif response.status_code in {400, 401, 403}:
+                        hint = "Check that the Groq API key is valid and the selected model is available to your account."
+                    else:
+                        hint = "Check the Groq service and try again."
+                    suffix = f" Groq says: {provider_error}" if provider_error else ""
+                    raise HTTPException(status_code=502, detail=f"Groq request failed (HTTP {response.status_code}). {hint}{suffix}")
+                try:
+                    content = response.json()["choices"][0]["message"]["content"]
+                except (KeyError, IndexError, TypeError):
+                    raise HTTPException(status_code=502, detail="Groq returned no analysis text. Check the model response and retry.")
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
         model_analysis = json.loads(content)
         if not isinstance(model_analysis, dict):
