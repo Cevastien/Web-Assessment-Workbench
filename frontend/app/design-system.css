@@ -552,19 +552,23 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .report-summary-note { margin-top: 12px; font-size: 11px; }
 .result-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .groq-onboarding-backdrop { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; overflow-y: auto; padding: var(--space-6); background: var(--overlay); }
-.groq-onboarding-dialog { width: min(680px, 100%); max-height: calc(100dvh - 48px); overflow-y: auto; padding: var(--space-6); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); color: var(--text); }
+.groq-onboarding-dialog { width: min(760px, 100%); max-height: calc(100dvh - 48px); overflow-y: auto; padding: var(--space-6); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); color: var(--text); }
 .groq-onboarding-dialog h2 { margin: var(--space-1) 0 var(--space-2); color: var(--text); font-size: 24px; letter-spacing: -.03em; }
 .groq-onboarding-dialog > p { color: var(--text-muted); font-size: 14px; line-height: 1.55; }
-.groq-setup-steps { display: grid; gap: var(--space-3); margin: var(--space-5) 0; }
+.groq-setup-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin: var(--space-5) 0; }
 .groq-setup-steps article { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); }
+.groq-setup-steps article:nth-child(3) { grid-column: 1 / -1; }
 .groq-setup-steps article > b { color: var(--text); font-size: 14px; }
 .groq-setup-steps article > p { margin: var(--space-1) 0 var(--space-2); color: var(--text-muted); font-size: 13px; }
+.groq-setup-steps article > p + p { margin-top: var(--space-2); }
 .groq-setup-steps a { color: var(--link); font-size: 13px; font-weight: 600; }
+.groq-setup-steps code { padding: 1px 4px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--text); font: 12px var(--font-mono); }
 .groq-setup-steps label { display: block; margin-top: var(--space-3); color: var(--text-muted); font-size: 12px; }
 .groq-setup-steps input { display: block; width: 100%; height: 40px; margin-top: var(--space-2); padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface); color: var(--text); font: 14px var(--font-sans); }
 .groq-onboarding-error { margin: 0 0 var(--space-3); padding: var(--space-3); border: 1px solid var(--err-text); border-radius: var(--radius-control); background: var(--err-bg); color: var(--err-text) !important; font-size: 13px !important; }
 .groq-onboarding-continue { width: 100%; min-height: 44px; }
 .groq-onboarding-dialog > .groq-onboarding-privacy { margin-top: var(--space-3); font-size: 12px; }
+.groq-onboarding-dialog > .groq-onboarding-shared-note { margin-top: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text-muted); font-size: 12px; }
 @media (max-width: 720px) {
   .report-severity-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .report-summary-grid { grid-template-columns: 1fr; }
@@ -578,4 +582,6 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
   .groq-onboarding-backdrop { padding: var(--space-3); }
   .groq-onboarding-dialog { max-height: calc(100dvh - 24px); padding: var(--space-4); }
   .groq-onboarding-dialog h2 { font-size: 21px; }
+  .groq-setup-steps { grid-template-columns: 1fr; }
+  .groq-setup-steps article:nth-child(3) { grid-column: auto; }
 }
