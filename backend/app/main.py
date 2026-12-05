@@ -85,7 +85,9 @@ def session_identity(token: str | None, config) -> dict | None:
 
 @app.middleware("http")
 async def require_login(request: Request, call_next):
-    if request.method == "OPTIONS" or request.url.path in {"/auth/session", "/auth/logout", "/auth/google/session"}:
+    if request.method == "OPTIONS" or request.url.path in {
+        "/health", "/api/health", "/auth/session", "/auth/logout", "/auth/google/session"
+    }:
         response = await call_next(request)
         if request.url.path.startswith("/auth/"):
             response.headers["Cache-Control"] = "no-store"
