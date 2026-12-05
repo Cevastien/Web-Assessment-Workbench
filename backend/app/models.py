@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from .database import Base
 
@@ -45,23 +45,6 @@ class ActivityEvent(Base):
     target_name: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     target_url: Mapped[str] = mapped_column(String(2048), default="", nullable=False)
     details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
-
-class PracticeAssignment(Base):
-    __tablename__ = "practice_assignments"
-    __table_args__ = (UniqueConstraint("scan_id", "vulnerability_type", name="uq_practice_scan_vulnerability"),)
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id"), nullable=False)
-    vulnerability_type: Mapped[str] = mapped_column(String(500), nullable=False)
-    presenter_email: Mapped[str] = mapped_column(String(320), nullable=False)
-    presenter_surname: Mapped[str] = mapped_column(String(100), nullable=False)
-    assigned_by_email: Mapped[str] = mapped_column(String(320), nullable=False)
-    assigned_by_surname: Mapped[str] = mapped_column(String(100), nullable=False)
-    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    conducted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    conducted_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
-    conducted_by_surname: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    final_candidate: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
 
 class Finding(Base):

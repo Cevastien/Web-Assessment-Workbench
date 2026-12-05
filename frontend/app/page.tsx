@@ -99,6 +99,7 @@ type Finding = {
   verification: string;
   assessor_severity: string | null;
   assessor_comment: string;
+  verified_at?: string | null;
   ai_analysis?: {
     provider: string;
     model: string;
@@ -154,13 +155,6 @@ type ActivityEvent = {
   scan_id: string | null; finding_id: string | null; finding_title: string;
   target_name: string; target_url: string; details: Record<string, unknown>; created_at: string | null;
 };
-type WorkspaceMember = { email: string; surname: string };
-type PracticeAssignment = {
-  id: string; scan_id: string; vulnerability_type: string; presenter_email: string; presenter_surname: string;
-  assigned_by_email: string; assigned_by_surname: string; scheduled_for: string | null; conducted_at: string | null;
-  conducted_by_email: string | null; conducted_by_surname: string | null; final_candidate: boolean; created_at: string | null;
-};
-type PracticeDraft = { presenter_email: string; scheduled_for: string; final_candidate: boolean };
 type DemoState = { targets: RegisteredTarget[]; findings: Finding[]; scans: Scan[] };
 type AssessmentStatus = "Processing" | "Needs Review" | "Completed" | "Failed";
 
@@ -322,9 +316,6 @@ export default function Home() {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
   const [activities, setActivities] = useState<ActivityEvent[]>([]);
-  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMember[]>([]);
-  const [practiceAssignments, setPracticeAssignments] = useState<PracticeAssignment[]>([]);
-  const [practiceDrafts, setPracticeDrafts] = useState<Record<string, PracticeDraft>>({});
   const [userSurname, setUserSurname] = useState("");
   const [findingPathFilter, setFindingPathFilter] = useState("");
   const [findingScanFilter, setFindingScanFilter] = useState("");
@@ -472,7 +463,7 @@ export default function Home() {
       try { window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY); } catch { /* Continue clearing the signed-in workspace. */ }
       try { [SETUP_DONE_SESSION_KEY, SETUP_STEP_SESSION_KEY, "web-assessment-zap-installed", "web-assessment-test-authorized", "web-assessment-zap-json-ready"].forEach((key) => window.sessionStorage.removeItem(key)); } catch { /* The setup gate will reset on the next sign-in. */ }
       setGroqApiKey(""); setGroqSetupComplete(false);
-      setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setWorkspaceMembers([]); setPracticeAssignments([]); setPracticeDrafts({}); setUserSurname("");
+      setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setUserSurname("");
       setTargets([]); setScans([]); setFindings([]); setRegistered(null); setHealth(null);
     };
     window.addEventListener("assessment-session-expired", expired);
@@ -484,7 +475,7 @@ export default function Home() {
     try { window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY); } catch { /* The key remains tab-scoped if browser storage is unavailable. */ }
     try { [SETUP_DONE_SESSION_KEY, SETUP_STEP_SESSION_KEY, "web-assessment-zap-installed", "web-assessment-test-authorized", "web-assessment-zap-json-ready"].forEach((key) => window.sessionStorage.removeItem(key)); } catch { /* Clear setup state on the next sign-in. */ }
     setGroqApiKey(""); setGroqSetupComplete(false);
-    setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setWorkspaceMembers([]); setPracticeAssignments([]); setPracticeDrafts({}); setUserSurname("");
+    setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setUserSurname("");
     setAuthenticated(false);
     setTargets([]); setScans([]); setFindings([]);
   }
@@ -525,19 +516,17 @@ export default function Home() {
       setScans(state.scans);
       return;
     }
-    const [targetResponse, scanResponse, findingResponse, activityResponse, practiceResponse] = await Promise.all([
+    const [targetResponse, scanResponse, findingResponse, activityResponse] = await Promise.all([
       apiFetch(`${API}/targets`),
       apiFetch(`${API}/scans`),
       apiFetch(`${API}/findings`),
       apiFetch(`${API}/activity`).catch(() => null),
-      apiFetch(`${API}/practice-workspace`).catch(() => null),
     ]);
-    const [targetRows, scanRows, findingRows, activityRows, practiceData] = await Promise.all([
+    const [targetRows, scanRows, findingRows, activityRows] = await Promise.all([
       targetResponse.ok ? readApiJson(targetResponse) : [],
       scanResponse.ok ? readApiJson(scanResponse) : [],
       findingResponse.ok ? readApiJson(findingResponse) : [],
       activityResponse?.ok ? readApiJson(activityResponse) : [],
-      practiceResponse?.ok ? readApiJson(practiceResponse) : { members: [], assignments: [] },
     ]);
     setTargets(targetRows as RegisteredTarget[]);
     setRegistered((current) =>
@@ -546,8 +535,6 @@ export default function Home() {
     setScans(scanRows as Scan[]);
     setFindings(findingRows as Finding[]);
     setActivities(activityRows as ActivityEvent[]);
-    setWorkspaceMembers((practiceData.members ?? []) as WorkspaceMember[]);
-    setPracticeAssignments((practiceData.assignments ?? []) as PracticeAssignment[]);
   }
 
   async function refreshActivity() {
@@ -558,55 +545,6 @@ export default function Home() {
     } catch { /* Activity history can refresh on the next workspace load. */ }
   }
 
-  async function refreshPracticeWorkspace() {
-    if (DEMO_MODE) return;
-    try {
-      const response = await apiFetch(`${API}/practice-workspace`);
-      if (!response.ok) return;
-      const data = await readApiJson(response);
-      setWorkspaceMembers((data.members ?? []) as WorkspaceMember[]);
-      setPracticeAssignments((data.assignments ?? []) as PracticeAssignment[]);
-    } catch { /* Practice assignments reload with the workspace on the next visit. */ }
-  }
-
-  function localDateTimeValue(value: string | null | undefined) {
-    if (!value) return "";
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? "" : new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  }
-
-  async function savePracticeAssignment(scanId: string, vulnerabilityType: string) {
-    const key = `${scanId}:${vulnerabilityType}`;
-    const existing = practiceAssignments.find((item) => item.scan_id === scanId && item.vulnerability_type === vulnerabilityType);
-    const draft = practiceDrafts[key] ?? { presenter_email: existing?.presenter_email ?? "", scheduled_for: localDateTimeValue(existing?.scheduled_for), final_candidate: existing?.final_candidate ?? false };
-    if (!draft.presenter_email) { setNoticeError(true); setNotice("Choose a classmate to present this vulnerability first."); return; }
-    try {
-      const response = await apiFetch(`${API}/scans/${scanId}/practice-assignment`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vulnerability_type: vulnerabilityType, presenter_email: draft.presenter_email, scheduled_for: draft.scheduled_for ? new Date(draft.scheduled_for).toISOString() : null, final_candidate: draft.final_candidate }) });
-      const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.detail || "Could not save this assignment.");
-      setNoticeError(false); setNotice(`${vulnerabilityType} assigned for practice.`);
-      await Promise.all([refreshPracticeWorkspace(), refreshActivity()]);
-    } catch (error) { setNoticeError(true); setNotice(error instanceof Error ? error.message : "Could not save this assignment."); }
-  }
-
-  async function markPracticeConducted(assignment: PracticeAssignment) {
-    try {
-      const response = await apiFetch(`${API}/practice-assignments/${assignment.id}/conducted`, { method: "POST" });
-      const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.detail || "Could not record the practice.");
-      setNoticeError(false); setNotice(`Practice recorded at ${new Date(data.conducted_at).toLocaleString()}.`);
-      await Promise.all([refreshPracticeWorkspace(), refreshActivity()]);
-    } catch (error) { setNoticeError(true); setNotice(error instanceof Error ? error.message : "Could not record the practice."); }
-  }
-
-  async function toggleFinalCandidate(assignment: PracticeAssignment) {
-    try {
-      const response = await apiFetch(`${API}/practice-assignments/${assignment.id}/candidate`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ final_candidate: !assignment.final_candidate }) });
-      const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.detail || "Could not update the final pool.");
-      await Promise.all([refreshPracticeWorkspace(), refreshActivity()]);
-    } catch (error) { setNoticeError(true); setNotice(error instanceof Error ? error.message : "Could not update the final pool."); }
-  }
 
   useEffect(() => {
     if (!authenticated) return;
@@ -1031,12 +969,12 @@ export default function Home() {
   };
   const findingsToReview = findings.filter((item) => item.verification === "needs_review").length;
   const confirmedFindings = findings.filter((item) => item.verification === "confirmed").length;
-  const practiceEntries = scans.flatMap((scan) => {
+  const uploaderEvidence = scans.flatMap((scan) => {
     const byTitle = new Map<string, Finding[]>();
     findingsFor(scan.id).forEach((finding) => byTitle.set(finding.title, [...(byTitle.get(finding.title) ?? []), finding]));
-    return [...byTitle.entries()].map(([title, rows]) => ({ scan, title, rows, assignment: practiceAssignments.find((item) => item.scan_id === scan.id && item.vulnerability_type === title) }));
+    return [...byTitle.entries()].map(([title, rows]) => ({ scan, title, rows, confirmedRows: rows.filter((finding) => finding.verification === "confirmed"), pendingRows: rows.filter((finding) => finding.verification === "needs_review") }));
   });
-  const finalPracticeCandidates = practiceEntries.filter((entry) => entry.assignment?.final_candidate);
+  const finalPresentationPool = uploaderEvidence.filter((entry) => entry.confirmedRows.length > 0);
   const filteredAssessments = scans.filter((scan) => {
     const stats = statsFor(scan);
     const query = assessmentSearch.trim().toLowerCase();
@@ -1189,29 +1127,25 @@ export default function Home() {
         </>}
 
         {section === "Pentest activity" && <>
-          <section className="panel activity-intro"><div className="eyebrow">TEAM PRACTICE</div><h2>Assign, practice, shortlist</h2><p>Choose a vulnerability, assign a classmate to present it, set a practice time, then record when the practice happens. Practiced items can be added to the final presentation pool. Older reports may show an unknown uploader; assignments still identify the presenter.</p></section>
-          <div className="sectionrow"><h2>Vulnerabilities to practice</h2><span className="result-count">{practiceEntries.length} items</span></div>
-          {practiceEntries.length ? <div className="practice-list">{practiceEntries.map(({ scan, title, rows, assignment }) => {
-            const key = `${scan.id}:${title}`;
-            const draft = practiceDrafts[key] ?? { presenter_email: assignment?.presenter_email ?? "", scheduled_for: localDateTimeValue(assignment?.scheduled_for), final_candidate: assignment?.final_candidate ?? false };
+          <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Uploads and demonstrated vulnerabilities</h2><p>Reports are attributed automatically to the signed-in uploader. The uploader’s surname comes from their school email. A vulnerability enters the final presentation pool only after an assessor confirms its finding; ZAP detection or AI suggestions alone do not count as proof. Older reports without uploader metadata appear as Unknown.</p></section>
+          <div className="sectionrow"><h2>Vulnerability evidence</h2><span className="result-count">{uploaderEvidence.length} types</span></div>
+          {uploaderEvidence.length ? <div className="evidence-list">{uploaderEvidence.map(({ scan, title, rows, confirmedRows, pendingRows }) => {
+            const confirmedAt = confirmedRows.map((finding) => finding.verified_at).filter((value): value is string => Boolean(value)).sort().at(-1);
             const info = targetFor(scan);
-            const riskOrder: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, informational: 4, info: 4 };
-            const topRisk = [...rows].sort((a, b) => (riskOrder[a.scanner_severity.toLowerCase()] ?? 5) - (riskOrder[b.scanner_severity.toLowerCase()] ?? 5))[0]?.scanner_severity ?? "Informational";
-            return <article className="panel practice-row" key={key}>
-              <div className="practice-vulnerability"><div><h3>{title}</h3><small>{info?.name ?? "Assessment"} · {rows.length} matching finding{rows.length === 1 ? "" : "s"}</small></div><span className={severityChipClass(topRisk)}>{displaySeverityLabel(topRisk)}</span></div>
-              <div className="practice-controls"><label>Presenter<select value={draft.presenter_email} onChange={(event) => setPracticeDrafts((all) => ({ ...all, [key]: { ...draft, presenter_email: event.target.value } }))}><option value="">Choose a classmate</option>{workspaceMembers.map((member) => <option key={member.email} value={member.email}>{member.surname} · {member.email}</option>)}</select></label><label>Practice date and time<input type="datetime-local" value={draft.scheduled_for} onChange={(event) => setPracticeDrafts((all) => ({ ...all, [key]: { ...draft, scheduled_for: event.target.value } }))} /></label><div className="practice-actions"><button className="primary" type="button" disabled={!draft.presenter_email} onClick={() => void savePracticeAssignment(scan.id, title)}>{assignment ? "Save changes" : "Assign practice"}</button>{assignment && !assignment.conducted_at && <button className="secondary" type="button" onClick={() => void markPracticeConducted(assignment)}>Record practice now</button>}{assignment?.conducted_at && <span className="practice-conducted">Practiced {new Date(assignment.conducted_at).toLocaleString()} · recorded by {assignment.conducted_by_surname || "Unknown"}</span>}{assignment && <button className="table-action" type="button" disabled={!assignment.conducted_at} onClick={() => void toggleFinalCandidate(assignment)}>{assignment.final_candidate ? "Remove from final pool" : "Add to final pool"}</button>}</div></div>
-              {assignment && <p className="practice-assignment-note">Assigned to <b>{assignment.presenter_surname}</b> by {assignment.assigned_by_surname}{assignment.scheduled_for ? ` · scheduled ${new Date(assignment.scheduled_for).toLocaleString()}` : " · no practice time set"}</p>}
+            const status = confirmedRows.length ? "Assessor confirmed" : pendingRows.length ? "Needs assessor review" : "Not confirmed";
+            return <article className="panel evidence-row" key={`${scan.id}:${title}`}>
+              <div className="evidence-main"><div><h3>{title}</h3><p>{info?.name === "Contnental" ? "Contnental Fitness Gym" : info?.name ?? "Assessment"} · {rows.length} finding{rows.length === 1 ? "" : "s"}</p></div><span className={`decision ${confirmedRows.length ? "confirmed" : pendingRows.length ? "needs_review" : "rejected"}`}>{status}</span></div>
+              <div className="evidence-meta"><span><b>Uploaded by</b>{scan.uploaded_by_surname || "Unknown"}{scan.uploaded_by_email && <small>{scan.uploaded_by_email}</small>}</span><span><b>Report uploaded</b>{new Date(scan.created_at).toLocaleString()}</span><span><b>Confirmed</b>{confirmedRows.length ? confirmedAt ? new Date(confirmedAt).toLocaleString() : "Confirmed; time unavailable" : "—"}</span></div>
             </article>;
-          })}</div> : <p className="activity-empty-note">Import a ZAP report to list its vulnerabilities here.</p>}
-          <div className="sectionrow activity-history-heading"><h2>Final presentation pool</h2><span className="result-count">{finalPracticeCandidates.length} selected</span></div>
-          {finalPracticeCandidates.length ? <div className="final-pool-list">{finalPracticeCandidates.map(({ scan, title, assignment }) => <div className="final-pool-item" key={assignment!.id}><IconCircleCheck size={17} /><b>{title}</b><span>{targetFor(scan)?.name ?? "Assessment"} · Presenter: {assignment!.presenter_surname}</span></div>)}</div> : <p className="activity-empty-note">Practice a vulnerability first, then add the ones worth presenting to this shortlist.</p>}
-          <div className="sectionrow activity-history-heading"><h2>Uploaded pentests</h2><span className="result-count">{scans.length} reports</span></div>
+          })}</div> : <p className="activity-empty-note">Import a ZAP JSON report to record its uploader and findings.</p>}
+          <div className="sectionrow activity-history-heading"><h2>Final presentation pool</h2><span className="result-count">{finalPresentationPool.length} confirmed vulnerability types</span></div>
+          {finalPresentationPool.length ? <div className="final-pool-list">{finalPresentationPool.map(({ scan, title, confirmedRows }) => <div className="final-pool-item" key={`${scan.id}:${title}`}><IconCircleCheck size={17} /><b>{title}</b><span>{targetFor(scan)?.name === "Contnental" ? "Contnental Fitness Gym" : targetFor(scan)?.name ?? "Assessment"} · {scan.uploaded_by_surname || "Unknown"} · {confirmedRows.length} confirmed</span></div>)}</div> : <p className="activity-empty-note">Confirmed findings will appear here automatically after assessor review.</p>}
           <div className="sectionrow"><h2>Uploaded pentests</h2><span className="result-count">{scans.length} reports</span></div>
           {scans.length ? <div className="table-scroll"><table className="data-table activity-table">
             <caption className="sr-only">Pentest uploads, vulnerability types, and completion status</caption>
             <thead><tr><th>Target</th><th>Uploaded by</th><th>Uploaded</th><th>Vulnerability types</th><th>Review progress</th><th>Completion</th></tr></thead>
             <tbody>{scans.map((scan) => { const info = targetFor(scan); const rows = findingsFor(scan.id); const reviewed = rows.filter((item) => item.verification !== "needs_review").length; const types = [...new Set(rows.map((item) => item.category).filter(Boolean))]; return <tr key={scan.id}>
-              <td><b>{info?.name ?? "Assessment"}</b><small>{info?.url ? new URL(info.url).hostname : scan.source}</small></td>
+              <td><b>{info?.name === "Contnental" ? "Contnental Fitness Gym" : info?.name ?? "Assessment"}</b><small>{info?.url ? new URL(info.url).hostname : scan.source}</small></td>
               <td><b>{scan.uploaded_by_surname || "Unknown"}</b><small>{scan.uploaded_by_email || "Uploader not recorded"}</small></td>
               <td>{new Date(scan.created_at).toLocaleString()}</td>
               <td><div className="activity-chips">{types.length ? types.slice(0, 5).map((type) => <span className="activity-type" key={type}>{type}</span>) : <span className="muted">No findings</span>}{types.length > 5 && <span className="activity-type">+{types.length - 5}</span>}</div></td>
@@ -1220,7 +1154,7 @@ export default function Home() {
             </tr>; })}</tbody>
           </table></div> : <section className="panel empty-state"><div className="empty-icon"><IconClipboardList /></div><h2>No pentest activity yet</h2><p>When a tester imports their ZAP JSON, the uploader, vulnerability categories, and review progress will appear here.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Import a report</button></section>}
           <div className="sectionrow activity-history-heading"><h2>Recent activity</h2><span className="result-count">{activities.length} events</span></div>
-          {activities.length ? <div className="table-scroll"><table className="data-table activity-table"><caption className="sr-only">Workspace visits, uploads, reviews, and completion events</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / finding</th><th>Details</th><th>When</th></tr></thead><tbody>{activities.map((event) => <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{({ visited_workspace: "Visited workspace", signed_in: "Signed in with Google", report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested Groq review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report", practice_assigned: "Assigned vulnerability practice", practice_assignment_updated: "Updated practice assignment", practice_conducted: "Recorded practice session", final_candidate_selected: "Added final candidate", final_candidate_removed: "Removed final candidate" } as Record<string, string>)[event.action] ?? event.action}</td><td><b>{event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action.startsWith("practice_") || event.action.startsWith("final_candidate_") ? `${String(event.details.vulnerability_type ?? "")} · ${event.details.presenter_surname ? `Presenter: ${String(event.details.presenter_surname)}` : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "finding_ai_reviewed" ? "Groq" : event.action === "visited_workspace" ? "Dashboard session" : "Google sign-in"}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>)}</tbody></table></div> : <p className="activity-empty-note">Visits and review actions will be recorded here as the team uses the workspace.</p>}
+          {activities.length ? <div className="table-scroll"><table className="data-table activity-table"><caption className="sr-only">Workspace visits, uploads, reviews, and completion events</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / finding</th><th>Details</th><th>When</th></tr></thead><tbody>{activities.map((event) => <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{({ visited_workspace: "Visited workspace", signed_in: "Signed in with Google", report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested Groq review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report", } as Record<string, string>)[event.action] ?? event.action}</td><td><b>{event.target_name === "Contnental" ? "Contnental Fitness Gym" : event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "finding_ai_reviewed" ? "Groq" : event.action === "visited_workspace" ? "Dashboard session" : "Google sign-in"}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>)}</tbody></table></div> : <p className="activity-empty-note">Visits and review actions will be recorded here as the team uses the workspace.</p>}
         </>}
 
         {section === "Assessment Progress" && <section className="panel assessment-progress">
@@ -1365,7 +1299,7 @@ export default function Home() {
         <div className="eyebrow">FIRST-TIME SETUP · STEP {setupStep} OF 3</div>
         <h2 id="groq-setup-title">{setupStep === 1 ? "Connect your personal Groq key" : setupStep === 2 ? "Prepare your ZAP report" : "Import your report"}</h2>
         <p id="groq-setup-description">Complete each step in order. Your progress is saved for this browser session.</p>
-        <div className="setup-progress" aria-label={`Step ${setupStep} of 3`}><span className="done">✓ 1. Groq key</span><span className={setupStep > 1 ? "done" : "current"}>{setupStep > 1 ? "✓" : "2."} ZAP JSON</span><span className={setupStep > 2 ? "done" : setupStep === 3 ? "current" : ""}>{setupStep > 2 ? "✓" : "3."} Upload</span></div>
+        <div className="setup-progress" aria-label={`Step ${setupStep} of 3`}><span className={setupStep === 1 ? "current" : setupStep > 1 ? "done" : ""}>{setupStep > 1 ? "✓" : "1."} Groq key</span><span className={setupStep === 2 ? "current" : setupStep > 2 ? "done" : ""}>{setupStep > 2 ? "✓" : "2."} ZAP JSON</span><span className={setupStep === 3 ? "current" : ""}>3. Upload</span></div>
         {setupStep === 1 && <div className="groq-setup-steps single-step">
           <article><b>1. Create and save a private API key</b><p>Open Groq Console, sign in, select <b>API Keys</b> in the left menu, click <b>Create API Key</b>, give it a name, create it, then copy it. Save it in a private password manager before leaving the page.</p><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Open Groq API Keys ↗</a><label htmlFor="groq-onboarding-key">Paste your personal Groq API key<input id="groq-onboarding-key" type="password" autoComplete="new-password" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your personal key" /></label></article>
         </div>}
