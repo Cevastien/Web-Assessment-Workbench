@@ -976,11 +976,11 @@ export default function Home() {
     </article>;
   }
 
-  if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Web Assessment" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
+  if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Pentest Workbench" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
 
   if (!authenticated) return <main className="signin-page">
     <div className="signin-main">
-      <Logo className="signin-logo" title="Web Assessment" />
+      <Logo className="signin-logo" title="Pentest Workbench" />
       <h1 className="signin-title">Sign in</h1>
       {!authConfigured && <p className="signin-error" role="alert">Google sign-in is not configured yet.</p>}
       {loginError && <p className="signin-error" role="alert">{loginError}</p>}
@@ -995,7 +995,7 @@ export default function Home() {
   return <div className="shell">
     {mobileNav && <button className="nav-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
-      <div className="brand"><Logo className="brandmark" title="Web Assessment" /><div><b>WEB ASSESSMENT</b><small>PENTESTING WORKSPACE</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
+      <div className="brand"><Logo className="brandmark" title="Pentest Workbench" /><div><b>PENTEST WORKBENCH</b><small>WEB SECURITY ASSESSMENT</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
       <div className="workspace-label">WORKSPACE</div>
       <nav aria-label="Workspace navigation">{nav.map((item) => <button key={item.label} aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { setSection(item.label); setMobileNav(false); }} className={section === item.label || (section === "New Assessment" && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button>)}</nav>
       <div className="sidebottom"><a className="github-link" href="https://github.com/Cevastien/Web-Assessment-Workbench" target="_blank" rel="noreferrer" aria-label="Open our GitHub repository" title="GitHub"><IconBrandGithub size={20} strokeWidth={1.8} /></a><button className="auth-logout" onClick={() => void signOut()} title="Sign out" aria-label="Sign out"><IconLogout size={16} /><span>Sign out</span></button></div>
