@@ -317,6 +317,7 @@ export default function Home() {
   const [settingsView, setSettingsView] = useState("Target & scope");
   const [themePreference, setThemePreference] = useState<ThemePreference>("dark");
   const [groqApiKey, setGroqApiKey] = useState("");
+  const [groqSetupComplete, setGroqSetupComplete] = useState(false);
   const [groqTestBusy, setGroqTestBusy] = useState(false);
   const [groqTestResult, setGroqTestResult] = useState("");
   const [groqTestError, setGroqTestError] = useState("");
@@ -342,7 +343,9 @@ export default function Home() {
 
   useEffect(() => {
     try {
-      setGroqApiKey(window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY) ?? "");
+      const savedKey = window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY) ?? "";
+      setGroqApiKey(savedKey);
+      setGroqSetupComplete(Boolean(savedKey.trim()));
     } finally {
       setAiSettingsReady(true);
     }
@@ -423,6 +426,8 @@ export default function Home() {
     }).finally(() => { if (active) setAuthLoading(false); });
     const expired = () => {
       setAuthenticated(false); setLoginError("Your sign-in expired. Please sign in again.");
+      try { window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY); } catch { /* Continue clearing the signed-in workspace. */ }
+      setGroqApiKey(""); setGroqSetupComplete(false);
       setTargets([]); setScans([]); setFindings([]); setRegistered(null); setHealth(null);
     };
     window.addEventListener("assessment-session-expired", expired);
@@ -431,6 +436,8 @@ export default function Home() {
 
   async function signOut() {
     try { await fetch(`${API}/auth/logout`, { method: "POST", credentials: "same-origin" }); } catch { /* Clear the local view even if the server is unavailable. */ }
+    try { window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY); } catch { /* The key remains tab-scoped if browser storage is unavailable. */ }
+    setGroqApiKey(""); setGroqSetupComplete(false);
     setAuthenticated(false);
     setTargets([]); setScans([]); setFindings([]);
   }
@@ -744,6 +751,7 @@ export default function Home() {
     }
     try {
       window.sessionStorage.setItem(GROQ_KEY_SESSION_KEY, apiKey);
+      setGroqSetupComplete(true);
       setAiError("");
       setNoticeError(false);
       setNotice("Groq is ready in this browser session. New AI reviews will use Groq.");
@@ -753,12 +761,12 @@ export default function Home() {
     }
   }
 
-  async function testGroqConnection() {
+  async function testGroqConnection(): Promise<boolean> {
     const apiKey = groqApiKey.trim();
     if (!apiKey) {
       setGroqTestError("Enter your Groq API key above first.");
       setGroqTestResult("");
-      return;
+      return false;
     }
     setGroqTestBusy(true);
     setGroqTestError("");
@@ -772,11 +780,17 @@ export default function Home() {
       const data = await readApiJson(response);
       if (!response.ok) throw new Error(String(data.detail || "Groq connection test failed."));
       setGroqTestResult(`Groq replied using ${data.model}: ${data.reply}`);
+      return true;
     } catch (error) {
       setGroqTestError(error instanceof Error ? error.message : "Groq connection test failed.");
+      return false;
     } finally {
       setGroqTestBusy(false);
     }
+  }
+
+  async function finishGroqSetup() {
+    if (await testGroqConnection()) saveAiProviderSettings();
   }
 
   async function analyzeFinding(item: Finding) {
@@ -1151,6 +1165,21 @@ export default function Home() {
         <label className="clear-confirm-label">Type <strong>{deleteConfirmationName}</strong> to confirm<input autoComplete="off" spellCheck={false} value={clearAuditConfirmText} onChange={(event) => setClearAuditConfirmText(event.target.value)} /></label>
         {noticeError && notice && <div className="formerror" role="alert">{notice}</div>}
         <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}>Cancel</button><button type="button" className="clear-audit" disabled={busy || !canClearAudit} onClick={() => void clearAudit(deleteAuditTarget)}>{busy ? "Clearing…" : "Clear audit and findings"}</button></div>
+      </section>
+    </div>}
+
+    {aiSettingsReady && !groqSetupComplete && <div className="groq-onboarding-backdrop">
+      <section className="groq-onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="groq-setup-title" aria-describedby="groq-setup-description">
+        <div className="eyebrow">FIRST-TIME SETUP</div>
+        <h2 id="groq-setup-title">Set up your Groq API key</h2>
+        <p id="groq-setup-description">Each tester needs a key from their own Groq account before using AI reviews.</p>
+        <div className="groq-setup-steps">
+          <article><b>1. Create your personal key</b><p>Sign in to Groq Console and create an API key for yourself.</p><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Open Groq Console ↗</a></article>
+          <article><b>2. Add your key</b><p>Copy the key and paste it in the field below.</p><label htmlFor="groq-onboarding-key">Your Groq API key<input id="groq-onboarding-key" type="password" autoComplete="new-password" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your personal key" /></label></article>
+        </div>
+        {groqTestError && <p className="groq-onboarding-error" role="alert">{groqTestError}</p>}
+        <button type="button" className="primary groq-onboarding-continue" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void finishGroqSetup()}>{groqTestBusy ? "Checking your key…" : "Test key and continue"}</button>
+        <p className="groq-onboarding-privacy">Keep your key private. It stays in this browser tab’s session, is removed when you sign out, and is sent over HTTPS only for a connection test or AI review.</p>
       </section>
     </div>}
   </div>;
