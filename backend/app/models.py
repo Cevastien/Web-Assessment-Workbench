@@ -26,6 +26,25 @@ class Scan(Base):
     status: Mapped[str] = mapped_column(String(30), default="complete", nullable=False)
     configuration: Mapped[dict] = mapped_column(JSON, nullable=False)
     raw_output: Mapped[dict] = mapped_column(JSON, nullable=False)
+    uploaded_by_email: Mapped[str] = mapped_column(String(320), default="", nullable=False)
+    uploaded_by_surname: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    pentest_completed_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    pentest_completed_by_surname: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    pentest_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+class ActivityEvent(Base):
+    __tablename__ = "activity_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    user_surname: Mapped[str] = mapped_column(String(100), nullable=False)
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    scan_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    finding_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    finding_title: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    target_name: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    target_url: Mapped[str] = mapped_column(String(2048), default="", nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
 
 class Finding(Base):

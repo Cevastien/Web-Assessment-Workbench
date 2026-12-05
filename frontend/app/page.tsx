@@ -8,6 +8,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "./components/ui/in
 import { Kbd } from "./components/ui/kbd";
 import {
   Activity as IconActivity,
+  ClipboardList as IconClipboardList,
   TriangleAlert as IconAlertTriangle,
   ArrowLeft as IconArrowLeft,
   BrainCircuit as IconBrain,
@@ -48,6 +49,8 @@ const displaySeverityLabel = (severity: string) => severity.toLowerCase() === "i
 
 const THEME_STORAGE_KEY = "web-assessment-theme";
 const GROQ_KEY_SESSION_KEY = "web-assessment-groq-key-v1";
+const SETUP_DONE_SESSION_KEY = "web-assessment-first-run-complete-v1";
+const SETUP_STEP_SESSION_KEY = "web-assessment-first-run-step-v1";
 type ThemePreference = "light" | "dark" | "system";
 
 async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
@@ -66,6 +69,7 @@ const nav = [
   { label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
   { label: "Assessments", name: "Reports", icon: IconListDetails },
   { label: "Vulnerability Findings", name: "Issues", icon: IconAlertTriangle },
+  { label: "Pentest activity", name: "Pentest activity", icon: IconClipboardList },
   { label: "Reports", name: "PDF reports", icon: IconFileText },
   { label: "Settings", name: "Settings", icon: IconSettings },
 ];
@@ -138,7 +142,17 @@ type Scan = {
   created_at: string;
   findings_count: number;
   discovered_endpoints: string[];
+  uploaded_by_email?: string;
+  uploaded_by_surname?: string;
+  pentest_completed_by_email?: string | null;
+  pentest_completed_by_surname?: string | null;
+  pentest_completed_at?: string | null;
   configuration?: Record<string, unknown>;
+};
+type ActivityEvent = {
+  id: string; user_email: string; user_surname: string; action: string;
+  scan_id: string | null; finding_id: string | null; finding_title: string;
+  target_name: string; target_url: string; details: Record<string, unknown>; created_at: string | null;
 };
 type DemoState = { targets: RegisteredTarget[]; findings: Finding[]; scans: Scan[] };
 type AssessmentStatus = "Processing" | "Needs Review" | "Completed" | "Failed";
@@ -300,6 +314,8 @@ export default function Home() {
   const [targets, setTargets] = useState<RegisteredTarget[]>([]);
   const [findings, setFindings] = useState<Finding[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
+  const [activities, setActivities] = useState<ActivityEvent[]>([]);
+  const [userSurname, setUserSurname] = useState("");
   const [findingPathFilter, setFindingPathFilter] = useState("");
   const [findingScanFilter, setFindingScanFilter] = useState("");
   const [findingSearch, setFindingSearch] = useState("");
@@ -314,10 +330,16 @@ export default function Home() {
   const assessmentSearchRef = useRef<HTMLInputElement>(null);
   const reportSearchRef = useRef<HTMLInputElement>(null);
   const findingSearchRef = useRef<HTMLInputElement>(null);
+  const visitLoggedRef = useRef(false);
   const [settingsView, setSettingsView] = useState("Target & scope");
   const [themePreference, setThemePreference] = useState<ThemePreference>("dark");
   const [groqApiKey, setGroqApiKey] = useState("");
   const [groqSetupComplete, setGroqSetupComplete] = useState(false);
+  const [setupStep, setSetupStep] = useState(1);
+  const [setupZapInstalled, setSetupZapInstalled] = useState(false);
+  const [setupAuthorized, setSetupAuthorized] = useState(false);
+  const [setupJsonReady, setSetupJsonReady] = useState(false);
+  const [setupImportOpen, setSetupImportOpen] = useState(false);
   const [groqTestBusy, setGroqTestBusy] = useState(false);
   const [groqTestResult, setGroqTestResult] = useState("");
   const [groqTestError, setGroqTestError] = useState("");
@@ -345,7 +367,13 @@ export default function Home() {
     try {
       const savedKey = window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY) ?? "";
       setGroqApiKey(savedKey);
-      setGroqSetupComplete(Boolean(savedKey.trim()));
+      const completed = window.sessionStorage.getItem(SETUP_DONE_SESSION_KEY) === "true";
+      const savedStep = Number(window.sessionStorage.getItem(SETUP_STEP_SESSION_KEY) || "1");
+      setGroqSetupComplete(completed);
+      setSetupStep(Math.min(3, Math.max(1, Number.isFinite(savedStep) ? savedStep : 1)));
+      setSetupZapInstalled(window.sessionStorage.getItem("web-assessment-zap-installed") === "true");
+      setSetupAuthorized(window.sessionStorage.getItem("web-assessment-test-authorized") === "true");
+      setSetupJsonReady(window.sessionStorage.getItem("web-assessment-zap-json-ready") === "true");
     } finally {
       setAiSettingsReady(true);
     }
@@ -418,6 +446,11 @@ export default function Home() {
       if (!active) return;
       setAuthConfigured(Boolean(session.configured && google.configured));
       setAuthenticated(Boolean(session.authenticated));
+      setUserSurname(String(session.surname ?? ""));
+      if (session.authenticated && !visitLoggedRef.current) {
+        visitLoggedRef.current = true;
+        void apiFetch(`${API}/activity/visit`, { method: "POST" }).then(() => refreshActivity()).catch(() => undefined);
+      }
     }).catch(() => {
       if (active) {
         setAuthConfigured(false);
@@ -427,7 +460,9 @@ export default function Home() {
     const expired = () => {
       setAuthenticated(false); setLoginError("Your sign-in expired. Please sign in again.");
       try { window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY); } catch { /* Continue clearing the signed-in workspace. */ }
+      try { [SETUP_DONE_SESSION_KEY, SETUP_STEP_SESSION_KEY, "web-assessment-zap-installed", "web-assessment-test-authorized", "web-assessment-zap-json-ready"].forEach((key) => window.sessionStorage.removeItem(key)); } catch { /* The setup gate will reset on the next sign-in. */ }
       setGroqApiKey(""); setGroqSetupComplete(false);
+      setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setUserSurname("");
       setTargets([]); setScans([]); setFindings([]); setRegistered(null); setHealth(null);
     };
     window.addEventListener("assessment-session-expired", expired);
@@ -437,7 +472,9 @@ export default function Home() {
   async function signOut() {
     try { await fetch(`${API}/auth/logout`, { method: "POST", credentials: "same-origin" }); } catch { /* Clear the local view even if the server is unavailable. */ }
     try { window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY); } catch { /* The key remains tab-scoped if browser storage is unavailable. */ }
+    try { [SETUP_DONE_SESSION_KEY, SETUP_STEP_SESSION_KEY, "web-assessment-zap-installed", "web-assessment-test-authorized", "web-assessment-zap-json-ready"].forEach((key) => window.sessionStorage.removeItem(key)); } catch { /* Clear setup state on the next sign-in. */ }
     setGroqApiKey(""); setGroqSetupComplete(false);
+    setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setUserSurname("");
     setAuthenticated(false);
     setTargets([]); setScans([]); setFindings([]);
   }
@@ -478,15 +515,17 @@ export default function Home() {
       setScans(state.scans);
       return;
     }
-    const [targetResponse, scanResponse, findingResponse] = await Promise.all([
+    const [targetResponse, scanResponse, findingResponse, activityResponse] = await Promise.all([
       apiFetch(`${API}/targets`),
       apiFetch(`${API}/scans`),
       apiFetch(`${API}/findings`),
+      apiFetch(`${API}/activity`).catch(() => null),
     ]);
-    const [targetRows, scanRows, findingRows] = await Promise.all([
+    const [targetRows, scanRows, findingRows, activityRows] = await Promise.all([
       targetResponse.ok ? readApiJson(targetResponse) : [],
       scanResponse.ok ? readApiJson(scanResponse) : [],
       findingResponse.ok ? readApiJson(findingResponse) : [],
+      activityResponse?.ok ? readApiJson(activityResponse) : [],
     ]);
     setTargets(targetRows as RegisteredTarget[]);
     setRegistered((current) =>
@@ -494,6 +533,15 @@ export default function Home() {
     );
     setScans(scanRows as Scan[]);
     setFindings(findingRows as Finding[]);
+    setActivities(activityRows as ActivityEvent[]);
+  }
+
+  async function refreshActivity() {
+    if (DEMO_MODE) return;
+    try {
+      const response = await apiFetch(`${API}/activity`);
+      if (response.ok) setActivities((await readApiJson(response)) as ActivityEvent[]);
+    } catch { /* Activity history can refresh on the next workspace load. */ }
   }
 
   useEffect(() => {
@@ -685,6 +733,13 @@ export default function Home() {
       setNoticeError(false);
       setShowForm(false);
       await loadWorkspace();
+      if (setupImportOpen) {
+        window.sessionStorage.setItem(SETUP_DONE_SESSION_KEY, "true");
+        window.sessionStorage.removeItem(SETUP_STEP_SESSION_KEY);
+        setGroqSetupComplete(true);
+        setSetupImportOpen(false);
+        setNotice(`Your ZAP report was uploaded by ${userSurname || "you"}. It is now visible in Pentest activity.`);
+      }
       setProcessingDataReady(true);
     } catch (error) {
       setSection(returnSection);
@@ -734,6 +789,7 @@ export default function Home() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not save decision");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
+      await refreshActivity();
       setNoticeError(false);
       setNotice(`Finding marked ${verification.replace("_", " ")}. This decision is saved to the audit.`);
     } catch (error) {
@@ -742,22 +798,23 @@ export default function Home() {
     }
   }
 
-  function saveAiProviderSettings() {
+  function saveAiProviderSettings(): boolean {
     const apiKey = groqApiKey.trim();
     if (!apiKey) {
       setNoticeError(true);
       setNotice("Enter your Groq API key before saving.");
-      return;
+      return false;
     }
     try {
       window.sessionStorage.setItem(GROQ_KEY_SESSION_KEY, apiKey);
-      setGroqSetupComplete(true);
       setAiError("");
       setNoticeError(false);
       setNotice("Groq is ready in this browser session. New AI reviews will use Groq.");
+      return true;
     } catch {
       setNoticeError(true);
       setNotice("This browser could not save the Groq key for this session.");
+      return false;
     }
   }
 
@@ -790,7 +847,34 @@ export default function Home() {
   }
 
   async function finishGroqSetup() {
-    if (await testGroqConnection()) saveAiProviderSettings();
+    if (await testGroqConnection() && saveAiProviderSettings()) {
+      setGroqTestError("");
+      setSetupStep(2);
+      window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, "2");
+    }
+  }
+
+  function openSetupImport() {
+    setTarget({ name: "", url: "", application_description: "", owner_contact: userSurname, authorized: false, in_scope: "", out_of_scope: "" });
+    setAssessmentTargetId("new");
+    setAssessmentFile(null);
+    setFormMode("assessment");
+    setNotice("");
+    setShowForm(true);
+    setSetupImportOpen(true);
+  }
+
+  async function completePentest(scan: Scan) {
+    try {
+      const response = await apiFetch(`${API}/scans/${scan.id}/complete`, { method: "POST" });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not complete this pentest.");
+      setNotice(`Pentest marked complete by ${userSurname || "you"}.`);
+      await loadWorkspace();
+    } catch (error) {
+      setNoticeError(true);
+      setNotice(error instanceof Error ? error.message : "Could not complete this pentest.");
+    }
   }
 
   async function analyzeFinding(item: Finding) {
@@ -803,6 +887,7 @@ export default function Home() {
       const data = await readApiJson(response);
       if (!response.ok) throw new Error(data.detail || "AI suggestions failed");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
+      await refreshActivity();
       setNotice(`${data.ai_analysis?.provider ?? "AI suggestions"} is ready. Check the evidence and suggested fix before confirming the finding.`);
     } catch (error) {
       const message = error instanceof TypeError ? "Could not reach the AI. Check the backend connection and retry." : error instanceof Error ? error.message : "AI suggestions failed.";
@@ -834,6 +919,7 @@ export default function Home() {
       if (!response.ok) throw new Error(result.detail || "Could not clear this audit");
       setScans((rows) => rows.filter((row) => row.id !== scan.id));
       setFindings((rows) => rows.filter((row) => row.scan_id !== scan.id));
+      await refreshActivity();
       setDeleteAuditTarget(null);
       setNotice(`Audit cleared. Removed ${result.findings_deleted} findings and their review decisions.`);
     } catch (error) {
@@ -926,6 +1012,7 @@ export default function Home() {
     "Assessment Progress": "Preparing your review",
     Assessments: "Report history",
     "Vulnerability Findings": "Issues",
+    "Pentest activity": "Pentest activity",
     Reports: "PDF reports",
     Settings: "Settings",
   };
@@ -1017,7 +1104,7 @@ export default function Home() {
 
     <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{titles[section]}</div></header>
       <div className="content">
-        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{titles[section]}</h1><p>{section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Add a website and its ZAP report." : section === "Vulnerability Findings" ? "Review each issue and its suggested fix." : section === "Assessments" ? "See reports you have uploaded." : section === "Reports" ? "Open a summary of reviewed issues." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New report"}</Button>}</div>}
+        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{titles[section]}</h1><p>{section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Add a website and its ZAP report." : section === "Vulnerability Findings" ? "Review each issue and its suggested fix." : section === "Assessments" ? "See reports you have uploaded." : section === "Reports" ? "Open a summary of reviewed issues." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New report"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1029,6 +1116,25 @@ export default function Home() {
           <div className="sectionrow assessment-toolbar"><div><h2>Recent reports</h2></div><button className="textbutton" onClick={() => setSection("Assessments")}>See all <IconChevronRight size={15} /></button></div>
           <div className="table-tools"><InputGroup className="table-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search websites or reports" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search websites or reports" /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup><span className="result-count">{filteredAssessments.length} reports</span></div>
           {assessmentTable(filteredAssessments, true)}
+        </>}
+
+        {section === "Pentest activity" && <>
+          <section className="panel activity-intro"><div className="eyebrow">SHARED WORKSPACE LOG</div><h2>Assessment ownership and progress</h2><p>Names are derived from each signed-in school email. Activity and uploaded reports are visible to workspace members.</p></section>
+          <div className="sectionrow"><h2>Uploaded pentests</h2><span className="result-count">{scans.length} reports</span></div>
+          {scans.length ? <div className="table-scroll"><table className="data-table activity-table">
+            <caption className="sr-only">Pentest uploads, vulnerability types, and completion status</caption>
+            <thead><tr><th>Target</th><th>Uploaded by</th><th>Uploaded</th><th>Vulnerability types</th><th>Review progress</th><th>Completion</th></tr></thead>
+            <tbody>{scans.map((scan) => { const info = targetFor(scan); const rows = findingsFor(scan.id); const reviewed = rows.filter((item) => item.verification !== "needs_review").length; const types = [...new Set(rows.map((item) => item.category).filter(Boolean))]; return <tr key={scan.id}>
+              <td><b>{info?.name ?? "Assessment"}</b><small>{info?.url ? new URL(info.url).hostname : scan.source}</small></td>
+              <td><b>{scan.uploaded_by_surname || "Unknown"}</b><small>{scan.uploaded_by_email || "Uploader not recorded"}</small></td>
+              <td>{new Date(scan.created_at).toLocaleString()}</td>
+              <td><div className="activity-chips">{types.length ? types.slice(0, 5).map((type) => <span className="activity-type" key={type}>{type}</span>) : <span className="muted">No findings</span>}{types.length > 5 && <span className="activity-type">+{types.length - 5}</span>}</div></td>
+              <td>{reviewed} / {rows.length} reviewed</td>
+              <td>{scan.pentest_completed_at ? <><span className="pill completed"><i />Completed</span><small>by {scan.pentest_completed_by_surname || "Unknown"} · {new Date(scan.pentest_completed_at).toLocaleDateString()}</small></> : reviewed === rows.length ? <button className="table-action" onClick={() => void completePentest(scan)}>Mark complete</button> : <span className="pill needs-review"><i />In progress</span>}</td>
+            </tr>; })}</tbody>
+          </table></div> : <section className="panel empty-state"><div className="empty-icon"><IconClipboardList /></div><h2>No pentest activity yet</h2><p>When a tester imports their ZAP JSON, the uploader, vulnerability categories, and review progress will appear here.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Import a report</button></section>}
+          <div className="sectionrow activity-history-heading"><h2>Recent activity</h2><span className="result-count">{activities.length} events</span></div>
+          {activities.length ? <div className="table-scroll"><table className="data-table activity-table"><caption className="sr-only">Workspace visits, uploads, reviews, and completion events</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / finding</th><th>Details</th><th>When</th></tr></thead><tbody>{activities.map((event) => <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{({ visited_workspace: "Visited workspace", signed_in: "Signed in with Google", report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested Groq review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report" } as Record<string, string>)[event.action] ?? event.action}</td><td><b>{event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "finding_ai_reviewed" ? "Groq" : event.action === "visited_workspace" ? "Dashboard session" : "Google sign-in"}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>)}</tbody></table></div> : <p className="activity-empty-note">Visits and review actions will be recorded here as the team uses the workspace.</p>}
         </>}
 
         {section === "Assessment Progress" && <section className="panel assessment-progress">
@@ -1135,7 +1241,7 @@ export default function Home() {
 
     {showForm && <div className="modal-backdrop" role="presentation">
       <form className={`modal ${formMode === "assessment" ? "assessment-modal" : ""}`} autoComplete="off" onSubmit={formMode === "assessment" ? submitAssessment : submit}>
-        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New report" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setShowForm(false)}><IconX /></button></div>
+        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New report" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => { setShowForm(false); if (setupImportOpen) setSetupImportOpen(false); }}><IconX /></button></div>
         {formMode === "assessment" ? <p className="formintro">Choose a website and upload its ZAP report.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Add the website details and choose which pages to check.</p>}
         {formMode === "assessment" && targets.length > 0 && <label>Website<select value={assessmentTargetId} onChange={(event) => {
           const id = event.target.value;
@@ -1154,7 +1260,7 @@ export default function Home() {
         </>}
         {formMode === "assessment" && <label className="report-picker"><span>OWASP ZAP JSON report <small>Choose a .json file exported from ZAP.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label>}
         {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The report can still be imported and findings reviewed." : notice}</div>}
-        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
+        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setShowForm(false); if (setupImportOpen) setSetupImportOpen(false); }}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
       </form>
     </div>}
 
@@ -1168,20 +1274,21 @@ export default function Home() {
       </section>
     </div>}
 
-    {aiSettingsReady && !groqSetupComplete && <div className="groq-onboarding-backdrop">
+    {aiSettingsReady && !groqSetupComplete && !setupImportOpen && <div className="groq-onboarding-backdrop">
       <section className="groq-onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="groq-setup-title" aria-describedby="groq-setup-description">
-        <div className="eyebrow">FIRST-TIME SETUP</div>
-        <h2 id="groq-setup-title">Set up your Groq API key</h2>
-        <p id="groq-setup-description">Each tester needs a key from their own Groq account before using AI reviews.</p>
-        <div className="groq-setup-steps">
-          <article><b>1. Create your personal key</b><p>Open Groq Console → sign in → API Keys → <b>Create API Key</b>. Name it, create it, then copy the key.</p><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Open Groq API Keys ↗</a></article>
-          <article><b>2. Save and add your key</b><p>Copy it into a private password manager before closing the Groq page. Treat it like a password: never share it or commit it to a project.</p><label htmlFor="groq-onboarding-key">Your Groq API key<input id="groq-onboarding-key" type="password" autoComplete="new-password" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your personal key" /></label></article>
-          <article><b>3. Create your own ZAP JSON report</b><p><a href="https://www.zaproxy.org/download/" target="_blank" rel="noreferrer">Download OWASP ZAP Desktop ↗</a> and install it. In ZAP, open <b>Quick Start → Automated Scan</b>, enter a website you own or have written permission to test, then click <b>Attack</b> and wait for it to finish.</p><p>To export: click <b>Report → Generate Report…</b>, choose the <b>Traditional JSON Report</b> template, select only your site, choose where to save the file, then generate the report. In this app, click <b>New report</b>, choose or register the website, select your saved <code>.json</code> file, and import it.</p><a href="https://www.zaproxy.org/docs/desktop/addons/report-generation/" target="_blank" rel="noreferrer">ZAP report-generation guide ↗</a></article>
-        </div>
+        <div className="eyebrow">FIRST-TIME SETUP · STEP {setupStep} OF 3</div>
+        <h2 id="groq-setup-title">{setupStep === 1 ? "Connect your personal Groq key" : setupStep === 2 ? "Prepare your ZAP report" : "Import your report"}</h2>
+        <p id="groq-setup-description">Complete each step in order. Your progress is saved for this browser session.</p>
+        <div className="setup-progress" aria-label={`Step ${setupStep} of 3`}><span className="done">✓ 1. Groq key</span><span className={setupStep > 1 ? "done" : "current"}>{setupStep > 1 ? "✓" : "2."} ZAP JSON</span><span className={setupStep > 2 ? "done" : setupStep === 3 ? "current" : ""}>{setupStep > 2 ? "✓" : "3."} Upload</span></div>
+        {setupStep === 1 && <div className="groq-setup-steps single-step">
+          <article><b>1. Create and save a private API key</b><p>Open Groq Console, sign in, select <b>API Keys</b> in the left menu, click <b>Create API Key</b>, give it a name, create it, then copy it. Save it in a private password manager before leaving the page.</p><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Open Groq API Keys ↗</a><label htmlFor="groq-onboarding-key">Paste your personal Groq API key<input id="groq-onboarding-key" type="password" autoComplete="new-password" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your personal key" /></label></article>
+        </div>}
+        {setupStep === 2 && <div className="groq-setup-steps single-step"><article><b>2. Install ZAP and export your own JSON</b><p><a href="https://www.zaproxy.org/download/" target="_blank" rel="noreferrer">Download OWASP ZAP Desktop ↗</a>. In ZAP choose <b>Quick Start → Automated Scan</b>, enter only a website you own or have explicit written permission to test, click <b>Attack</b>, and wait for the scan.</p><p>Then choose <b>Report → Generate Report… → Traditional JSON Report</b>, select the site, choose a save location, and generate the report. <a href="https://www.zaproxy.org/docs/desktop/addons/report-generation/" target="_blank" rel="noreferrer">Open the ZAP report guide ↗</a></p><label className="setup-check"><input type="checkbox" checked={setupZapInstalled} onChange={(event) => { setSetupZapInstalled(event.target.checked); window.sessionStorage.setItem("web-assessment-zap-installed", String(event.target.checked)); }} /> I installed or already have OWASP ZAP.</label><label className="setup-check"><input type="checkbox" checked={setupAuthorized} onChange={(event) => { setSetupAuthorized(event.target.checked); window.sessionStorage.setItem("web-assessment-test-authorized", String(event.target.checked)); }} /> I have permission to test the website I will report.</label><label className="setup-check"><input type="checkbox" checked={setupJsonReady} onChange={(event) => { setSetupJsonReady(event.target.checked); window.sessionStorage.setItem("web-assessment-zap-json-ready", String(event.target.checked)); }} /> I exported my own ZAP JSON report.</label></article></div>}
+        {setupStep === 3 && <div className="groq-setup-steps single-step"><article><b>3. Upload and confirm</b><p>Your own report will be recorded under your school email surname (<b>{userSurname || "your surname"}</b>). After import, use <b>Pentest activity</b> in the sidebar to track your upload, vulnerability categories, review progress, and completion.</p><p>The workspace is shared: other signed-in testers can see uploaded reports and activity. Do not upload private or unauthorized data.</p><div className="setup-confirmation"><IconCircleCheck size={18} /> Groq key tested · ZAP report checklist completed</div></article></div>}
         {groqTestError && <p className="groq-onboarding-error" role="alert">{groqTestError}</p>}
-        <button type="button" className="primary groq-onboarding-continue" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void finishGroqSetup()}>{groqTestBusy ? "Checking your key…" : "Test key and continue"}</button>
-        <p className="groq-onboarding-privacy">Keep your key private. It stays in this browser tab’s session, is removed when you sign out, and is sent over HTTPS only for a connection test or AI review. Only scan websites you have explicit permission to test.</p>
-        <p className="groq-onboarding-shared-note">Older imported reports may already appear in this shared workspace. Click <b>New report</b> to add your own ZAP report; workspace members can see imported assessments.</p>
+        {setupStep === 1 ? <button type="button" className="primary groq-onboarding-continue" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void finishGroqSetup()}>{groqTestBusy ? "Checking your key…" : "Test key and continue"}</button> : setupStep === 2 ? <button type="button" className="primary groq-onboarding-continue" disabled={!setupZapInstalled || !setupAuthorized || !setupJsonReady} onClick={() => { setSetupStep(3); window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, "3"); }}>Continue to upload</button> : <button type="button" className="primary groq-onboarding-continue" onClick={openSetupImport}>Choose my ZAP JSON report</button>}
+        {setupStep > 1 && <button type="button" className="secondary setup-back" onClick={() => { const previous = setupStep - 1; setSetupStep(previous); window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, String(previous)); }}>Back</button>}
+        <p className="groq-onboarding-privacy">Never share or commit your Groq key. It stays in this browser tab’s session, is removed when you sign out, and is sent over HTTPS only for a connection test or AI review.</p>
       </section>
     </div>}
   </div>;

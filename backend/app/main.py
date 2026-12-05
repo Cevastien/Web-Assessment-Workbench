@@ -26,7 +26,7 @@ from google.oauth2 import id_token as google_id_token
 from starlette.concurrency import run_in_threadpool
 
 from .database import Base, SessionLocal, engine
-from .models import Finding, Scan, Target
+from .models import ActivityEvent, Finding, Scan, Target
 
 app = FastAPI(title="Web Assessment Workbench API", version="0.1.0")
 SCAN_LOCK = asyncio.Lock()
@@ -37,6 +37,10 @@ app.add_middleware(
     allow_origins=os.getenv("FRONTEND_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(","),
     allow_methods=["GET", "POST", "PATCH"], allow_headers=["Content-Type"],
 )
+
+def get_db():
+    with SessionLocal() as session:
+        yield session
 
 def auth_configuration():
     client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
@@ -83,6 +87,32 @@ def session_identity(token: str | None, config) -> dict | None:
         return None
     return claims
 
+def surname_from_email(email: str) -> str:
+    local_part = email.split("@", 1)[0].strip()
+    parts = [part for part in re.split(r"[._-]+", local_part) if part]
+    # School addresses use first-initial.surname.student-number, e.g. p.planas.548892.
+    surname = parts[1] if len(parts) > 1 else (parts[0] if parts else "Unknown")
+    return surname[:100].replace("_", " ").title()
+
+def request_identity(request: Request) -> dict:
+    identity = session_identity(request.cookies.get(AUTH_COOKIE), auth_configuration())
+    if not identity:
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
+    email = str(identity.get("email", "")).casefold()
+    return {"email": email, "surname": surname_from_email(email)}
+
+def record_activity(db: Session, identity: dict, action: str, *, scan: Scan | None = None,
+                    finding: Finding | None = None, target: Target | None = None,
+                    details: dict | None = None) -> ActivityEvent:
+    event = ActivityEvent(
+        id=str(uuid.uuid4()), user_email=identity["email"], user_surname=identity["surname"],
+        action=action, scan_id=scan.id if scan else None, finding_id=finding.id if finding else None,
+        finding_title=finding.title if finding else "", target_name=target.name if target else "",
+        target_url=target.url if target else "", details=details or {},
+    )
+    db.add(event)
+    return event
+
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     if request.method == "OPTIONS" or request.url.path in {
@@ -113,7 +143,7 @@ def check_same_origin(request: Request):
         raise HTTPException(status_code=403, detail="Sign-in request came from an unrecognized website.")
 
 @app.post("/auth/google/session")
-async def google_session(body: GoogleCredentialRequest, request: Request):
+async def google_session(body: GoogleCredentialRequest, request: Request, db: Session = Depends(get_db)):
     config = auth_configuration()
     if not config:
         raise HTTPException(status_code=503, detail="Google sign-in is not configured on the server yet.")
@@ -138,6 +168,8 @@ async def google_session(body: GoogleCredentialRequest, request: Request):
         raise HTTPException(status_code=401, detail="Google did not return a verified account.")
     expiry = int(time.time()) + SESSION_TTL_SECONDS
     session = sign_session(subject, email, expiry, config["secret"], hosted_domain)
+    record_activity(db, {"email": email, "surname": surname_from_email(email)}, "signed_in", details={"provider": "Google"})
+    db.commit()
     return Response(
         content=json.dumps({"session": session, "email": email}), media_type="application/json",
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
@@ -149,7 +181,8 @@ async def get_session(request: Request):
     if not config:
         return {"authenticated": False, "configured": False}
     identity = session_identity(request.cookies.get(AUTH_COOKIE), config)
-    return {"authenticated": bool(identity), "configured": True, "email": identity["email"] if identity else None}
+    return {"authenticated": bool(identity), "configured": True, "email": identity["email"] if identity else None,
+            "surname": surname_from_email(identity["email"]) if identity else None}
 
 @app.post("/auth/logout")
 async def logout(request: Request, response: Response):
@@ -163,7 +196,18 @@ def initialize_database():
     Base.metadata.create_all(bind=engine)
     target_columns = {column["name"] for column in sa_inspect(engine).get_columns("targets")}
     finding_columns = {column["name"] for column in sa_inspect(engine).get_columns("findings")}
+    scan_columns = {column["name"] for column in sa_inspect(engine).get_columns("scans")}
     with engine.begin() as connection:
+        scan_additions = {
+            "uploaded_by_email": "VARCHAR(320) NOT NULL DEFAULT ''",
+            "uploaded_by_surname": "VARCHAR(100) NOT NULL DEFAULT ''",
+            "pentest_completed_by_email": "VARCHAR(320)",
+            "pentest_completed_by_surname": "VARCHAR(100)",
+            "pentest_completed_at": "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME",
+        }
+        for name, sql_type in scan_additions.items():
+            if name not in scan_columns:
+                connection.execute(text(f"ALTER TABLE scans ADD COLUMN {name} {sql_type}"))
         if "application_description" not in target_columns:
             connection.execute(text("ALTER TABLE targets ADD COLUMN application_description TEXT NOT NULL DEFAULT ''"))
         if "ai_analysis" not in finding_columns:
@@ -197,10 +241,6 @@ def initialize_database():
                 WHERE scans.id = findings.scan_id
             ) WHERE target_url = ''
         """))
-
-def get_db():
-    with SessionLocal() as session:
-        yield session
 
 class TargetRequest(BaseModel):
     name: str = Field(min_length=2, max_length=100)
@@ -420,9 +460,18 @@ def finding_payload(finding: Finding) -> dict:
             "created_at": finding.created_at.isoformat() if finding.created_at else None}
 
 def scan_payload(scan: Scan, db: Session) -> dict:
+    findings = db.scalars(select(Finding).where(Finding.scan_id == scan.id)).all()
+    severity_counts: dict[str, int] = {}
+    for finding in findings:
+        severity_counts[finding.risk_level or finding.scanner_severity] = severity_counts.get(finding.risk_level or finding.scanner_severity, 0) + 1
     return {"id": scan.id, "target_id": scan.target_id, "source": scan.source, "status": scan.status,
             "configuration": scan.configuration, "created_at": scan.created_at.isoformat() if scan.created_at else None,
-            "findings_count": db.scalar(select(func.count(Finding.id)).where(Finding.scan_id == scan.id)) or 0,
+            "findings_count": len(findings), "severity_counts": severity_counts,
+            "vulnerability_types": sorted({finding.category for finding in findings if finding.category})[:20],
+            "uploaded_by_email": scan.uploaded_by_email, "uploaded_by_surname": scan.uploaded_by_surname,
+            "pentest_completed_by_email": scan.pentest_completed_by_email,
+            "pentest_completed_by_surname": scan.pentest_completed_by_surname,
+            "pentest_completed_at": scan.pentest_completed_at.isoformat() if scan.pentest_completed_at else None,
             "discovered_endpoints": (scan.raw_output or {}).get("discovered_endpoints", [])}
 
 def zap_url(path: str) -> str:
@@ -578,16 +627,56 @@ def list_scans(target_id: str | None = None, db: Session = Depends(get_db)):
             item["target_id"] = target_id
     return output
 
+@app.get("/activity")
+def list_activity(limit: int = 300, db: Session = Depends(get_db)):
+    bounded_limit = min(max(limit, 1), 500)
+    events = db.scalars(select(ActivityEvent).order_by(ActivityEvent.created_at.desc()).limit(bounded_limit)).all()
+    return [{"id": event.id, "user_email": event.user_email, "user_surname": event.user_surname,
+             "action": event.action, "scan_id": event.scan_id, "finding_id": event.finding_id,
+             "finding_title": event.finding_title, "target_name": event.target_name, "target_url": event.target_url,
+             "details": event.details or {}, "created_at": event.created_at.isoformat() if event.created_at else None}
+            for event in events]
+
+@app.post("/activity/visit")
+def log_workspace_visit(request: Request, db: Session = Depends(get_db)):
+    identity = request_identity(request)
+    record_activity(db, identity, "visited_workspace", details={"source": "dashboard"})
+    db.commit()
+    return {"recorded": True}
+
 @app.delete("/scans/{scan_id}")
 @app.delete("/api/scans/{scan_id}")
-def delete_scan(scan_id: str, db: Session = Depends(get_db)):
+def delete_scan(scan_id: str, request: Request, db: Session = Depends(get_db)):
     scan = db.get(Scan, scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Imported audit not found.")
+    target = db.get(Target, scan.target_id)
     findings_deleted = db.execute(delete(Finding).where(Finding.scan_id == scan_id)).rowcount or 0
+    record_activity(db, request_identity(request), "report_deleted", scan=scan, target=target,
+                    details={"findings_deleted": findings_deleted})
     db.delete(scan)
     db.commit()
     return {"message": "Imported audit cleared.", "scan_id": scan_id, "findings_deleted": findings_deleted}
+
+@app.post("/scans/{scan_id}/complete")
+def complete_pentest(scan_id: str, request: Request, db: Session = Depends(get_db)):
+    scan = db.get(Scan, scan_id)
+    if not scan:
+        raise HTTPException(status_code=404, detail="Assessment report not found.")
+    target = db.get(Target, scan.target_id)
+    findings = db.scalars(select(Finding).where(Finding.scan_id == scan_id)).all()
+    pending = sum(finding.verification == "needs_review" for finding in findings)
+    if pending:
+        raise HTTPException(status_code=409, detail=f"Review or dismiss all findings before completing this pentest. {pending} remain.")
+    if not scan.pentest_completed_at:
+        identity = request_identity(request)
+        scan.pentest_completed_at = datetime.now(timezone.utc)
+        scan.pentest_completed_by_email = identity["email"]
+        scan.pentest_completed_by_surname = identity["surname"]
+        record_activity(db, identity, "pentest_completed", scan=scan, target=target,
+                        details={"findings_reviewed": len(findings)})
+        db.commit()
+    return scan_payload(scan, db)
 
 def url_in_scope(candidate: str, target: Target) -> bool:
     try:
@@ -627,7 +716,7 @@ def scope_regex(value: str) -> str:
     return "^" + re.escape(parts.scheme + "://" + authority) + path_pattern + "(?:/.*)?(?:\\?.*)?$"
 
 @app.post("/targets/{target_id}/scans/import-zap")
-def import_zap(target_id: str, file: UploadFile = File(...), db: Session = Depends(get_db)):
+def import_zap(target_id: str, request: Request, file: UploadFile = File(...), db: Session = Depends(get_db)):
     target = db.get(Target, target_id)
     if not target:
         raise HTTPException(status_code=404, detail="Target not found.")
@@ -672,7 +761,9 @@ def import_zap(target_id: str, file: UploadFile = File(...), db: Session = Depen
         hosts = ", ".join(sorted(report_hosts)[:5])
         raise HTTPException(status_code=422, detail=f"This report is for {hosts}, but the selected target is {target_host}. No data was imported. Choose a ZAP report generated for the selected target, or select/register the correct authorized target.")
     scan_id = str(uuid.uuid4())
-    scan = Scan(id=scan_id, target_id=target.id, configuration={"source":"uploaded_zap_json", "active_scan":False}, raw_output=sanitize_json(report))
+    identity = request_identity(request)
+    scan = Scan(id=scan_id, target_id=target.id, configuration={"source":"uploaded_zap_json", "active_scan":False},
+                raw_output=sanitize_json(report), uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"])
     db.add(scan)
     # Findings reference this scan with a database FK. Without an ORM relationship,
     # SQLAlchemy may flush findings before the scan row; explicitly flush the parent
@@ -680,6 +771,8 @@ def import_zap(target_id: str, file: UploadFile = File(...), db: Session = Depen
     db.flush()
     created = 0
     skipped = 0
+    severity_counts: dict[str, int] = {}
+    vulnerability_types: set[str] = set()
     for alert in alerts:
         instances = alert.get("instances") or [{}]
         for instance in instances:
@@ -707,13 +800,22 @@ def import_zap(target_id: str, file: UploadFile = File(...), db: Session = Depen
                               evidence_url=safe_url, status="Needs Review")
             db.add(finding)
             created += 1
+            risk = normalized_zap_risk(alert)
+            severity_counts[risk] = severity_counts.get(risk, 0) + 1
+            category = str(alert.get("name") or "Unclassified scanner alert").strip()
+            if category:
+                vulnerability_types.add(redact_sensitive_text(category)[:120])
+    record_activity(db, identity, "report_uploaded", scan=scan, target=target, details={
+        "findings_imported": created, "instances_skipped_outside_scope": skipped,
+        "severity_counts": severity_counts, "vulnerability_types": sorted(vulnerability_types)[:20],
+    })
     db.commit()
     return {"scan_id":scan_id, "status":"complete", "findings_imported":created, "instances_skipped_outside_scope":skipped,
             "confirmed_findings":0, "message":"Imported scanner observations only. Every finding still needs assessor review."}
 
 @app.post("/api/scans/import")
-def import_zap_api(target_id: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
-    return import_zap(target_id, file, db)
+def import_zap_api(request: Request, target_id: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
+    return import_zap(target_id, request, file, db)
 
 @app.get("/findings")
 def list_findings(target_id: str | None = None, verification: str | None = None, db: Session = Depends(get_db)):
@@ -782,7 +884,7 @@ def normalize_ai_text_list(value, limit: int = 8) -> list[str]:
 
 @app.post("/findings/{finding_id}/analyze")
 @app.post("/api/findings/{finding_id}/analyze")
-async def analyze_finding(finding_id: str, request: AiAnalysisRequest | None = Body(default=None), db: Session = Depends(get_db)):
+async def analyze_finding(finding_id: str, http_request: Request, request: AiAnalysisRequest | None = Body(default=None), db: Session = Depends(get_db)):
     finding = db.get(Finding, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
@@ -986,6 +1088,10 @@ async def analyze_finding(finding_id: str, request: AiAnalysisRequest | None = B
                               "notice": "AI-generated explanation from redacted scanner evidence. It is not technical validation or assessor confirmation."}
         finding.ai_explanation = str(analysis.get("explanation") or "")
         finding.ai_remediation = str(analysis.get("remediation") or "")
+        scan = db.get(Scan, finding.scan_id)
+        target = db.get(Target, scan.target_id) if scan else None
+        record_activity(db, request_identity(http_request), "finding_ai_reviewed", scan=scan, finding=finding, target=target,
+                        details={"risk": finding.risk_level, "provider": "Groq"})
         db.commit()
         return finding_payload(finding)
     except HTTPException:
@@ -996,7 +1102,7 @@ async def analyze_finding(finding_id: str, request: AiAnalysisRequest | None = B
         raise HTTPException(status_code=502, detail=f"Could not reach the AI model ({type(exc).__name__}).") from exc
 
 @app.patch("/findings/{finding_id}/verification")
-def verify_finding(finding_id: str, decision: VerificationRequest, db: Session = Depends(get_db)):
+def verify_finding(finding_id: str, decision: VerificationRequest, request: Request, db: Session = Depends(get_db)):
     finding = db.get(Finding, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
@@ -1012,11 +1118,15 @@ def verify_finding(finding_id: str, decision: VerificationRequest, db: Session =
     finding.verified_at = datetime.now(timezone.utc)
     finding.status = {"needs_review": "Needs Review", "confirmed": "Confirmed", "rejected": "Rejected"}[decision.verification]
     finding.severity_override = finding.assessor_severity
+    scan = db.get(Scan, finding.scan_id)
+    target = db.get(Target, scan.target_id) if scan else None
+    record_activity(db, request_identity(request), "finding_reviewed", scan=scan, finding=finding, target=target,
+                    details={"decision": decision.verification, "risk": finding.risk_level})
     db.commit()
     return finding_payload(finding)
 
 @app.post("/api/findings/{finding_id}/verify")
-def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, db: Session = Depends(get_db)):
+def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, request: Request, db: Session = Depends(get_db)):
     finding = db.get(Finding, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
@@ -1027,6 +1137,10 @@ def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, db: Se
     finding.status = "Confirmed" if decision.action == "Confirm" else "Rejected"
     finding.severity_override = finding.assessor_severity
     finding.verified_at = datetime.now(timezone.utc)
+    scan = db.get(Scan, finding.scan_id)
+    target = db.get(Target, scan.target_id) if scan else None
+    record_activity(db, request_identity(request), "finding_reviewed", scan=scan, finding=finding, target=target,
+                    details={"decision": finding.verification, "risk": finding.risk_level})
     db.commit()
     return {"message": "Finding " + finding.verification, "finding": finding_payload(finding)}
 
