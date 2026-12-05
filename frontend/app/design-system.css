@@ -610,7 +610,27 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .activity-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); max-width: 320px; }
 .activity-type { max-width: 180px; overflow: hidden; padding: 2px var(--space-2); border: 1px solid var(--border); background: var(--surface-2); color: var(--text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .activity-empty-note { margin: var(--space-4) 0; }
+.practice-list { display: grid; gap: var(--space-3); }
+.practice-row { padding: var(--space-4); }
+.practice-vulnerability { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.practice-vulnerability h3 { margin: 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.practice-vulnerability small { display: block; margin-top: var(--space-1); color: var(--muted); font-size: 12px; }
+.practice-controls { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(190px, 240px); align-items: end; gap: var(--space-3); margin-top: var(--space-4); }
+.practice-controls label { display: grid; gap: var(--space-1); color: var(--muted); font-size: 11px; }
+.practice-controls select, .practice-controls input { width: 100%; min-width: 0; height: 38px; padding: 0 var(--space-2); border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: 13px var(--font-sans); }
+.practice-actions { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.practice-conducted { color: var(--muted); font-size: 11px; }
+.practice-assignment-note { margin-top: var(--space-3); color: var(--muted); font-size: 11px; }
+.final-pool-list { display: grid; gap: var(--space-2); }
+.final-pool-item { display: grid; grid-template-columns: 18px minmax(150px, 1fr) minmax(160px, 1fr); align-items: center; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); background: var(--surface); font-size: 12px; }
+.final-pool-item svg { color: var(--ok); }
+.final-pool-item b { overflow-wrap: anywhere; }
+.final-pool-item span { color: var(--muted); }
 @media (max-width: 600px) {
   .setup-progress { display: grid; grid-template-columns: 1fr; }
   .groq-onboarding-dialog { width: min(100%, 560px); }
+  .practice-controls { grid-template-columns: 1fr; }
+  .practice-actions { grid-column: auto; }
+  .final-pool-item { grid-template-columns: 18px minmax(0, 1fr); }
+  .final-pool-item span { grid-column: 2; }
 }

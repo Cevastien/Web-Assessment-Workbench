@@ -26,7 +26,7 @@ from google.oauth2 import id_token as google_id_token
 from starlette.concurrency import run_in_threadpool
 
 from .database import Base, SessionLocal, engine
-from .models import ActivityEvent, Finding, Scan, Target
+from .models import ActivityEvent, Finding, PracticeAssignment, Scan, Target
 
 app = FastAPI(title="Web Assessment Workbench API", version="0.1.0")
 SCAN_LOCK = asyncio.Lock()
@@ -255,6 +255,15 @@ class VerificationRequest(BaseModel):
     verification: str = Field(pattern="^(confirmed|rejected|needs_review)$")
     assessor_severity: str | None = Field(default=None, pattern="^(critical|high|medium|low|info)$")
     comment: str = Field(default="", max_length=10000)
+
+class PracticeAssignmentRequest(BaseModel):
+    vulnerability_type: str = Field(min_length=1, max_length=500)
+    presenter_email: str = Field(min_length=3, max_length=320)
+    scheduled_for: datetime | None = None
+    final_candidate: bool = False
+
+class PracticeCandidateRequest(BaseModel):
+    final_candidate: bool
 
 class ApiVerificationRequest(BaseModel):
     action: str = Field(pattern="^(Confirm|Reject)$")
@@ -644,6 +653,112 @@ def log_workspace_visit(request: Request, db: Session = Depends(get_db)):
     db.commit()
     return {"recorded": True}
 
+def practice_assignment_payload(item: PracticeAssignment) -> dict:
+    return {"id": item.id, "scan_id": item.scan_id, "vulnerability_type": item.vulnerability_type,
+            "presenter_email": item.presenter_email, "presenter_surname": item.presenter_surname,
+            "assigned_by_email": item.assigned_by_email, "assigned_by_surname": item.assigned_by_surname,
+            "scheduled_for": item.scheduled_for.isoformat() if item.scheduled_for else None,
+            "conducted_at": item.conducted_at.isoformat() if item.conducted_at else None,
+            "conducted_by_email": item.conducted_by_email, "conducted_by_surname": item.conducted_by_surname,
+            "final_candidate": item.final_candidate, "created_at": item.created_at.isoformat() if item.created_at else None}
+
+@app.get("/practice-workspace")
+def get_practice_workspace(request: Request, db: Session = Depends(get_db)):
+    identity = request_identity(request)
+    member_map = {email: surname for email, surname in db.execute(
+        select(ActivityEvent.user_email, ActivityEvent.user_surname).distinct()).all()}
+    for email, surname in db.execute(select(Scan.uploaded_by_email, Scan.uploaded_by_surname).where(Scan.uploaded_by_email != "").distinct()).all():
+        member_map[email] = surname or surname_from_email(email)
+    member_map[identity["email"]] = identity["surname"]
+    members = [{"email": email, "surname": surname or surname_from_email(email)} for email, surname in member_map.items()]
+    members.sort(key=lambda item: (item["surname"].casefold(), item["email"].casefold()))
+    assignments = db.scalars(select(PracticeAssignment).order_by(PracticeAssignment.created_at.desc())).all()
+    return {"members": members, "assignments": [practice_assignment_payload(item) for item in assignments]}
+
+@app.put("/scans/{scan_id}/practice-assignment")
+def save_practice_assignment(scan_id: str, body: PracticeAssignmentRequest, request: Request, db: Session = Depends(get_db)):
+    scan = db.get(Scan, scan_id)
+    if not scan:
+        raise HTTPException(status_code=404, detail="Assessment report not found.")
+    vulnerability_type = body.vulnerability_type.strip()
+    exists = db.scalar(select(Finding.id).where(Finding.scan_id == scan_id, Finding.title == vulnerability_type).limit(1))
+    if not exists:
+        raise HTTPException(status_code=422, detail="Choose a vulnerability from this report.")
+    email = body.presenter_email.strip().casefold()
+    member_surname = db.scalar(select(ActivityEvent.user_surname).where(ActivityEvent.user_email == email).limit(1))
+    if not member_surname:
+        member_surname = db.scalar(select(Scan.uploaded_by_surname).where(Scan.uploaded_by_email == email).limit(1))
+    identity = request_identity(request)
+    if email == identity["email"]:
+        member_surname = identity["surname"]
+    if not member_surname:
+        raise HTTPException(status_code=422, detail="Assign this practice to a signed-in workspace member.")
+    if body.scheduled_for and body.scheduled_for.tzinfo is None:
+        raise HTTPException(status_code=422, detail="Practice date and time must include a timezone.")
+    assignment = db.scalar(select(PracticeAssignment).where(
+        PracticeAssignment.scan_id == scan_id, PracticeAssignment.vulnerability_type == vulnerability_type))
+    if body.final_candidate and (not assignment or not assignment.conducted_at):
+        raise HTTPException(status_code=409, detail="Record the practice session before adding it to the final presentation pool.")
+    action = "practice_assignment_updated" if assignment else "practice_assigned"
+    if not assignment:
+        assignment = PracticeAssignment(id=str(uuid.uuid4()), scan_id=scan_id, vulnerability_type=vulnerability_type,
+                                        presenter_email=email, presenter_surname=member_surname,
+                                        assigned_by_email=identity["email"], assigned_by_surname=identity["surname"])
+        db.add(assignment)
+    assignment.presenter_email = email
+    assignment.presenter_surname = member_surname
+    assignment.assigned_by_email = identity["email"]
+    assignment.assigned_by_surname = identity["surname"]
+    assignment.scheduled_for = body.scheduled_for.astimezone(timezone.utc) if body.scheduled_for else None
+    assignment.final_candidate = body.final_candidate
+    target = db.get(Target, scan.target_id)
+    record_activity(db, identity, action, scan=scan, target=target, details={
+        "vulnerability_type": vulnerability_type, "presenter_surname": member_surname,
+        "scheduled_for": assignment.scheduled_for.isoformat() if assignment.scheduled_for else None,
+        "final_candidate": assignment.final_candidate,
+    })
+    db.commit()
+    db.refresh(assignment)
+    return practice_assignment_payload(assignment)
+
+@app.post("/practice-assignments/{assignment_id}/conducted")
+def mark_practice_conducted(assignment_id: str, request: Request, db: Session = Depends(get_db)):
+    assignment = db.get(PracticeAssignment, assignment_id)
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Practice assignment not found.")
+    if not assignment.conducted_at:
+        identity = request_identity(request)
+        assignment.conducted_at = datetime.now(timezone.utc)
+        assignment.conducted_by_email = identity["email"]
+        assignment.conducted_by_surname = identity["surname"]
+        scan = db.get(Scan, assignment.scan_id)
+        target = db.get(Target, scan.target_id) if scan else None
+        record_activity(db, identity, "practice_conducted", scan=scan, target=target, details={
+            "vulnerability_type": assignment.vulnerability_type,
+            "presenter_surname": assignment.presenter_surname,
+        })
+        db.commit()
+        db.refresh(assignment)
+    return practice_assignment_payload(assignment)
+
+@app.patch("/practice-assignments/{assignment_id}/candidate")
+def set_final_candidate(assignment_id: str, body: PracticeCandidateRequest, request: Request, db: Session = Depends(get_db)):
+    assignment = db.get(PracticeAssignment, assignment_id)
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Practice assignment not found.")
+    if body.final_candidate and not assignment.conducted_at:
+        raise HTTPException(status_code=409, detail="Record the practice session before adding it to the final presentation pool.")
+    identity = request_identity(request)
+    assignment.final_candidate = body.final_candidate
+    scan = db.get(Scan, assignment.scan_id)
+    target = db.get(Target, scan.target_id) if scan else None
+    record_activity(db, identity, "final_candidate_selected" if body.final_candidate else "final_candidate_removed",
+                    scan=scan, target=target, details={"vulnerability_type": assignment.vulnerability_type,
+                                                       "presenter_surname": assignment.presenter_surname})
+    db.commit()
+    db.refresh(assignment)
+    return practice_assignment_payload(assignment)
+
 @app.delete("/scans/{scan_id}")
 @app.delete("/api/scans/{scan_id}")
 def delete_scan(scan_id: str, request: Request, db: Session = Depends(get_db)):
@@ -651,6 +766,7 @@ def delete_scan(scan_id: str, request: Request, db: Session = Depends(get_db)):
     if not scan:
         raise HTTPException(status_code=404, detail="Imported audit not found.")
     target = db.get(Target, scan.target_id)
+    db.execute(delete(PracticeAssignment).where(PracticeAssignment.scan_id == scan_id))
     findings_deleted = db.execute(delete(Finding).where(Finding.scan_id == scan_id)).rowcount or 0
     record_activity(db, request_identity(request), "report_deleted", scan=scan, target=target,
                     details={"findings_deleted": findings_deleted})
