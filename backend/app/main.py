@@ -219,8 +219,6 @@ class ApiVerificationRequest(BaseModel):
     severity_override: str | None = Field(default=None, pattern="^(High|Medium|Low|Info)$")
 
 class AiAnalysisRequest(BaseModel):
-    provider: str | None = Field(default=None, pattern="^(huggingface|gemini|groq)$")
-    # User-supplied provider credentials are accepted per request and never written to the DB.
     api_key: str | None = Field(default=None, min_length=1, max_length=512)
 
 def redact_sensitive_text(value: str) -> str:
@@ -304,7 +302,7 @@ async def health():
         database = {"status": "connected", "detail": "Database query succeeded"}
     except Exception:
         database = {"status": "disconnected", "detail": "Database query failed"}
-    ai_provider = os.getenv("AI_PROVIDER", "ollama").lower()
+    ai_provider = os.getenv("AI_PROVIDER", "groq").lower()
     if ai_provider == "ollama":
         try:
             ollama_base = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434").rstrip("/")
@@ -332,8 +330,23 @@ async def health():
                 ai = {"status": "configured" if response.is_success else "error", "detail": "Hugging Face token accepted; inference credits are checked when Qwen runs" if response.is_success else f"Hugging Face returned HTTP {response.status_code}"}
             except Exception as exc:
                 ai = {"status": "error", "detail": f"Hugging Face health check failed: {type(exc).__name__}"}
+    elif ai_provider == "groq":
+        groq_token = os.getenv("GROQ_API_KEY", "").strip()
+        if not groq_token:
+            ai = {"status": "ready", "detail": "Groq is selected; provide the API key in Settings to request reviews"}
+        else:
+            try:
+                async with httpx.AsyncClient(timeout=8) as client:
+                    response = await client.get(
+                        "https://api.groq.com/openai/v1/models",
+                        headers={"Authorization": "Bearer " + groq_token},
+                    )
+                ai = {"status": "configured" if response.is_success else "error",
+                      "detail": "Groq API key accepted; inference is checked when a review runs" if response.is_success else f"Groq returned HTTP {response.status_code}"}
+            except Exception as exc:
+                ai = {"status": "error", "detail": f"Groq health check failed: {type(exc).__name__}"}
     else:
-        ai = {"status": "error", "detail": "AI_PROVIDER must be ollama or huggingface"}
+        ai = {"status": "error", "detail": "AI_PROVIDER must be groq"}
     return {"status": "ok", "database": database["status"], "ai_service": ai["status"],
             "services": {"api": {"status": "connected", "detail": "Responding"}, "database": database, "zap": zap, "ai": ai}}
 
@@ -771,15 +784,12 @@ async def analyze_finding(finding_id: str, request: AiAnalysisRequest | None = B
     finding = db.get(Finding, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
-    ai_provider = (request.provider if request and request.provider else os.getenv("AI_PROVIDER", "ollama")).lower()
-    provider_api_key = request.api_key.strip() if request and request.api_key else ""
-    if ai_provider == "huggingface" and not os.getenv("HF_TOKEN", ""):
-        raise HTTPException(status_code=503, detail="Hugging Face is not configured. Add HF_TOKEN to the backend environment and restart the app.")
-    if ai_provider in {"gemini", "groq"} and not provider_api_key:
-        provider_label = "Gemini" if ai_provider == "gemini" else "Groq"
-        raise HTTPException(status_code=400, detail=f"Add your {provider_label} API key in Settings before requesting an AI review.")
-    if ai_provider not in {"ollama", "huggingface", "gemini", "groq"}:
-        raise HTTPException(status_code=503, detail="Choose Qwen, Gemini, or Groq as the AI provider.")
+    ai_provider = os.getenv("AI_PROVIDER", "groq").lower()
+    provider_api_key = request.api_key.strip() if request and request.api_key else os.getenv("GROQ_API_KEY", "").strip()
+    if ai_provider != "groq":
+        raise HTTPException(status_code=503, detail="This deployment is configured to use Groq only.")
+    if ai_provider == "groq" and not provider_api_key:
+        raise HTTPException(status_code=400, detail="Enter your Groq API key in Settings and save it before requesting a review.")
     scan = db.get(Scan, finding.scan_id)
     target = db.get(Target, scan.target_id) if scan else None
     observation = {
@@ -992,8 +1002,8 @@ def verify_finding(finding_id: str, decision: VerificationRequest, db: Session =
         raise HTTPException(status_code=409, detail="Run an AI review and check its evidence and fix guidance before confirming this finding.")
     finding.verification = decision.verification
     # Keep accepting the legacy optional field for older clients. New reviews leave
-    # severity to Qwen and use the assessor decision only to confirm/reject evidence.
-    # Severity is assessed by Qwen; the human decision records whether the
+    # severity to Groq and use the assessor decision only to confirm/reject evidence.
+    # Severity is assessed by Groq; the human decision records whether the
     # evidence and proposed fix were verified, never a manual score.
     finding.assessor_severity = None
     finding.assessor_comment = decision.comment

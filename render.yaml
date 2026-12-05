@@ -16,11 +16,9 @@ services:
           name: web-assessment-workbench-db
           property: connectionString
       - key: AI_PROVIDER
-        value: huggingface
-      - key: HF_MODEL
-        value: Qwen/Qwen3-14B:deepinfra
-      - key: HF_TOKEN
-        sync: false
+        value: groq
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
       - key: FRONTEND_ORIGINS
         value: https://web-assessment-workbench.vercel.app
       - key: GOOGLE_CLIENT_ID

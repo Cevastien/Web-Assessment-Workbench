@@ -46,10 +46,8 @@ const severityChipClass = (severity: string) => {
 };
 const displaySeverityLabel = (severity: string) => severity.toLowerCase() === "info" ? "Informational" : severity.charAt(0).toUpperCase() + severity.slice(1);
 
-const AI_PROVIDER_SESSION_KEY = "web-assessment-ai-provider-v1";
-const GEMINI_KEY_SESSION_KEY = "web-assessment-gemini-key-v1";
-const GROQ_KEY_SESSION_KEY = "web-assessment-groq-key-v1";
 const THEME_STORAGE_KEY = "web-assessment-theme";
+const GROQ_KEY_SESSION_KEY = "web-assessment-groq-key-v1";
 type ThemePreference = "light" | "dark" | "system";
 
 async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
@@ -59,23 +57,9 @@ async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
 }
 
 function aiAnalysisRequestOptions(): RequestInit {
-  try {
-    const provider = window.sessionStorage.getItem(AI_PROVIDER_SESSION_KEY);
-    if (provider === "gemini" || provider === "groq") {
-      const apiKey = window.sessionStorage.getItem(provider === "gemini" ? GEMINI_KEY_SESSION_KEY : GROQ_KEY_SESSION_KEY)?.trim();
-      const label = provider === "gemini" ? "Gemini" : "Groq";
-      if (!apiKey) throw new Error(`${label} is selected, but its key is missing from this tab. Re-enter it in Settings and save.`);
-      return {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, api_key: apiKey }),
-      };
-    }
-  } catch (error) {
-    if (error instanceof Error && (error.message.startsWith("Gemini is selected") || error.message.startsWith("Groq is selected"))) throw error;
-    throw new Error("This browser blocked the saved AI choice. Re-enter the provider settings in this tab and save.");
-  }
-  return { method: "POST" };
+  const apiKey = window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY)?.trim();
+  if (!apiKey) throw new Error("Enter your Groq API key in Settings and save it before requesting a review.");
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_key: apiKey }) };
 }
 
 const nav = [
@@ -332,8 +316,6 @@ export default function Home() {
   const findingSearchRef = useRef<HTMLInputElement>(null);
   const [settingsView, setSettingsView] = useState("Target & scope");
   const [themePreference, setThemePreference] = useState<ThemePreference>("dark");
-  const [aiProviderChoice, setAiProviderChoice] = useState<"qwen" | "gemini" | "groq">("qwen");
-  const [geminiApiKey, setGeminiApiKey] = useState("");
   const [groqApiKey, setGroqApiKey] = useState("");
   const [groqTestBusy, setGroqTestBusy] = useState(false);
   const [groqTestResult, setGroqTestResult] = useState("");
@@ -356,6 +338,14 @@ export default function Home() {
 
   useEffect(() => {
     setShortcutModifier(/Mac|iPhone|iPad/.test(window.navigator.platform) ? "⌘" : "Ctrl");
+  }, []);
+
+  useEffect(() => {
+    try {
+      setGroqApiKey(window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY) ?? "");
+    } finally {
+      setAiSettingsReady(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -505,19 +495,6 @@ export default function Home() {
     const timer = setInterval(() => void refreshHealth(), 15000);
     return () => clearInterval(timer);
   }, [authenticated]);
-
-  useEffect(() => {
-    try {
-      const provider = window.sessionStorage.getItem(AI_PROVIDER_SESSION_KEY);
-      setAiProviderChoice(provider === "gemini" || provider === "groq" ? provider : "qwen");
-      setGeminiApiKey(window.sessionStorage.getItem(GEMINI_KEY_SESSION_KEY) ?? "");
-      setGroqApiKey(window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY) ?? "");
-    } catch {
-      setAiProviderChoice("qwen");
-    } finally {
-      setAiSettingsReady(true);
-    }
-  }, []);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -759,27 +736,20 @@ export default function Home() {
   }
 
   function saveAiProviderSettings() {
-    if (aiProviderChoice === "gemini" && !geminiApiKey.trim()) {
+    const apiKey = groqApiKey.trim();
+    if (!apiKey) {
       setNoticeError(true);
-      setNotice("Enter a Gemini API key before saving this choice.");
-      return;
-    }
-    if (aiProviderChoice === "groq" && !groqApiKey.trim()) {
-      setNoticeError(true);
-      setNotice("Enter a Groq API key before saving this choice.");
+      setNotice("Enter your Groq API key before saving.");
       return;
     }
     try {
-      window.sessionStorage.setItem(AI_PROVIDER_SESSION_KEY, aiProviderChoice);
-      if (aiProviderChoice === "gemini") window.sessionStorage.setItem(GEMINI_KEY_SESSION_KEY, geminiApiKey.trim());
-      if (aiProviderChoice === "groq") window.sessionStorage.setItem(GROQ_KEY_SESSION_KEY, groqApiKey.trim());
+      window.sessionStorage.setItem(GROQ_KEY_SESSION_KEY, apiKey);
       setAiError("");
-      setAiSettingsReady(true);
       setNoticeError(false);
-      setNotice(aiProviderChoice === "gemini" ? "Gemini is selected for this browser session. New AI reviews will use Gemini." : aiProviderChoice === "groq" ? "Groq is selected for this browser session. New AI reviews will use the Groq key you entered." : "Qwen is selected. New AI reviews will use the backend’s configured Qwen service.");
+      setNotice("Groq is ready in this browser session. New AI reviews will use Groq.");
     } catch {
       setNoticeError(true);
-      setNotice("This browser could not save the AI choice for this session.");
+      setNotice("This browser could not save the Groq key for this session.");
     }
   }
 
@@ -996,7 +966,7 @@ export default function Home() {
     const scannerLabel = item.scanner_severity.toLowerCase();
     const riskFallback = scannerLabel === "info" ? "Informational" : scannerLabel.charAt(0).toUpperCase() + scannerLabel.slice(1);
     const aiRiskLabel = ai?.suggested_severity && !["unknown", "unavailable"].includes(ai.suggested_severity.toLowerCase()) ? ai.suggested_severity : riskFallback;
-    const selectedAiProvider = aiProviderChoice === "groq" ? "Groq" : aiProviderChoice === "gemini" ? "Gemini" : "Qwen";
+    const selectedAiProvider = "Groq";
     return <article className="panel finding-card" key={item.id}>
       <div className="finding-head"><div><span className="eyebrow">ISSUE FROM REPORT · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></div>
       <p className="finding-url">{item.url}</p>
@@ -1056,7 +1026,7 @@ export default function Home() {
               <section className="report-summary-panel"><div className="eyebrow">ZAP SEVERITY DISTRIBUTION</div><h3>Findings by risk label</h3><div className="severity-chart" role="img" aria-label={reportSeverities.map((severity) => `${severity}: ${reportSeverityCounts[severity]}`).join(", ")}>
                 {reportSeverities.map((severity) => { const count = reportSeverityCounts[severity]; const height = count ? Math.max((count / reportMaxSeverityCount) * 100, 6) : 0; return <div className="severity-chart-column" key={severity}><span>{count}</span><div className="severity-chart-track"><i className={severity.toLowerCase()} style={{ height: `${height}%` }} /></div><small>{severity === "Informational" ? "Info" : severity}</small></div>; })}
               </div></section>
-              <section className="report-summary-panel ai-report-highlight"><div className="eyebrow">AI REVIEW SNAPSHOT</div>{aiHighlightFinding ? <><h3>{aiHighlightFinding.title}</h3><p>{aiHighlightFinding.ai_analysis?.result.explanation}</p><small>{aiReviewedReportFindings.length} of {processingFindings.length} findings analyzed · AI suggestions need your review</small></> : <><h3>{aiError || !aiSettingsReady ? "AI review unavailable" : "No AI review available yet"}</h3><p>{processingFindings.length ? "Your ZAP results are ready. Open an issue to retry its AI review." : "This report contains no in-scope findings."}</p></>}</section>
+              <section className="report-summary-panel ai-report-highlight"><div className="eyebrow">AI REVIEW SNAPSHOT</div>{aiHighlightFinding ? <><h3>{aiHighlightFinding.title}</h3><p>{aiHighlightFinding.ai_analysis?.result.explanation}</p><small>{aiReviewedReportFindings.length} of {processingFindings.length} findings analyzed · AI suggestions need your review</small></> : <><h3>{aiError ? "AI review unavailable" : "No AI review available yet"}</h3><p>{processingFindings.length ? "Your ZAP results are ready. Open an issue to retry its AI review." : "This report contains no in-scope findings."}</p></>}</section>
             </div>
             <p className="report-summary-note">Counts come from the uploaded ZAP report. No numeric risk score was included in this report.</p>
           </>}
@@ -1144,7 +1114,7 @@ export default function Home() {
               </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconGlobe /></div><h2>No websites added</h2><p>Add your website before uploading a report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Add website</button></section>}
           </>}
           {settingsView === "Connected services" && <><div className="service-toolbar"><p>Status updates every 15 seconds.</p><button className="secondary" onClick={() => void refreshHealth()}><IconRefresh size={15} /> Refresh</button></div><div className="service-grid">{services.map((service) => { const value = health?.services[service.key]; return <article className="service" key={service.key}><service.icon size={18} /><div className="servicetext"><b>{service.name}</b><small>{value?.detail ?? "Checking connection…"}</small></div><span className={`status ${value?.status ?? "starting"}`}><i />{value?.status === "ready" ? "Ready for JSON Import" : value?.status ?? "starting"}</span></article>; })}</div><div className="footnote"><IconLock size={16} /><span>A green status means the service responded recently.</span></div></>}
-          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Choose your AI helper</h2><p>AI uses a request only when you press its review button on an issue.</p><label>AI provider<select value={aiProviderChoice} onChange={(event) => setAiProviderChoice(event.target.value as "qwen" | "gemini" | "groq")}><option value="qwen">Qwen</option><option value="gemini">Google Gemini</option><option value="groq">Groq</option></select></label>{aiProviderChoice === "gemini" && <label>Google AI Studio API key<input type="password" autoComplete="off" spellCheck={false} value={geminiApiKey} onChange={(event) => setGeminiApiKey(event.target.value)} placeholder="Paste your Gemini API key" /><small><a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer">Get an API key from Google AI Studio</a></small></label>}{aiProviderChoice === "groq" && <><label>Groq API key<input type="password" autoComplete="off" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your Groq API key" /><small><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Create a Groq API key</a></small></label><button type="button" className="secondary" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Testing Groq…" : "Test Groq connection"}</button>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<p className="ai-provider-note">Sends one short “hello” request to Groq using the selected model. The key is not saved by the test service.</p></>}<div className="ai-key-privacy"><IconLock size={16} /><span>{aiProviderChoice === "gemini" ? "Your key stays in this browser session and is sent only for reviews. Google may use free-tier prompts to improve its service; avoid sharing confidential reports." : aiProviderChoice === "groq" ? "Your Groq key stays in this browser session and is sent to the backend only when you request analysis. The backend sends it to Groq and does not save it with findings." : "Qwen uses the service configured for this app."}</span></div><button className="primary" disabled={!aiSettingsReady} onClick={saveAiProviderSettings}>Save</button><p className="ai-provider-note">Applies to new reviews. Open an issue and select “Try again” to refresh its suggestion.</p></section>}
+          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Groq</h2><p>AI uses Groq only when you request a finding review.</p><label>Groq API key<input type="password" autoComplete="off" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your Groq API key" /><small><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Create a Groq API key</a></small></label><div className="btn-row"><button type="button" className="secondary" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Testing Groq…" : "Test Groq connection"}</button><button type="button" className="primary" disabled={!aiSettingsReady || !groqApiKey.trim()} onClick={saveAiProviderSettings}>Save</button></div>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<p className="ai-provider-note">Saved for this browser tab session only. The key is sent to the backend over HTTPS for a review and is not stored with findings.</p></section>}
         </>}
       </div>
     </main>
