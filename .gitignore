@@ -1,4 +1,6 @@
 .env
+.env
+.venv/
 .next/
 .next-build/
 node_modules/

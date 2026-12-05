@@ -1,59 +1,89 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Logo } from "./components/Logo";
+import { GridBackground } from "./components/GridBackground";
+import { Button } from "./components/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "./components/ui/input-group";
+import { Kbd } from "./components/ui/kbd";
 import {
-  IconActivity,
-  IconAlertTriangle,
-  IconArrowLeft,
-  IconBrain,
-  IconChevronRight,
-  IconCircleCheck,
-  IconDatabase,
-  IconFileText,
-  IconFilter,
-  IconGlobe,
-  IconLayoutDashboard,
-  IconListDetails,
-  IconLock,
-  IconMenu2,
-  IconPlus,
-  IconRadar,
-  IconRefresh,
-  IconSearch,
-  IconSettings,
-  IconUpload,
-  IconX,
-} from "@tabler/icons-react";
+  Activity as IconActivity,
+  TriangleAlert as IconAlertTriangle,
+  ArrowLeft as IconArrowLeft,
+  BrainCircuit as IconBrain,
+  ChevronRight as IconChevronRight,
+  CircleCheck as IconCircleCheck,
+  ChevronLeft as IconChevronLeft,
+  Database as IconDatabase,
+  FileText as IconFileText,
+  ListFilter as IconFilter,
+  Globe as IconGlobe,
+  LayoutDashboard as IconLayoutDashboard,
+  ListTodo as IconListDetails,
+  LockKeyhole as IconLock,
+  LogOut as IconLogout,
+  Menu as IconMenu2,
+  Plus as IconPlus,
+  Radar as IconRadar,
+  RefreshCw as IconRefresh,
+  Search as IconSearch,
+  Settings as IconSettings,
+  Upload as IconUpload,
+  X as IconX,
+} from "lucide-react";
+import { IconBrandGithub } from "@tabler/icons-react";
 
 const API = "/backend";
 const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 const DEMO_STORAGE_KEY = "web-assessment-workbench-demo-v1";
+const severityChipClass = (severity: string) => {
+  const value = severity.toLowerCase();
+  if (value === "critical" || value === "critical-high") return "chip chip-critical";
+  if (value === "high") return "chip chip-high";
+  if (value === "medium") return "chip chip-medium";
+  if (value === "low") return "chip chip-low";
+  return "chip chip-info";
+};
+const displaySeverityLabel = (severity: string) => severity.toLowerCase() === "info" ? "Informational" : severity.charAt(0).toUpperCase() + severity.slice(1);
+
 const AI_PROVIDER_SESSION_KEY = "web-assessment-ai-provider-v1";
 const GEMINI_KEY_SESSION_KEY = "web-assessment-gemini-key-v1";
+const GROQ_KEY_SESSION_KEY = "web-assessment-groq-key-v1";
+const THEME_STORAGE_KEY = "web-assessment-theme";
+type ThemePreference = "light" | "dark" | "system";
+
+async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
+  const response = await fetch(input, { ...init, credentials: "same-origin" });
+  if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("assessment-session-expired"));
+  return response;
+}
 
 function aiAnalysisRequestOptions(): RequestInit {
   try {
-    if (window.sessionStorage.getItem(AI_PROVIDER_SESSION_KEY) === "gemini") {
-      const apiKey = window.sessionStorage.getItem(GEMINI_KEY_SESSION_KEY)?.trim();
-      if (!apiKey) throw new Error("Gemini is selected, but its key is missing from this tab. Re-enter it in Settings and save.");
+    const provider = window.sessionStorage.getItem(AI_PROVIDER_SESSION_KEY);
+    if (provider === "gemini" || provider === "groq") {
+      const apiKey = window.sessionStorage.getItem(provider === "gemini" ? GEMINI_KEY_SESSION_KEY : GROQ_KEY_SESSION_KEY)?.trim();
+      const label = provider === "gemini" ? "Gemini" : "Groq";
+      if (!apiKey) throw new Error(`${label} is selected, but its key is missing from this tab. Re-enter it in Settings and save.`);
       return {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "gemini", api_key: apiKey }),
+        body: JSON.stringify({ provider, api_key: apiKey }),
       };
     }
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("Gemini is selected")) throw error;
+    if (error instanceof Error && (error.message.startsWith("Gemini is selected") || error.message.startsWith("Groq is selected"))) throw error;
     throw new Error("This browser blocked the saved AI choice. Re-enter the provider settings in this tab and save.");
   }
   return { method: "POST" };
 }
 
 const nav = [
-  { label: "Dashboard", icon: IconLayoutDashboard },
-  { label: "Assessments", icon: IconListDetails },
-  { label: "Vulnerability Findings", icon: IconAlertTriangle },
-  { label: "Reports", icon: IconFileText },
+  { label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
+  { label: "Assessments", name: "Reports", icon: IconListDetails },
+  { label: "Vulnerability Findings", name: "Issues", icon: IconAlertTriangle },
+  { label: "Reports", name: "PDF reports", icon: IconFileText },
+  { label: "Settings", name: "Settings", icon: IconSettings },
 ];
 
 type Service = { status: string; detail: string };
@@ -110,6 +140,8 @@ type Finding = {
 type AiActionStep = {
   tool: string;
   where: string;
+  fix_area?: "website_code" | "hosting_settings" | "backend" | "database" | "server" | "scan_evidence" | "unknown";
+  responsible_person?: string;
   steps: string[];
   expected_result: string;
   example?: string;
@@ -174,7 +206,97 @@ function severityRank(value: string) {
   return value.toLowerCase() === "critical" || value.toLowerCase() === "high";
 }
 
+function FilterDropdown({
+  label,
+  value,
+  options,
+  onChange,
+  icon,
+}: {
+  label: string;
+  value: string;
+  options: { label: string; value: string }[];
+  onChange: (value: string) => void;
+  icon?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const filteredOptions = options.filter((option) => option.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const selectedIndex = Math.max(0, filteredOptions.findIndex((option) => option.value === value));
+
+  useEffect(() => {
+    if (open) searchRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) { setOpen(false); setQuery(""); }
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [open]);
+
+  const moveFocus = (index: number) => optionRefs.current[(index + filteredOptions.length) % filteredOptions.length]?.focus();
+
+  return <div className="filter-dropdown" ref={rootRef}>
+    {icon && <span className="filter-dropdown-icon" aria-hidden="true">{icon}</span>}
+    <button ref={triggerRef} type="button" className="filter-dropdown-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => { setQuery(""); setOpen((shown) => !shown); }} onKeyDown={(event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setQuery(""); setOpen(true); }
+    }}>
+      <span>{options.find((option) => option.value === value)?.label ?? value}</span><span className={`filter-dropdown-chevron${open ? " open" : ""}`} aria-hidden="true" />
+    </button>
+    {open && <div className="filter-dropdown-menu">
+      <label className="filter-dropdown-search"><IconSearch size={15} aria-hidden="true" /><input ref={searchRef} type="search" role="combobox" aria-label={`Search ${label.toLowerCase()}`} aria-expanded="true" aria-controls={`filter-options-${label.replaceAll(/[^a-z0-9]/gi, "-")}`} aria-autocomplete="list" placeholder={`Search ${label.toLowerCase()}...`} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+        if (event.key === "ArrowDown" && filteredOptions.length) { event.preventDefault(); moveFocus(0); }
+        else if (event.key === "ArrowUp" && filteredOptions.length) { event.preventDefault(); moveFocus(filteredOptions.length - 1); }
+        else if (event.key === "Escape") { event.preventDefault(); setOpen(false); setQuery(""); triggerRef.current?.focus(); }
+        else if (event.key === "Enter" && filteredOptions.length) { event.preventDefault(); onChange(filteredOptions[selectedIndex]?.value ?? filteredOptions[0].value); setOpen(false); setQuery(""); triggerRef.current?.focus(); }
+      }} /></label>
+      <div id={`filter-options-${label.replaceAll(/[^a-z0-9]/gi, "-")}`} role="listbox" aria-label={label}>
+      {filteredOptions.length ? filteredOptions.map((option, index) => <button
+        key={option.value}
+        ref={(node) => { optionRefs.current[index] = node; }}
+        type="button"
+        role="option"
+        aria-selected={value === option.value}
+        tabIndex={-1}
+        className={`filter-dropdown-option${value === option.value ? " selected" : ""}`}
+        onClick={() => { onChange(option.value); setOpen(false); setQuery(""); triggerRef.current?.focus(); }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") { event.preventDefault(); setOpen(false); setQuery(""); triggerRef.current?.focus(); }
+          else if (event.key === "ArrowDown") { event.preventDefault(); moveFocus(index + 1); }
+          else if (event.key === "ArrowUp") { event.preventDefault(); moveFocus(index - 1); }
+          else if (event.key === "Home") { event.preventDefault(); moveFocus(0); }
+          else if (event.key === "End") { event.preventDefault(); moveFocus(filteredOptions.length - 1); }
+          else if (event.key === " " || event.key === "Enter") { event.preventDefault(); onChange(option.value); setOpen(false); setQuery(""); triggerRef.current?.focus(); }
+        }}
+      >{option.label}{value === option.value && <span aria-hidden="true">✓</span>}</button>) : <div className="filter-dropdown-empty">No options found.</div>}
+      </div>
+    </div>}
+  </div>;
+}
+
+function CompactDisclosure({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <section className={`compact-disclosure${open ? " open" : ""}`}>
+    <button type="button" className="compact-disclosure-trigger" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+      <span><b>{title}</b>{hint && <small>{hint}</small>}</span>
+      <IconChevronRight className={open ? "rotated" : ""} size={17} aria-hidden="true" />
+    </button>
+    {open && <div className="compact-disclosure-content">{children}</div>}
+  </section>;
+}
+
 export default function Home() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authConfigured, setAuthConfigured] = useState(true);
+  const [loginError, setLoginError] = useState("");
   const [section, setSection] = useState("Dashboard");
   const [health, setHealth] = useState<Health | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -186,7 +308,6 @@ export default function Home() {
   const [processingFindingCount, setProcessingFindingCount] = useState(0);
   const [processingPhase, setProcessingPhase] = useState<"upload" | "analysis" | "complete">("upload");
   const [processingDataReady, setProcessingDataReady] = useState(false);
-  const [processingStartedAt, setProcessingStartedAt] = useState(0);
   const [mobileNav, setMobileNav] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -198,17 +319,29 @@ export default function Home() {
   const [findingPathFilter, setFindingPathFilter] = useState("");
   const [findingScanFilter, setFindingScanFilter] = useState("");
   const [findingSearch, setFindingSearch] = useState("");
-  const [findingSeverityFilter, setFindingSeverityFilter] = useState("All severities");
-  const [findingReviewFilter, setFindingReviewFilter] = useState("All review states");
+  const [findingSeverityFilter, setFindingSeverityFilter] = useState("Any risk level");
+  const [findingReviewFilter, setFindingReviewFilter] = useState("Any status");
+  const [findingPage, setFindingPage] = useState(1);
+  const [findingsPageSize, setFindingsPageSize] = useState(10);
   const [assessmentSearch, setAssessmentSearch] = useState("");
+  const [reportSearch, setReportSearch] = useState("");
+  const [shortcutModifier, setShortcutModifier] = useState("Ctrl");
   const [assessmentFilter, setAssessmentFilter] = useState("All");
+  const assessmentSearchRef = useRef<HTMLInputElement>(null);
+  const reportSearchRef = useRef<HTMLInputElement>(null);
+  const findingSearchRef = useRef<HTMLInputElement>(null);
   const [settingsView, setSettingsView] = useState("Target & scope");
-  const [aiProviderChoice, setAiProviderChoice] = useState<"qwen" | "gemini">("qwen");
+  const [themePreference, setThemePreference] = useState<ThemePreference>("dark");
+  const [aiProviderChoice, setAiProviderChoice] = useState<"qwen" | "gemini" | "groq">("qwen");
   const [geminiApiKey, setGeminiApiKey] = useState("");
+  const [groqApiKey, setGroqApiKey] = useState("");
+  const [groqTestBusy, setGroqTestBusy] = useState(false);
+  const [groqTestResult, setGroqTestResult] = useState("");
+  const [groqTestError, setGroqTestError] = useState("");
   const [aiSettingsReady, setAiSettingsReady] = useState(false);
-  const [aiSettingsVersion, setAiSettingsVersion] = useState(0);
   const [selectedFindingId, setSelectedFindingId] = useState("");
   const [deleteAuditTarget, setDeleteAuditTarget] = useState<Scan | null>(null);
+  const [clearAuditConfirmText, setClearAuditConfirmText] = useState("");
   const [aiRunningIds, setAiRunningIds] = useState<string[]>([]);
   const [aiError, setAiError] = useState("");
   const [target, setTarget] = useState({
@@ -220,7 +353,97 @@ export default function Home() {
     in_scope: "",
     out_of_scope: "",
   });
-  const attemptedAiIds = useRef(new Set<string>());
+
+  useEffect(() => {
+    setShortcutModifier(/Mac|iPhone|iPad/.test(window.navigator.platform) ? "⌘" : "Ctrl");
+  }, []);
+
+  useEffect(() => {
+    const focusCurrentSearch = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== "k") return;
+      const input = section === "Reports"
+        ? reportSearchRef.current
+        : section === "Vulnerability Findings" && !selectedFindingId
+          ? findingSearchRef.current
+          : section === "Dashboard" || section === "Assessments"
+            ? assessmentSearchRef.current
+            : null;
+      if (!input) return;
+      event.preventDefault();
+      input.focus();
+      input.select();
+    };
+    window.addEventListener("keydown", focusCurrentSearch);
+    return () => window.removeEventListener("keydown", focusCurrentSearch);
+  }, [section, selectedFindingId]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "light" || saved === "dark" || saved === "system") setThemePreference(saved);
+    } catch { /* Keep the dark default if browser storage is unavailable. */ }
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      document.documentElement.dataset.theme = themePreference === "system"
+        ? media.matches ? "dark" : "light"
+        : themePreference;
+    };
+    apply();
+    if (themePreference !== "system") return;
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [themePreference]);
+
+  function chooseTheme(preference: ThemePreference) {
+    setThemePreference(preference);
+    try { window.localStorage.setItem(THEME_STORAGE_KEY, preference); } catch { /* Apply for this visit even if storage is blocked. */ }
+  }
+
+  useEffect(() => {
+    let active = true;
+    const googleErrors: Record<string, string> = {
+      not_configured: "Google sign-in has not been set up for this website yet.",
+      state: "The sign-in request expired or could not be verified. Please try again.",
+      cancelled: "Google sign-in was cancelled.",
+      exchange: "Google could not complete sign-in. Please try again.",
+      not_allowed: "This Google account has not been given access to the workspace.",
+      verify: "Google could not verify this account. Please try again.",
+      network: "Could not reach the sign-in service. Please try again.",
+    };
+    const errorCode = new URLSearchParams(window.location.search).get("google_error");
+    if (errorCode) {
+      setLoginError(googleErrors[errorCode] ?? "Google sign-in could not be completed.");
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+    void Promise.all([
+      fetch(`${API}/auth/session`, { credentials: "same-origin", cache: "no-store" }).then((response) => response.json()),
+      fetch("/api/auth/google/config", { cache: "no-store" }).then((response) => response.json()),
+    ]).then(([session, google]) => {
+      if (!active) return;
+      setAuthConfigured(Boolean(session.configured && google.configured));
+      setAuthenticated(Boolean(session.authenticated));
+    }).catch(() => {
+      if (active) {
+        setAuthConfigured(false);
+        setLoginError("The sign-in service cannot be reached. For local use, start the backend service on port 8000, then reload this page.");
+      }
+    }).finally(() => { if (active) setAuthLoading(false); });
+    const expired = () => {
+      setAuthenticated(false); setLoginError("Your sign-in expired. Please sign in again.");
+      setTargets([]); setScans([]); setFindings([]); setRegistered(null); setHealth(null);
+    };
+    window.addEventListener("assessment-session-expired", expired);
+    return () => { active = false; window.removeEventListener("assessment-session-expired", expired); };
+  }, []);
+
+  async function signOut() {
+    try { await fetch(`${API}/auth/logout`, { method: "POST", credentials: "same-origin" }); } catch { /* Clear the local view even if the server is unavailable. */ }
+    setAuthenticated(false);
+    setTargets([]); setScans([]); setFindings([]);
+  }
 
   async function refreshHealth() {
     if (DEMO_MODE) {
@@ -235,7 +458,7 @@ export default function Home() {
       return;
     }
     try {
-      const response = await fetch(`${API}/health`);
+      const response = await apiFetch(`${API}/health`);
       setHealth(await readApiJson(response));
     } catch {
       setHealth({
@@ -259,9 +482,9 @@ export default function Home() {
       return;
     }
     const [targetResponse, scanResponse, findingResponse] = await Promise.all([
-      fetch(`${API}/targets`),
-      fetch(`${API}/scans`),
-      fetch(`${API}/findings`),
+      apiFetch(`${API}/targets`),
+      apiFetch(`${API}/scans`),
+      apiFetch(`${API}/findings`),
     ]);
     const [targetRows, scanRows, findingRows] = await Promise.all([
       targetResponse.ok ? readApiJson(targetResponse) : [],
@@ -277,16 +500,18 @@ export default function Home() {
   }
 
   useEffect(() => {
+    if (!authenticated) return;
     void refreshHealth();
     const timer = setInterval(() => void refreshHealth(), 15000);
     return () => clearInterval(timer);
-  }, []);
+  }, [authenticated]);
 
   useEffect(() => {
     try {
       const provider = window.sessionStorage.getItem(AI_PROVIDER_SESSION_KEY);
-      setAiProviderChoice(provider === "gemini" ? "gemini" : "qwen");
+      setAiProviderChoice(provider === "gemini" || provider === "groq" ? provider : "qwen");
       setGeminiApiKey(window.sessionStorage.getItem(GEMINI_KEY_SESSION_KEY) ?? "");
+      setGroqApiKey(window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY) ?? "");
     } catch {
       setAiProviderChoice("qwen");
     } finally {
@@ -295,73 +520,30 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (!authenticated) return;
     void loadWorkspace().catch(() => {
       setNoticeError(true);
       setNotice("Could not load assessments from the API. Refresh to try again.");
     });
-  }, []);
+  }, [authenticated]);
 
   useEffect(() => {
-    if (DEMO_MODE || !scans.some((scan) => scan.status === "running")) return;
+    if (!authenticated || DEMO_MODE || !scans.some((scan) => scan.status === "running")) return;
     const timer = setInterval(() => {
-      void Promise.all([fetch(`${API}/scans`), fetch(`${API}/findings`)]).then(async ([scanResponse, findingResponse]) => {
+      void Promise.all([apiFetch(`${API}/scans`), apiFetch(`${API}/findings`)]).then(async ([scanResponse, findingResponse]) => {
         if (scanResponse.ok) setScans((await readApiJson(scanResponse)) as Scan[]);
         if (findingResponse.ok) setFindings((await readApiJson(findingResponse)) as Finding[]);
       }).catch(() => undefined);
     }, 3000);
     return () => clearInterval(timer);
-  }, [scans]);
-
-  useEffect(() => {
-    if (DEMO_MODE || !aiSettingsReady) return;
-    const pending = findings.filter((item) => !item.ai_analysis && !attemptedAiIds.current.has(item.id));
-    if (!pending.length) return;
-    pending.forEach((item) => attemptedAiIds.current.add(item.id));
-    setAiError("");
-    void (async () => {
-      let analyzed = 0;
-      let failure = "";
-      for (const item of pending) {
-        setAiRunningIds((ids) => [...ids, item.id]);
-        try {
-          const response = await fetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions());
-          const result = await readApiJson(response);
-          if (!response.ok) throw new Error(result.detail || "Automatic AI analysis failed");
-          setFindings((rows) => rows.map((row) => row.id === item.id ? result as Finding : row));
-          analyzed++;
-        } catch (error) {
-          failure = error instanceof Error ? error.message : "Automatic AI analysis failed";
-          setAiError(failure);
-          setNoticeError(true);
-          setNotice(`AI review failed: ${failure}`);
-          break;
-        } finally {
-          setAiRunningIds((ids) => ids.filter((id) => id !== item.id));
-        }
-      }
-      if (analyzed > 0 && !failure) {
-        setNoticeError(false);
-        setNotice(`AI analyzed ${analyzed} finding${analyzed === 1 ? "" : "s"}. Review evidence before confirming.`);
-      }
-    })();
-  }, [findings, aiSettingsReady, aiSettingsVersion]);
+  }, [authenticated, scans]);
 
   useEffect(() => {
     if (!processingScanId || !processingDataReady || !scans.some((scan) => scan.id === processingScanId)) return;
-    const scanFindings = findings.filter((finding) => finding.scan_id === processingScanId);
-    const analysisFinished = scanFindings.length === 0 || scanFindings.every((finding) => Boolean(finding.ai_analysis)) || Boolean(aiError);
-    if (!analysisFinished) return;
+    // Show the report as soon as its imported ZAP findings are available.
+    // AI reviews continue in the background and update the snapshot as they finish.
     setProcessingPhase("complete");
-    const timer = setTimeout(() => {
-      setFindingPathFilter("");
-      setFindingScanFilter(processingScanId);
-      setSelectedFindingId("");
-      setSection("Vulnerability Findings");
-      setProcessingScanId("");
-      setProcessingDataReady(false);
-    }, Math.max(1300 - (Date.now() - processingStartedAt), 0));
-    return () => clearTimeout(timer);
-  }, [processingScanId, processingDataReady, processingStartedAt, scans, findings, aiError]);
+  }, [processingScanId, processingDataReady, scans]);
 
   function openRegisterForm() {
     setFormMode("target");
@@ -438,7 +620,7 @@ export default function Home() {
         setShowForm(false);
         return;
       }
-      const response = await fetch(`${API}/targets/validate`, {
+      const response = await apiFetch(`${API}/targets/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -465,7 +647,7 @@ export default function Home() {
   async function submitAssessment(event: React.FormEvent) {
     event.preventDefault();
     if (!assessmentFile) {
-      setNotice("Choose a ZAP JSON report to import.");
+      setNotice("Choose a ZAP .json report.");
       setNoticeError(true);
       return;
     }
@@ -475,7 +657,6 @@ export default function Home() {
     setProcessingPhase("upload");
     setProcessingDataReady(false);
     setProcessingFindingCount(0);
-    setProcessingStartedAt(Date.now());
     setProcessingTargetName(selectedAssessmentTarget?.name ?? target.name);
     const returnSection = section;
     setSection("Assessment Progress");
@@ -487,7 +668,7 @@ export default function Home() {
         if (DEMO_MODE) {
           throw new Error("The preview can save a target locally, but report import needs the connected API.");
         }
-        const targetResponse = await fetch(`${API}/targets/validate`, {
+        const targetResponse = await apiFetch(`${API}/targets/validate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -507,7 +688,7 @@ export default function Home() {
 
       const form = new FormData();
       form.append("file", assessmentFile);
-      const response = await fetch(`${API}/targets/${assessmentTarget.id}/scans/import-zap`, { method: "POST", body: form });
+      const response = await apiFetch(`${API}/targets/${assessmentTarget.id}/scans/import-zap`, { method: "POST", body: form });
       const result = await readApiJson(response);
       if (!response.ok) throw new Error(result.detail || "Report import failed");
       const scanId = String(result.scan_id || "");
@@ -540,7 +721,7 @@ export default function Home() {
     try {
       const form = new FormData();
       form.append("file", file);
-      const response = await fetch(`${API}/targets/${registered.id}/scans/import-zap`, { method: "POST", body: form });
+      const response = await apiFetch(`${API}/targets/${registered.id}/scans/import-zap`, { method: "POST", body: form });
       let data: Record<string, unknown>;
       try {
         data = await response.json();
@@ -561,7 +742,7 @@ export default function Home() {
 
   async function decideFinding(item: Finding, verification: "confirmed" | "rejected" | "needs_review") {
     try {
-      const response = await fetch(`${API}/findings/${item.id}/verification`, {
+      const response = await apiFetch(`${API}/findings/${item.id}/verification`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ verification, comment: item.assessor_comment || "" }),
@@ -583,19 +764,48 @@ export default function Home() {
       setNotice("Enter a Gemini API key before saving this choice.");
       return;
     }
+    if (aiProviderChoice === "groq" && !groqApiKey.trim()) {
+      setNoticeError(true);
+      setNotice("Enter a Groq API key before saving this choice.");
+      return;
+    }
     try {
       window.sessionStorage.setItem(AI_PROVIDER_SESSION_KEY, aiProviderChoice);
       if (aiProviderChoice === "gemini") window.sessionStorage.setItem(GEMINI_KEY_SESSION_KEY, geminiApiKey.trim());
-      else window.sessionStorage.removeItem(GEMINI_KEY_SESSION_KEY);
-      findings.filter((finding) => !finding.ai_analysis).forEach((finding) => attemptedAiIds.current.delete(finding.id));
+      if (aiProviderChoice === "groq") window.sessionStorage.setItem(GROQ_KEY_SESSION_KEY, groqApiKey.trim());
       setAiError("");
-      setAiSettingsVersion((version) => version + 1);
       setAiSettingsReady(true);
       setNoticeError(false);
-      setNotice(aiProviderChoice === "gemini" ? "Gemini is selected for this browser session. New AI reviews will use Gemini." : "Qwen is selected. New AI reviews will use the backend’s configured Qwen service.");
+      setNotice(aiProviderChoice === "gemini" ? "Gemini is selected for this browser session. New AI reviews will use Gemini." : aiProviderChoice === "groq" ? "Groq is selected for this browser session. New AI reviews will use the Groq key you entered." : "Qwen is selected. New AI reviews will use the backend’s configured Qwen service.");
     } catch {
       setNoticeError(true);
       setNotice("This browser could not save the AI choice for this session.");
+    }
+  }
+
+  async function testGroqConnection() {
+    const apiKey = groqApiKey.trim();
+    if (!apiKey) {
+      setGroqTestError("Enter your Groq API key above first.");
+      setGroqTestResult("");
+      return;
+    }
+    setGroqTestBusy(true);
+    setGroqTestError("");
+    setGroqTestResult("");
+    try {
+      const response = await fetch("/api/groq-test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: apiKey }),
+      });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(String(data.detail || "Groq connection test failed."));
+      setGroqTestResult(`Groq replied using ${data.model}: ${data.reply}`);
+    } catch (error) {
+      setGroqTestError(error instanceof Error ? error.message : "Groq connection test failed.");
+    } finally {
+      setGroqTestBusy(false);
     }
   }
 
@@ -605,13 +815,13 @@ export default function Home() {
     setNoticeError(false);
     setAiRunningIds((ids) => ids.includes(item.id) ? ids : [...ids, item.id]);
     try {
-      const response = await fetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions());
+      const response = await apiFetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions());
       const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.detail || "AI analysis failed");
+      if (!response.ok) throw new Error(data.detail || "AI suggestions failed");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
-      setNotice(`${data.ai_analysis?.provider ?? "AI analysis"} is ready. Check the evidence and suggested fix before confirming the finding.`);
+      setNotice(`${data.ai_analysis?.provider ?? "AI suggestions"} is ready. Check the evidence and suggested fix before confirming the finding.`);
     } catch (error) {
-      const message = error instanceof TypeError ? "Could not reach the AI service. Check the backend connection and retry." : error instanceof Error ? error.message : "AI analysis failed.";
+      const message = error instanceof TypeError ? "Could not reach the AI. Check the backend connection and retry." : error instanceof Error ? error.message : "AI suggestions failed.";
       setAiError(message);
       setNotice(`AI review failed: ${message}`);
       setNoticeError(true);
@@ -635,7 +845,7 @@ export default function Home() {
         setNotice(`Audit cleared. Removed ${findings.length - nextFindings.length} findings and their review decisions.`);
         return;
       }
-      const response = await fetch(`${API}/scans/${scan.id}`, { method: "DELETE" });
+      const response = await apiFetch(`${API}/scans/${scan.id}`, { method: "DELETE" });
       const result = await readApiJson(response);
       if (!response.ok) throw new Error(result.detail || "Could not clear this audit");
       setScans((rows) => rows.filter((row) => row.id !== scan.id));
@@ -651,6 +861,8 @@ export default function Home() {
   }
 
   const targetFor = (scan: Scan) => targets.find((item) => item.id === scan.target_id);
+  const deleteConfirmationName = deleteAuditTarget ? targetFor(deleteAuditTarget)?.name ?? deleteAuditTarget.source : "";
+  const canClearAudit = clearAuditConfirmText.trim().toLocaleLowerCase() === deleteConfirmationName.trim().toLocaleLowerCase();
   const findingsFor = (scanId: string) => findings.filter((item) => item.scan_id === scanId);
   const statsFor = (scan: Scan) => {
     const rows = findingsFor(scan.id);
@@ -692,6 +904,11 @@ export default function Home() {
     const searchable = `${targetInfo?.name ?? ""} ${targetInfo?.url ?? ""} ${scan.source}`.toLowerCase();
     return (assessmentFilter === "All" || stats.status === assessmentFilter) && (!query || searchable.includes(query));
   });
+  const filteredReports = scans.filter((scan) => {
+    const query = reportSearch.trim().toLowerCase();
+    const info = targetFor(scan);
+    return !query || `${info?.name ?? ""} ${info?.url ?? ""} ${scan.source}`.toLowerCase().includes(query);
+  });
 
   const filteredFindings = findings.filter((item) => {
     const query = findingSearch.trim().toLowerCase();
@@ -699,45 +916,58 @@ export default function Home() {
     return (!findingPathFilter || endpointPath(item.url) === findingPathFilter)
       && (!findingScanFilter || item.scan_id === findingScanFilter)
       && (!query || searchable.includes(query))
-      && (findingSeverityFilter === "All severities" || item.scanner_severity.toLowerCase() === findingSeverityFilter.toLowerCase())
-      && (findingReviewFilter === "All review states" || item.verification === findingReviewFilter);
+      && (findingSeverityFilter === "Any risk level" || item.scanner_severity.toLowerCase() === findingSeverityFilter.toLowerCase())
+      && (findingReviewFilter === "Any status" || item.verification === findingReviewFilter);
   });
+  const findingsPageCount = Math.max(1, Math.ceil(filteredFindings.length / findingsPageSize));
+  const currentFindingsPage = Math.min(findingPage, findingsPageCount);
+  const paginatedFindings = filteredFindings.slice((currentFindingsPage - 1) * findingsPageSize, currentFindingsPage * findingsPageSize);
   const selectedFinding = findings.find((item) => item.id === selectedFindingId);
   const selectedAssessmentTarget = targets.find((item) => item.id === assessmentTargetId)
     ?? (registered?.id === assessmentTargetId ? registered : null);
   const processingPercent = processingPhase === "upload" ? 35 : processingPhase === "analysis" ? 78 : 100;
-  const processingAiRunning = aiRunningIds.some((id) => findings.some((item) => item.id === id && item.scan_id === processingScanId));
+  const processingFindings = findings.filter((item) => item.scan_id === processingScanId);
+  const reportSeverities = ["Critical", "High", "Medium", "Low", "Informational"];
+  const reportSeverityCounts = Object.fromEntries(reportSeverities.map((severity) => [severity, processingFindings.filter((item) => {
+    const scannerLabel = item.scanner_severity.toLowerCase();
+    return severity === "Informational" ? scannerLabel === "info" || scannerLabel === "informational" : scannerLabel === severity.toLowerCase();
+  }).length])) as Record<string, number>;
+  const reportMaxSeverityCount = Math.max(1, ...Object.values(reportSeverityCounts));
+  const aiReviewedReportFindings = processingFindings.filter((item) => Boolean(item.ai_analysis?.result));
+  const aiRiskOrder: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, informational: 4, info: 4 };
+  const aiHighlightFinding = [...aiReviewedReportFindings].sort((a, b) => (aiRiskOrder[a.ai_analysis?.result.suggested_severity.toLowerCase() ?? ""] ?? 5) - (aiRiskOrder[b.ai_analysis?.result.suggested_severity.toLowerCase() ?? ""] ?? 5))[0];
   const titles: Record<string, string> = {
-    Dashboard: "Assessment dashboard",
-    "New Assessment": "New assessment",
-    "Assessment Progress": "Preparing your findings",
-    Assessments: "Assessment history",
-    "Vulnerability Findings": "Vulnerability findings",
-    Reports: "Assessment reports",
-    Settings: "Workspace settings",
+    Dashboard: "Overview",
+    "New Assessment": "New report",
+    "Assessment Progress": "Preparing your review",
+    Assessments: "Report history",
+    "Vulnerability Findings": "Issues",
+    Reports: "PDF reports",
+    Settings: "Settings",
   };
   const services = [
-    { name: "API backend", key: "api", icon: IconActivity },
-    { name: "PostgreSQL database", key: "database", icon: IconDatabase },
-    { name: "OWASP ZAP · JSON import", key: "zap", icon: IconRadar },
-    { name: "AI service", key: "ai", icon: IconBrain },
+    { name: "App service", key: "api", icon: IconActivity },
+    { name: "Database", key: "database", icon: IconDatabase },
+    { name: "ZAP reports", key: "zap", icon: IconRadar },
+    { name: "AI", key: "ai", icon: IconBrain },
   ];
 
   function assessmentTable(rows: Scan[], compact = false) {
     if (rows.length === 0) {
       return (
-        <section className="panel empty-state">
+        <section className="panel empty-state"><GridBackground />
           <div className="empty-icon"><IconListDetails /></div>
           <h2>{scans.length ? "No assessments match these filters" : "No assessments yet"}</h2>
           <p>{scans.length ? "Clear the status filter or search another target." : "Upload an OWASP ZAP JSON report to create your first assessment record."}</p>
-          {!scans.length && <button className="primary" onClick={startNewAssessment}><IconPlus size={16} /> New assessment</button>}
+          {!scans.length && <button className="primary" onClick={startNewAssessment}><IconPlus size={16} /> New report</button>}
         </section>
       );
     }
     return (
       <div className="table-scroll">
-        <table className="data-table assessment-table">
-          <thead><tr><th>Target</th><th>Assessment date</th><th>Status</th><th>Findings</th>{!compact && <><th>Critical / high</th><th>AI analysis</th><th>Human review</th></>}<th>Actions</th></tr></thead>
+        <table className={`data-table assessment-table${compact ? " compact" : ""}`}>
+          <caption className="sr-only">Report history and review actions</caption>
+          <thead><tr><th scope="col">Website</th><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Issues</th>{!compact && <><th scope="col">High risk</th><th scope="col">AI</th><th scope="col">Review</th></>}<th scope="col">Actions</th></tr></thead>
           <tbody>{rows.map((scan) => {
             const info = targetFor(scan);
             const summary = statsFor(scan);
@@ -747,7 +977,7 @@ export default function Home() {
               <td><span className={`pill ${summary.status.toLowerCase().replaceAll(" ", "-")}`}><i />{summary.status}</span></td>
               <td>{scan.findings_count}</td>
               {!compact && <><td>{summary.criticalHigh}</td><td><span className={`ai-state ${summary.aiStatus === "Complete" ? "complete" : summary.aiStatus === "Unavailable" ? "unavailable" : ""}`}>{summary.aiStatus}</span></td><td>{summary.needsReview ? `${summary.needsReview} need review` : "Reviewed"}</td></>}
-              <td><div className="row-actions"><button className="table-action" onClick={() => { setFindingScanFilter(scan.id); setFindingPathFilter(""); setSection("Vulnerability Findings"); }}>Review</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">Report</a></div></td>
+              <td><div className="row-actions"><button className="table-action" onClick={() => { setFindingPage(1); setFindingScanFilter(scan.id); setFindingPathFilter(""); setSection("Vulnerability Findings"); }}>Review</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">Report</a></div></td>
             </tr>;
           })}</tbody>
         </table>
@@ -757,122 +987,201 @@ export default function Home() {
 
   function renderFindingCard(item: Finding) {
     const ai = item.ai_analysis?.result;
-    const actionSection = (title: string, steps?: AiActionStep[]) => steps?.length ? <section className="ai-action-section"><h3>{title}</h3><div className="ai-action-list">{steps.map((action, index) => <article className="ai-action-card" key={`${title}-${index}`}><div className="ai-action-heading"><b>{action.tool || "Manual review"}</b>{action.where && <span>{action.where}</span>}</div><ol>{(action.steps ?? []).map((step, stepIndex) => <li key={stepIndex}>{step}</li>)}</ol>{action.expected_result && <p><b>Expected result:</b> {action.expected_result}</p>}{action.example && <pre>{action.example}</pre>}</article>)}</div></section> : null;
+    const fixAreaLabels = { website_code: "Website code", hosting_settings: "Website hosting settings", backend: "Backend", database: "Database", server: "Server settings", scan_evidence: "Check the scan result", unknown: "Not identified from this report" };
+    const actionSection = (title: string, steps?: AiActionStep[]) => steps?.length ? <section className="ai-action-section"><h3>{title}</h3><div className="ai-action-list">{steps.map((action, index) => {
+      const cleanSteps = (action.steps ?? []).flatMap((step) => step.split(/\s+(?=\d+[.)]\s+)/).map((part) => part.replace(/^(?:\d+[.)]\s*)+/, "").trim()).filter(Boolean));
+      const isFix = title === "Fix steps";
+      return <article className="ai-action-card" key={`${title}-${index}`}><div className="ai-action-heading"><b>{isFix ? fixAreaLabels[action.fix_area ?? "unknown"] : action.tool || "Manual review"}</b>{!isFix && action.where && <span>{action.where}</span>}</div>{isFix && <div className="fix-location-guide"><p><b>Who can help:</b> {action.responsible_person || "Ask whoever manages or edits this website."}</p><p><b>Where to go:</b> {action.where ? `In the Contnental Gym website project, open ${action.where}.` : "The report does not identify the exact file or settings page. Ask the website maintainer before changing anything."}</p></div>}<ol>{cleanSteps.map((step, stepIndex) => <li key={stepIndex}>{step}</li>)}</ol>{action.expected_result && <p><b>What you should see:</b> {action.expected_result}</p>}{action.example && <div className="copyable-example"><pre>{action.example}</pre><button type="button" className="secondary copy-example" onClick={() => { void navigator.clipboard?.writeText(action.example ?? ""); }}>Copy</button></div>}</article>;
+    })}</div></section> : null;
+    const scannerLabel = item.scanner_severity.toLowerCase();
+    const riskFallback = scannerLabel === "info" ? "Informational" : scannerLabel.charAt(0).toUpperCase() + scannerLabel.slice(1);
+    const aiRiskLabel = ai?.suggested_severity && !["unknown", "unavailable"].includes(ai.suggested_severity.toLowerCase()) ? ai.suggested_severity : riskFallback;
+    const selectedAiProvider = aiProviderChoice === "groq" ? "Groq" : aiProviderChoice === "gemini" ? "Gemini" : "Qwen";
     return <article className="panel finding-card" key={item.id}>
-      <div className="finding-head"><div><span className="eyebrow">SCANNER OBSERVATION · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification.replace("_", " ")}</span></div>
+      <div className="finding-head"><div><span className="eyebrow">ISSUE FROM REPORT · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></div>
       <p className="finding-url">{item.url}</p>
-      <div className="finding-meta"><span>Scanner’s original label: <b>{item.scanner_severity}</b></span></div>
-      {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-analysis-title"><div><div className="eyebrow">AI REVIEW · {item.ai_analysis.provider}</div><h3>{ai?.suggested_severity ?? "Risk level unavailable"}</h3></div><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>{(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div><p>{ai?.explanation}</p><p><b>Why this could matter:</b> {ai?.why_it_matters}</p><p><b>What could happen:</b> {ai?.possible_impact}</p><p><b>Why the AI chose this risk level:</b> {ai?.reasoning}</p><p><b>How strong the evidence is:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Parts of the page involved:</b> {ai?.affected_parameters?.join(", ")}</p>}{actionSection("Check whether this is a real issue", ai?.investigation_steps)}{ai?.remediation && <p><b>Suggested fix:</b> {ai.remediation}</p>}{actionSection("Steps for the website developer", ai?.fix_steps)}{actionSection("Check that the fix worked", ai?.verification_steps)}{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on security check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}<small>AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()}</small><button className="secondary reanalyze-button" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "AI is reviewing…" : `Re-analyze with ${aiProviderChoice === "gemini" ? "Gemini" : "Qwen"}`}</button></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI REVIEW NOT READY</div><p>{aiRunningIds.includes(item.id) ? "The assistant is reviewing this alert…" : "We couldn’t get an AI review yet. This alert has not been assessed, and no AI repair instructions are available. You can leave it for later; confirmation stays unavailable until the review is complete."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Try AI review again</button>}{Boolean(aiError) && <details className="technical-details"><summary>Technical details</summary><p>{aiError}</p></details>}</section>}
-      <details className="technical-details"><summary>Scanner evidence and technical details</summary><div className="evidence-section"><div className="eyebrow">ORIGINAL SCANNER DESCRIPTION</div><p className="finding-description">{plainText(item.description) || "No scanner description was supplied."}</p></div><section className="panel scanner-remediation"><div className="eyebrow">ORIGINAL SCANNER SUGGESTION</div><p>{plainText(item.remediation) || "The scanner did not include a suggested fix."}</p></section><p><b>Observed evidence:</b> {item.evidence || "No evidence supplied."}</p><pre>{JSON.stringify(item.classification, null, 2)}</pre></details>
-      <label className="comment-label">Verification notes<textarea rows={2} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Did the evidence and proposed fix match?" /></label>
-      <div className="decision-actions"><span className="ai-auto-status">{item.ai_analysis ? "Your role: check the AI’s guidance, then decide" : aiRunningIds.includes(item.id) ? "AI is analyzing…" : "Waiting for AI analysis"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Keep for review</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Reject finding</button><button className="primary" disabled={!item.ai_analysis} title={!item.ai_analysis ? "AI analysis is required before confirmation" : "Confirm after verifying the finding and proposed fix"} onClick={() => void decideFinding(item, "confirmed")}>Confirm finding</button></div>
+      {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-summary-head"><div className="eyebrow">AI EXPLANATION · {item.ai_analysis.provider}</div><div className="ai-summary-badges"><span className={severityChipClass(aiRiskLabel)}>{aiRiskLabel} risk</span><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>Evidence: {(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div></div><p className="ai-summary-copy">{ai?.explanation}</p><div className="ai-summary-impact"><b>Why this matters</b><p>{ai?.why_it_matters}</p></div><CompactDisclosure title="Check and fix steps" hint="Step-by-step instructions and how to confirm the fix"><div className="ai-detail-grid">{actionSection("How to check", ai?.investigation_steps)}{ai?.remediation && <section className="ai-action-section"><h3>Suggested fix</h3><p>{ai.remediation}</p></section>}{actionSection("Fix steps", ai?.fix_steps)}{actionSection("Check the fix", ai?.verification_steps)}</div>{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}</CompactDisclosure><CompactDisclosure title="More about this result" hint="Evidence and original ZAP report text"><div className="technical-copy"><p><b>Possible harm:</b> {ai?.possible_impact}</p><p><b>Why this risk level:</b> {ai?.reasoning}</p><p><b>What ZAP reported:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Affected details:</b> {ai?.affected_parameters?.join(", ")}</p>}<div className="evidence-section"><div className="eyebrow">ORIGINAL ZAP DESCRIPTION</div><p>{plainText(item.description) || "No description in the report."}</p><div className="eyebrow">ZAP'S SUGGESTED FIX</div><p>{plainText(item.remediation) || "No fix suggestion in the report."}</p><div className="eyebrow">EVIDENCE RECORDED</div><p>{item.evidence || "The report did not include extra evidence."}</p></div></div></CompactDisclosure><div className="ai-review-time">AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()} <button className="textbutton" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : `Review again with ${selectedAiProvider}`}</button></div></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI EXPLANATION</div><p>{aiRunningIds.includes(item.id) ? "AI is reviewing this issue…" : "No AI review yet. Choose when to spend a request."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Ask {selectedAiProvider} to review</button>}{Boolean(aiError) && <CompactDisclosure title="Why the AI could not answer"><p>{aiError}</p></CompactDisclosure>}</section>}
+      <CompactDisclosure title="Your note" hint="Optional"><label className="comment-label"><span className="sr-only">Your note</span><textarea rows={2} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Is the suggested fix correct?" /></label></CompactDisclosure>
+      <div className="decision-actions"><span className="ai-auto-status">{item.ai_analysis ? "Check the steps, then choose an answer." : aiRunningIds.includes(item.id) ? "AI is checking…" : "AI review not run"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Decide later</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Not an issue</button><button className="primary" disabled={!item.ai_analysis} title={!item.ai_analysis ? "Review with AI before confirming" : "Confirm after checking that the issue is real and the fix works"} onClick={() => void decideFinding(item, "confirmed")}>Confirm</button></div>
     </article>;
   }
+
+  if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Web Assessment" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
+
+  if (!authenticated) return <main className="signin-page">
+    <div className="signin-main">
+      <Logo className="signin-logo" title="Web Assessment" />
+      <h1 className="signin-title">Sign in</h1>
+      {!authConfigured && <p className="signin-error" role="alert">Google sign-in is not configured yet.</p>}
+      {loginError && <p className="signin-error" role="alert">{loginError}</p>}
+      <button className="signin-btn" type="button" disabled={!authConfigured} onClick={() => window.location.assign("/api/auth/google/start")}>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5Z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.9c-.58 2.96-2.26 5.48-4.76 7.18l7.3 5.66c4.26-3.92 7.54-9.7 7.54-17.31Z"/><path fill="#FBBC05" d="M10.54 28.59a14.5 14.5 0 0 1 0-9.18l-7.98-6.19a24 24 0 0 0 0 21.56l7.98-6.19Z"/><path fill="#34A853" d="M24 48c6.48 0 11.92-2.13 15.89-5.81l-7.3-5.66c-2.02 1.35-4.6 2.15-8.59 2.15-6.26 0-11.57-4.22-13.46-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48Z"/></svg>
+        Continue with Google
+      </button>
+      <p className="signin-note">Only Google Workspace accounts from <strong>umindanao.edu.ph</strong> can sign in.</p>
+    </div>
+  </main>;
 
   return <div className="shell">
     {mobileNav && <button className="nav-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
-      <div className="brand"><span className="brandmark">WA</span><div><b>WEB ASSESSMENT</b><small>RESEARCH WORKSPACE</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
+      <div className="brand"><Logo className="brandmark" title="Web Assessment" /><div><b>WEB ASSESSMENT</b><small>PENTESTING WORKSPACE</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
       <div className="workspace-label">WORKSPACE</div>
-      <nav>{nav.map((item) => <button key={item.label} onClick={() => { setSection(item.label); setMobileNav(false); }} className={section === item.label || (section === "New Assessment" && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} stroke={1.7} /><span>{item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button>)}</nav>
-      <div className="sidebottom"><div className="access"><IconLock size={17} /><div><b>Authorized use only</b><small>Import scoped scanner evidence</small></div></div><div className="profile"><span>RA</span><div><b>Research assessor</b><small>{DEMO_MODE ? "Browser-only preview" : "Assessment workspace"}</small></div></div></div>
+      <nav aria-label="Workspace navigation">{nav.map((item) => <button key={item.label} aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { setSection(item.label); setMobileNav(false); }} className={section === item.label || (section === "New Assessment" && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button>)}</nav>
+      <div className="sidebottom"><a className="github-link" href="https://github.com/Cevastien/Web-Assessment-Workbench" target="_blank" rel="noreferrer" aria-label="Open our GitHub repository" title="GitHub"><IconBrandGithub size={20} strokeWidth={1.8} /></a><button className="auth-logout" onClick={() => void signOut()} title="Sign out" aria-label="Sign out"><IconLogout size={16} /><span>Sign out</span></button></div>
     </aside>
 
-    <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 /></button><div className="crumb">ASSESSMENT WORKSPACE <IconChevronRight size={14} /> {titles[section].toUpperCase()}</div><div className="header-right"><button className={`settings-shortcut${section === "Settings" ? " active" : ""}`} title="Settings" aria-label="Workspace settings" onClick={() => { setSection("Settings"); setSettingsView("Target & scope"); }}><IconSettings size={17} /></button><span className="env"><i /> {DEMO_MODE ? "DEMO PREVIEW" : "LIVE WORKSPACE"}</span><button className="avatar" aria-label="Local assessor">RA</button></div></header>
+    <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{titles[section]}</div></header>
       <div className="content">
-        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">AUTHORIZED SECURITY ASSESSMENT</div><h1>{titles[section]}</h1><p>{section === "Dashboard" ? "Recent assessments and findings that need review." : section === "New Assessment" ? "Upload scanner evidence for an authorized target." : section === "Vulnerability Findings" ? "Review scanner evidence, AI guidance, and assessor decisions." : "Review assessment activity and saved evidence."}</p></div>{section !== "New Assessment" && <button className="primary page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={17} />{section === "Settings" ? "Register target" : "New assessment"}</button>}</div>}
-        {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{noticeError && aiError ? "AI analysis couldn't run. Check the AI service in Settings." : notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
+        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{titles[section]}</h1><p>{section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Add a website and its ZAP report." : section === "Vulnerability Findings" ? "Review each issue and its suggested fix." : section === "Assessments" ? "See reports you have uploaded." : section === "Reports" ? "Open a summary of reviewed issues." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New report"}</Button>}</div>}
+        {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
           <div className="stat-grid dashboard-stats">
-            <article className="stat"><div>TOTAL ASSESSMENTS <IconListDetails size={17} /></div><strong>{assessmentCounts.all}</strong><small>Imported ZAP reports</small></article>
-            <article className="stat"><div>FINDINGS TO REVIEW <IconAlertTriangle size={17} /></div><strong>{findingsToReview}</strong><small>Awaiting your decision</small></article>
-            <article className="stat"><div>CONFIRMED FINDINGS <IconCircleCheck size={17} /></div><strong>{confirmedFindings}</strong><small>Confirmed by an assessor</small></article>
+            <article className="stat"><div>REPORTS <IconListDetails size={17} /></div><strong>{assessmentCounts.all}</strong></article>
+            <article className="stat"><div>TO REVIEW <IconAlertTriangle size={17} /></div><strong>{findingsToReview}</strong></article>
+            <article className="stat"><div>CONFIRMED <IconCircleCheck size={17} /></div><strong>{confirmedFindings}</strong></article>
           </div>
-          <div className="sectionrow assessment-toolbar"><div><h2>Assessment history</h2><p>Live records from your assessment database.</p></div><button className="textbutton" onClick={() => setSection("Assessments")}>All assessments <IconChevronRight size={15} /></button></div>
-          <div className="table-tools"><label className="search-field"><IconSearch size={16} /><input value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search targets or reports" /></label><span className="result-count">{filteredAssessments.length} assessments</span></div>
+          <div className="sectionrow assessment-toolbar"><div><h2>Recent reports</h2></div><button className="textbutton" onClick={() => setSection("Assessments")}>See all <IconChevronRight size={15} /></button></div>
+          <div className="table-tools"><InputGroup className="table-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search websites or reports" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search websites or reports" /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup><span className="result-count">{filteredAssessments.length} reports</span></div>
           {assessmentTable(filteredAssessments, true)}
         </>}
 
         {section === "Assessment Progress" && <section className="panel assessment-progress">
-          <div className="progress-header"><div className={`progress-icon ${processingPhase === "complete" ? "complete" : "loading"}`}><IconActivity size={21} /></div><div className="progress-title"><div className="eyebrow">ASSESSMENT IMPORT</div><h2>{processingPhase === "upload" ? "Uploading and validating report" : processingPhase === "analysis" ? "Analyzing imported findings" : "Findings are ready"}</h2><p>{processingTargetName} · {processingFindingCount} finding instances</p></div><span className={`pill ${processingPhase === "complete" ? "completed" : "processing"}`}><i />{processingPhase === "complete" ? "Ready to review" : "Processing"}</span></div>
-          <div className="progress-summary"><span>Assessment progress</span><b>{processingPercent}%</b></div><div className="assessment-progress-bar" role="progressbar" aria-valuenow={processingPercent} aria-valuemin={0} aria-valuemax={100}><span className={processingPhase === "complete" ? "" : "indeterminate"} style={{ width: `${processingPercent}%` }} /></div>
-          <div className="progress-steps">
-            <div className="progress-step done"><span>✓</span><div><b>Upload ZAP JSON</b><small>Report received</small></div><em>Complete</em></div>
-            <div className="progress-step done"><span>✓</span><div><b>Validate target scope</b><small>Out-of-scope URLs filtered</small></div><em>Complete</em></div>
-            <div className={`progress-step ${processingPhase === "analysis" ? "active" : processingPhase === "complete" && !aiError ? "done" : ""}`}><span>{processingPhase === "complete" && !aiError ? "✓" : "3"}</span><div><b>AI analysis</b><small>{aiError ? "Service unavailable; findings are still available" : processingPhase === "complete" ? "Analysis attempt finished" : processingAiRunning ? "Reviewing imported evidence" : "Starting analysis"}</small></div><em>{aiError ? "Unavailable" : processingPhase === "complete" ? "Complete" : "In progress"}</em></div>
-            <div className="progress-step"><span>4</span><div><b>Human review</b><small>Confirm or reject each finding</small></div><em>Next</em></div>
-            <div className="progress-step"><span>5</span><div><b>Assessment report</b><small>Generated from reviewed findings</small></div><em>After review</em></div>
-          </div>
-          <div className="progress-note">This imports a report generated in ZAP. It does not start a live scan, and AI never confirms findings.</div>
-          {aiError && <div className="progress-ai-note">AI analysis could not complete. You can still inspect the ZAP evidence and make human review decisions.</div>}
-          <button className="secondary progress-review" onClick={() => { setFindingScanFilter(processingScanId); setFindingPathFilter(""); setSection("Vulnerability Findings"); setProcessingScanId(""); setProcessingDataReady(false); }} disabled={!processingScanId}>View findings</button>
+          <div className="progress-header"><div className={`progress-icon ${processingPhase === "complete" ? "complete" : "loading"}`}><IconActivity size={21} /></div><div className="progress-title"><div className="eyebrow">ZAP REPORT</div><h2>{processingPhase === "upload" ? "Importing your report" : processingPhase === "analysis" ? "Preparing your results" : "Assessment summary"}</h2><p>{processingTargetName} · {processingFindings.length || processingFindingCount} findings</p></div><span className={`pill ${processingPhase === "complete" ? "completed" : "processing"}`}><i />{processingPhase === "complete" ? "Ready to review" : "Processing"}</span></div>
+          {processingPhase !== "complete" && <><div className="progress-summary"><span>{processingPhase === "upload" ? "Importing your report" : "Preparing your summary"}</span><b>{processingPercent}%</b></div><div className="assessment-progress-bar" role="progressbar" aria-valuenow={processingPercent} aria-valuemin={0} aria-valuemax={100}><span className="indeterminate" style={{ width: `${processingPercent}%` }} /></div><div className="progress-steps"><div className="progress-step done"><span>✓</span><div><b>Report imported</b></div><em>Done</em></div><div className="progress-step active"><span>2</span><div><b>Preparing summary</b></div><em>Working</em></div></div><div className="progress-note">This uses your uploaded report. It does not start a new website scan. AI runs only when you ask it to review an issue.</div></>}
+          {processingPhase === "complete" && <>
+            <div className="report-severity-cards">{reportSeverities.map((severity) => <article className={`report-severity-card ${severity.toLowerCase()}`} key={severity}><strong>{reportSeverityCounts[severity]}</strong><span>{severity}</span></article>)}</div>
+            <div className="report-summary-grid">
+              <section className="report-summary-panel"><div className="eyebrow">ZAP SEVERITY DISTRIBUTION</div><h3>Findings by risk label</h3><div className="severity-chart" role="img" aria-label={reportSeverities.map((severity) => `${severity}: ${reportSeverityCounts[severity]}`).join(", ")}>
+                {reportSeverities.map((severity) => { const count = reportSeverityCounts[severity]; const height = count ? Math.max((count / reportMaxSeverityCount) * 100, 6) : 0; return <div className="severity-chart-column" key={severity}><span>{count}</span><div className="severity-chart-track"><i className={severity.toLowerCase()} style={{ height: `${height}%` }} /></div><small>{severity === "Informational" ? "Info" : severity}</small></div>; })}
+              </div></section>
+              <section className="report-summary-panel ai-report-highlight"><div className="eyebrow">AI REVIEW SNAPSHOT</div>{aiHighlightFinding ? <><h3>{aiHighlightFinding.title}</h3><p>{aiHighlightFinding.ai_analysis?.result.explanation}</p><small>{aiReviewedReportFindings.length} of {processingFindings.length} findings analyzed · AI suggestions need your review</small></> : <><h3>{aiError || !aiSettingsReady ? "AI review unavailable" : "No AI review available yet"}</h3><p>{processingFindings.length ? "Your ZAP results are ready. Open an issue to retry its AI review." : "This report contains no in-scope findings."}</p></>}</section>
+            </div>
+            <p className="report-summary-note">Counts come from the uploaded ZAP report. No numeric risk score was included in this report.</p>
+          </>}
+          {aiError && processingPhase === "complete" && <div className="progress-ai-note">AI could not review every finding. The ZAP results are still available.</div>}
+          <div className="result-actions"><button className="secondary" onClick={() => { setSection("Dashboard"); setProcessingScanId(""); setProcessingDataReady(false); }}>Dashboard</button><button className="primary progress-review" onClick={() => { setFindingPage(1); setFindingScanFilter(processingScanId); setFindingPathFilter(""); setSelectedFindingId(""); setSection("Vulnerability Findings"); setProcessingScanId(""); setProcessingDataReady(false); }} disabled={!processingScanId}>Review findings</button></div>
         </section>}
 
         {section === "New Assessment" && <>
-          {targets.length > 1 && <label className="target-selector">Import report for<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
+          {targets.length > 1 && <label className="target-selector">Website<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
           {registered ? <>
-            <section className="panel import-workflow"><div className="eyebrow">ASSESSOR WORKFLOW · {registered.name}</div><h2>Import an OWASP ZAP JSON report</h2><p>Choose a report generated for <b>{new URL(registered.url).hostname}</b>. Only entries matching the saved scope are imported. Uploading does not launch ZAP or scan the website.</p><label className="primary import-upload"><IconUpload size={17} />{busy ? "Importing report…" : "Choose ZAP JSON report"}<input type="file" accept=".json,application/json" disabled={busy} onChange={importZap} /></label><small className="import-help">Each imported finding starts as Needs Review. AI analysis never confirms vulnerabilities.</small></section>
-            <section className="workflow-steps" aria-label="Assessment workflow"><div className="workflow-step current"><span>01</span><b>Upload ZAP JSON</b><small>Local scanner export</small></div><div className="workflow-step"><span>02</span><b>Parse & validate</b><small>Scope-filtered evidence</small></div><div className="workflow-step"><span>03</span><b>AI analysis</b><small>Advisory explanations</small></div><div className="workflow-step"><span>04</span><b>Human review</b><small>Confirm or reject</small></div><div className="workflow-step"><span>05</span><b>Report</b><small>Reviewed results</small></div></section>
-            <section className="panel selected-target"><IconGlobe size={18} /><div><b>{registered.name}</b><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><button className="textbutton" onClick={() => { setSection("Settings"); setSettingsView("Target & scope"); }}>Review scope</button></section>
-          </> : <section className="panel empty-state"><div className="empty-icon"><IconGlobe /></div><h2>Register an authorized target first</h2><p>Assessment reports are attached to a target and filtered against its approved URL scope.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Register target</button></section>}
+            <section className="panel import-workflow"><div className="eyebrow">{registered.name}</div><h2>Upload a ZAP report</h2><p>Choose a report generated for <b>{new URL(registered.url).hostname}</b>. Only pages you approved are included. This does not scan your website.</p><label className="primary import-upload"><IconUpload size={17} />{busy ? "Importing…" : "Choose report"}<input type="file" accept=".json,application/json" disabled={busy} onChange={importZap} /></label><small className="import-help">AI suggestions are for guidance. You make the final decision.</small></section>
+            <section className="workflow-steps" aria-label="What happens next"><div className="workflow-step current"><span>01</span><b>Upload report</b><small>Your saved report</small></div><div className="workflow-step"><span>02</span><b>Check website</b><small>Approved pages only</small></div><div className="workflow-step"><span>03</span><b>AI suggestions</b><small>Plain-language help</small></div><div className="workflow-step"><span>04</span><b>Your review</b><small>Confirm or dismiss</small></div><div className="workflow-step"><span>05</span><b>Report</b><small>Your decisions</small></div></section>
+            <section className="panel selected-target"><IconGlobe size={18} /><div><b>{registered.name}</b><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><button className="textbutton" onClick={() => { setSection("Settings"); setSettingsView("Target & scope"); }}>Edit pages</button></section>
+          </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconGlobe /></div><h2>Add your website first</h2><p>Then upload its ZAP report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Add website</button></section>}
         </>}
 
         {section === "Assessments" && <>
-          <div className="assessment-controls"><div className="filter-tabs" aria-label="Filter assessments">{["All", "Processing", "Needs Review", "Completed", "Failed"].map((filter) => <button key={filter} className={assessmentFilter === filter ? "selected" : ""} onClick={() => setAssessmentFilter(filter)}>{filter}{filter === "All" ? ` (${assessmentCounts.all})` : ` (${filter === "Needs Review" ? assessmentCounts.needsReview : filter === "Processing" ? assessmentCounts.processing : filter === "Completed" ? assessmentCounts.completed : assessmentCounts.failed})`}</button>)}</div><label className="search-field"><IconSearch size={16} /><input value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search target..." /></label></div>
+          <div className="assessment-controls"><div className="filter-tabs" aria-label="Filter assessments">{["All", "Processing", "Needs Review", "Completed", "Failed"].map((filter) => <button key={filter} className={assessmentFilter === filter ? "selected" : ""} onClick={() => setAssessmentFilter(filter)}>{filter}{filter === "All" ? ` (${assessmentCounts.all})` : ` (${filter === "Needs Review" ? assessmentCounts.needsReview : filter === "Processing" ? assessmentCounts.processing : filter === "Completed" ? assessmentCounts.completed : assessmentCounts.failed})`}</button>)}</div><InputGroup className="target-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search targets" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search target..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup></div>
           {assessmentTable(filteredAssessments)}
           <div className="table-footer">Showing {filteredAssessments.length} of {scans.length} assessments</div>
         </>}
 
         {section === "Vulnerability Findings" && <>
-          <div className="finding-controls"><label className="search-field"><IconSearch size={16} /><input value={findingSearch} onChange={(event) => setFindingSearch(event.target.value)} placeholder="Search vulnerability, URL, evidence..." /></label><label className="select-filter"><IconFilter size={15} /><select value={findingSeverityFilter} onChange={(event) => setFindingSeverityFilter(event.target.value)}><option>All severities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option><option>Informational</option></select></label><label className="select-filter"><select value={findingReviewFilter} onChange={(event) => setFindingReviewFilter(event.target.value)}><option>All review states</option><option value="needs_review">Needs review</option><option value="confirmed">Confirmed</option><option value="rejected">Rejected</option></select></label></div>
-          {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
+          <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup><FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>
+          {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
           {selectedFinding ? <><button className="back-link" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={16} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
-            <div className="finding-table-heading"><div><h2>Finding directory</h2><p>{filteredFindings.length} scanner observations · review each instance against its evidence</p></div></div>
-            <div className="table-scroll"><table className="data-table findings-table"><thead><tr><th>Vulnerability</th><th>AI suggested severity</th><th>Affected instances</th><th>Affected endpoint</th><th>Evidence</th><th>AI analysis</th><th>Human review</th><th /></tr></thead><tbody>{filteredFindings.map((item) => { const instanceCount = findings.filter((candidate) => candidate.scan_id === item.scan_id && candidate.title === item.title && candidate.category === item.category && candidate.scanner_severity === item.scanner_severity).length; const suggestedSeverity = item.ai_analysis?.result.suggested_severity; const displaySeverity = suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : item.scanner_severity; return <tr key={item.id}><td><b>{item.title}</b><small>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small></td><td><span className={`severity-tag ${displaySeverity.toLowerCase()}`}>{suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : `ZAP: ${item.scanner_severity}`}</span></td><td>{instanceCount}</td><td className="endpoint-cell">{item.url}</td><td className="evidence-cell">{plainText(item.evidence) || "No instance evidence"}</td><td><span className={`ai-state ${item.ai_analysis ? "complete" : aiError ? "unavailable" : ""}`}>{item.ai_analysis ? "Analyzed" : aiRunningIds.includes(item.id) ? "Analyzing" : aiError ? "Unavailable" : "Pending"}</span></td><td><span className={`decision ${item.verification}`}>{item.verification.replace("_", " ")}</span></td><td><button className="table-action" onClick={() => setSelectedFindingId(item.id)}>Review</button></td></tr>; })}</tbody></table></div>
-          </> : <section className="panel empty-state"><div className="empty-icon"><IconAlertTriangle /></div><h2>{findings.length ? "No findings match these filters" : "No findings imported"}</h2><p>{findings.length ? "Change or clear your filters to see findings." : "Upload a ZAP JSON report to build the review directory."}</p>{!findings.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New assessment</button>}</section>}
+            <div className="finding-table-heading"><div><h2>Issues found</h2></div></div>
+            <div className="table-scroll">
+              <table className="data-table findings-table">
+                <caption className="sr-only">Website issues and review status</caption>
+                <thead><tr><th scope="col">Issue</th><th scope="col">Risk</th><th scope="col">Page or file</th><th scope="col">Review</th><th scope="col">Details</th></tr></thead>
+                <tbody>{paginatedFindings.map((item) => {
+                  const suggestedSeverity = item.ai_analysis?.result.suggested_severity;
+                  const displaySeverity = suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : item.scanner_severity;
+                  const displaySeverityText = displaySeverityLabel(displaySeverity);
+                  return <tr key={item.id}>
+                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small></td>
+                    <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td>
+                    <td className="endpoint-cell" title={item.url}>{item.url}</td>
+                    <td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td>
+                    <td><button className="table-action" onClick={() => setSelectedFindingId(item.id)}>Open</button></td>
+                  </tr>;
+                })}</tbody>
+              </table>
+            </div>
+            <div className="pagination" aria-label="Issue pages">
+              <div className="pagination-summary">
+                <label className="pagination-page-size">Rows per page
+                  <select value={findingsPageSize} onChange={(event) => { setFindingsPageSize(Number(event.target.value)); setFindingPage(1); }} aria-label="Rows per page">
+                    {[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
+                  </select>
+                </label>
+                <span>Showing {(currentFindingsPage - 1) * findingsPageSize + 1}–{Math.min(currentFindingsPage * findingsPageSize, filteredFindings.length)} of {filteredFindings.length}</span>
+              </div>
+              <div className="pagination-controls">
+                <button className="secondary" onClick={() => setFindingPage((page) => Math.max(1, page - 1))} disabled={currentFindingsPage === 1}><IconChevronLeft size={16} />Previous</button>
+                <span>Page {currentFindingsPage} of {findingsPageCount}</span>
+                <button className="secondary" onClick={() => setFindingPage((page) => Math.min(findingsPageCount, page + 1))} disabled={currentFindingsPage === findingsPageCount}>Next<IconChevronRight size={16} /></button>
+              </div>
+            </div>
+          </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconAlertTriangle /></div><h2>{findings.length ? "No issues match these filters" : "No issues yet"}</h2><p>{findings.length ? "Change or clear the filters to see more." : "Upload a ZAP report to see issues here."}</p>{!findings.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New report</button>}</section>}
         </>}
 
-        {section === "Reports" && (scans.length ? <div className="report-list">{scans.map((scan) => { const stats = statsFor(scan); const info = targetFor(scan); return <article className="panel report-row" key={scan.id}><div className="report-icon"><IconFileText /></div><div className="report-main"><b>{info?.name ?? "Assessment report"}</b><p>{scan.source} · {new Date(scan.created_at).toLocaleString()}</p><div className="audit-summary"><span>{scan.findings_count} findings</span><span>{stats.needsReview} needs review</span><span>{stats.rows.filter((item) => item.verification === "confirmed").length} confirmed</span></div></div><div className="report-actions"><a className="secondary" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">Open PDF report</a><button className="clear-audit" onClick={() => setDeleteAuditTarget(scan)}>Clear audit</button></div></article>; })}</div> : <section className="panel empty-state"><div className="empty-icon"><IconFileText /></div><h2>No reports available</h2><p>Import scanner evidence and review findings before opening an assessment report.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New assessment</button></section>)}
+        {section === "Reports" && (scans.length ? <>
+          <div className="table-tools"><InputGroup className="table-search-field"><InputGroupInput ref={reportSearchRef} type="search" aria-label="Search websites or reports" value={reportSearch} onChange={(event) => setReportSearch(event.target.value)} placeholder="Search websites or reports" /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup><span className="result-count">{filteredReports.length} reports</span></div>
+          {filteredReports.length ? <div className="table-scroll"><table className="data-table reports-table">
+            <caption className="sr-only">Reports and assessment status</caption>
+            <thead><tr><th scope="col">Report</th><th scope="col">Status</th><th scope="col">Findings</th><th scope="col">Needs review</th><th scope="col">Confirmed</th><th scope="col">Created</th><th scope="col">Actions</th></tr></thead>
+            <tbody>{filteredReports.map((scan) => { const stats = statsFor(scan); const info = targetFor(scan); return <tr key={scan.id}>
+              <td><b>{info?.name ?? "Final report"}</b><small>{scan.source}</small></td>
+              <td><span className={`pill ${stats.status.toLowerCase().replaceAll(" ", "-")}`}><i />{stats.status}</span></td>
+              <td>{scan.findings_count}</td><td>{stats.needsReview}</td><td>{stats.rows.filter((item) => item.verification === "confirmed").length}</td>
+              <td>{new Date(scan.created_at).toLocaleDateString()}</td>
+              <td><div className="row-actions"><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">Open PDF</a><button className="table-action" onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Clear</button></div></td>
+            </tr>; })}</tbody>
+          </table></div> : <div className="table-empty">No reports match “{reportSearch}”.</div>}
+        </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconFileText /></div><h2>No reports available</h2><p>Import scanner evidence and review findings before opening an assessment report.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New report</button></section>)}
 
         {section === "Settings" && <>
-          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Target & scope</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI provider</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Connected services</button></div>
+          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
+          {settingsView === "Appearance" && <section className="panel appearance-settings"><div className="eyebrow">DISPLAY</div><h2>Theme</h2><p>Choose light, dark, or match your device.</p><div className="theme-toggle" role="group" aria-label="Color theme">{(["light", "dark", "system"] as const).map((preference) => <button key={preference} type="button" className={themePreference === preference ? "selected" : ""} aria-pressed={themePreference === preference} onClick={() => chooseTheme(preference)}>{preference[0].toUpperCase() + preference.slice(1)}</button>)}</div></section>}
           {settingsView === "Target & scope" && <>
             {targets.length > 1 && <label className="target-selector">Selected target<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
-            {registered ? <><section className="panel target-card"><div className="target-card-head"><div className="target-symbol"><IconGlobe /></div><div><h2>{registered.name}</h2><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><span className="status connected"><i />Authorization recorded</span></div><div className="target-details">{!DEMO_MODE && <div><b>AUTHORIZED CONTACT</b><span>{registered.owner_contact}</span></div>}{registered.application_description && <div><b>APPLICATION</b><span>{registered.application_description}</span></div>}<div><b>IN-SCOPE URLS</b><span>{registered.in_scope.join(", ")}</span></div>{registered.out_of_scope.length > 0 && <div><b>OUT-OF-SCOPE URLS</b><span>{registered.out_of_scope.join(", ")}</span></div>}</div><div className="target-callout"><IconLock size={15} />Uploaded observations outside the saved scope are excluded from this workspace.</div></section>
-              <section className="panel directory-panel"><div className="directory-heading"><div><h2>Finding path directory</h2><p>Report URLs with imported findings and assessor review status.</p></div></div>{(() => { const directory = new Map<string, Finding[]>(); findings.forEach((item) => { const path = endpointPath(item.url); directory.set(path, [...(directory.get(path) ?? []), item]); }); const rows = [...directory.entries()].sort(([a], [b]) => a.localeCompare(b)); return rows.length ? <div className="directory-list">{rows.map(([path, items]) => <article className="directory-row" key={path}><div className="directory-path"><a href={items[0].url} target="_blank" rel="noreferrer">{path}</a><small>Seen in {new Set(items.map((item) => item.scan_id)).size} imported report(s)</small></div><span className="directory-count">{items.length} finding instances</span><span className="directory-count">{items.filter((item) => item.ai_analysis).length} AI analyses</span><span className="directory-count">{items.filter((item) => item.verification !== "needs_review").length} human reviewed</span><button className="secondary" onClick={() => { setFindingPathFilter(path); setSection("Vulnerability Findings"); }}>Review</button></article>)}</div> : <p className="directory-empty">Imported report URLs will appear here after your first assessment.</p>; })()}</section></> : <section className="panel empty-state"><div className="empty-icon"><IconGlobe /></div><h2>No targets registered</h2><p>Register a target, confirm authorization, and define its scope before importing a report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Register target</button></section>}
+            {registered ? <><section className="panel target-card"><div className="target-card-head"><div className="target-symbol"><img className="logo-avatar" src="/brand/continental-avatar.svg" alt="" /></div><div><h2>{registered.name}</h2><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><span className="status connected"><i />Authorization recorded</span></div><div className="target-details">{!DEMO_MODE && <div><b>CONTACT</b><span>{registered.owner_contact}</span></div>}{registered.application_description && <div><b>WEBSITE</b><span>{registered.application_description}</span></div>}<div><b>PAGES TO CHECK</b><span>{registered.in_scope.join(", ")}</span></div>{registered.out_of_scope.length > 0 && <div><b>PAGES TO SKIP</b><span>{registered.out_of_scope.join(", ")}</span></div>}</div><div className="target-callout"><IconLock size={15} />Only the pages listed above are included.</div></section>
+              </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconGlobe /></div><h2>No websites added</h2><p>Add your website before uploading a report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Add website</button></section>}
           </>}
-          {settingsView === "Connected services" && <><div className="service-toolbar"><p>Live health checks refresh every 15 seconds.</p><button className="secondary" onClick={() => void refreshHealth()}><IconRefresh size={15} /> Refresh status</button></div><div className="service-grid">{services.map((service) => { const value = health?.services[service.key]; return <article className="service" key={service.key}><service.icon size={18} /><div className="servicetext"><b>{service.name}</b><small>{value?.detail ?? "Checking connection…"}</small></div><span className={`status ${value?.status ?? "starting"}`}><i />{value?.status === "ready" ? "Ready for JSON Import" : value?.status ?? "starting"}</span></article>; })}</div><div className="footnote"><IconLock size={16} /><span>A connected status reflects the API health response; it does not guarantee that every model request will succeed.</span></div></>}
-          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Choose which AI reviews findings</h2><p>Qwen stays available as the default. Choose Gemini for this browser session whenever you want to use your own Google AI Studio key.</p><label>AI provider<select value={aiProviderChoice} onChange={(event) => setAiProviderChoice(event.target.value as "qwen" | "gemini")}><option value="qwen">Qwen · current backend setup</option><option value="gemini">Google Gemini</option></select></label>{aiProviderChoice === "gemini" && <label>Google AI Studio API key<input type="password" autoComplete="off" spellCheck={false} value={geminiApiKey} onChange={(event) => setGeminiApiKey(event.target.value)} placeholder="Paste your Gemini API key" /><small><a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer">Get an API key from Google AI Studio</a></small></label>}<div className="ai-key-privacy"><IconLock size={16} /><span>{aiProviderChoice === "gemini" ? "The key is kept in this browser tab session and sent to the backend only when you request analysis. It is not saved with findings or in the database. Google's free Gemini API tier may use submitted prompts to improve its services; avoid sending confidential scan data through that tier." : "Selecting Qwen uses the provider already configured on the backend. On Render this is Hugging Face; in the local Docker setup it is Ollama."}</span></div><button className="primary" disabled={!aiSettingsReady} onClick={saveAiProviderSettings}>Save AI choice</button><p className="ai-provider-note">Changing providers affects new reviews. To replace an existing result, open the finding and choose “Re-analyze.” The previous AI result will be replaced.</p></section>}
+          {settingsView === "Connected services" && <><div className="service-toolbar"><p>Status updates every 15 seconds.</p><button className="secondary" onClick={() => void refreshHealth()}><IconRefresh size={15} /> Refresh</button></div><div className="service-grid">{services.map((service) => { const value = health?.services[service.key]; return <article className="service" key={service.key}><service.icon size={18} /><div className="servicetext"><b>{service.name}</b><small>{value?.detail ?? "Checking connection…"}</small></div><span className={`status ${value?.status ?? "starting"}`}><i />{value?.status === "ready" ? "Ready for JSON Import" : value?.status ?? "starting"}</span></article>; })}</div><div className="footnote"><IconLock size={16} /><span>A green status means the service responded recently.</span></div></>}
+          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Choose your AI helper</h2><p>AI uses a request only when you press its review button on an issue.</p><label>AI provider<select value={aiProviderChoice} onChange={(event) => setAiProviderChoice(event.target.value as "qwen" | "gemini" | "groq")}><option value="qwen">Qwen</option><option value="gemini">Google Gemini</option><option value="groq">Groq</option></select></label>{aiProviderChoice === "gemini" && <label>Google AI Studio API key<input type="password" autoComplete="off" spellCheck={false} value={geminiApiKey} onChange={(event) => setGeminiApiKey(event.target.value)} placeholder="Paste your Gemini API key" /><small><a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer">Get an API key from Google AI Studio</a></small></label>}{aiProviderChoice === "groq" && <><label>Groq API key<input type="password" autoComplete="off" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your Groq API key" /><small><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Create a Groq API key</a></small></label><button type="button" className="secondary" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Testing Groq…" : "Test Groq connection"}</button>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<p className="ai-provider-note">Sends one short “hello” request to Groq using the selected model. The key is not saved by the test service.</p></>}<div className="ai-key-privacy"><IconLock size={16} /><span>{aiProviderChoice === "gemini" ? "Your key stays in this browser session and is sent only for reviews. Google may use free-tier prompts to improve its service; avoid sharing confidential reports." : aiProviderChoice === "groq" ? "Your Groq key stays in this browser session and is sent to the backend only when you request analysis. The backend sends it to Groq and does not save it with findings." : "Qwen uses the service configured for this app."}</span></div><button className="primary" disabled={!aiSettingsReady} onClick={saveAiProviderSettings}>Save</button><p className="ai-provider-note">Applies to new reviews. Open an issue and select “Try again” to refresh its suggestion.</p></section>}
         </>}
       </div>
     </main>
 
     {showForm && <div className="modal-backdrop" role="presentation">
       <form className={`modal ${formMode === "assessment" ? "assessment-modal" : ""}`} autoComplete="off" onSubmit={formMode === "assessment" ? submitAssessment : submit}>
-        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "Set up assessment & import report" : DEMO_MODE ? "Add a website URL" : "Define authorization and scope"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setShowForm(false)}><IconX /></button></div>
-        {formMode === "assessment" ? <p className="formintro">Choose a saved target or enter a new one, then attach its ZAP JSON report. Nothing starts a live scan.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Review the target details and scope. This step does not start a scan.</p>}
-        {formMode === "assessment" && targets.length > 0 && <label>Assessment target<select value={assessmentTargetId} onChange={(event) => {
+        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New report" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setShowForm(false)}><IconX /></button></div>
+        {formMode === "assessment" ? <p className="formintro">Choose a website and upload its ZAP report.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Add the website details and choose which pages to check.</p>}
+        {formMode === "assessment" && targets.length > 0 && <label>Website<select value={assessmentTargetId} onChange={(event) => {
           const id = event.target.value;
           setAssessmentTargetId(id);
           const chosen = targets.find((row) => row.id === id);
           if (chosen) setTarget({ name: chosen.name, url: chosen.url, application_description: chosen.application_description, owner_contact: chosen.owner_contact, authorized: true, in_scope: chosen.in_scope.join("\n"), out_of_scope: chosen.out_of_scope.join("\n") });
           else setTarget({ name: "", url: "", application_description: "", owner_contact: "", authorized: false, in_scope: "", out_of_scope: "" });
         }}><option value="new">Register a new target</option>{targets.map((row) => <option key={row.id} value={row.id}>{row.name} · {new URL(row.url).hostname}</option>)}</select></label>}
-        {formMode === "assessment" && selectedAssessmentTarget && <section className="assessment-target-summary"><IconGlobe size={18} /><div><b>{selectedAssessmentTarget.name}</b><span>{selectedAssessmentTarget.url}</span><small>{selectedAssessmentTarget.in_scope.length} in-scope URL{selectedAssessmentTarget.in_scope.length === 1 ? "" : "s"} saved</small></div></section>}
+        {formMode === "assessment" && selectedAssessmentTarget && <section className="assessment-target-summary"><img src="/brand/continental-avatar.svg" alt="" /><div><b>{selectedAssessmentTarget.name}</b><span>{selectedAssessmentTarget.url}</span><small>Pages to check: {selectedAssessmentTarget.in_scope.length}</small></div></section>}
         {(formMode === "target" || (formMode === "assessment" && !selectedAssessmentTarget)) && <>
-          {formMode === "target" && !DEMO_MODE && <button type="button" className="textbutton" onClick={openRegisterForm}>Use Contnental Fitness Gym details</button>}
-          {!DEMO_MODE && <><label>Target name<input required minLength={2} value={target.name} onChange={(event) => setTarget({ ...target, name: event.target.value })} placeholder="e.g. Staging web application" autoComplete="organization" /></label><label>Application description <small>What does the site do?</small><textarea rows={2} maxLength={2000} value={target.application_description} onChange={(event) => setTarget({ ...target, application_description: event.target.value })} placeholder="e.g. Customer booking portal" /></label></>}
+          {formMode === "target" && !DEMO_MODE && <button type="button" className="textbutton" onClick={openRegisterForm}>Use saved website details</button>}
+          {!DEMO_MODE && <><label>Target name<input required minLength={2} value={target.name} onChange={(event) => setTarget({ ...target, name: event.target.value })} placeholder="e.g. Gym website" autoComplete="organization" /></label><label>Application description <small>What is this website for?</small><textarea rows={2} maxLength={2000} value={target.application_description} onChange={(event) => setTarget({ ...target, application_description: event.target.value })} placeholder="e.g. Customer booking portal" /></label></>}
           <label>Website URL<input required type="url" value={target.url} onChange={(event) => setTarget({ ...target, url: event.target.value })} placeholder="https://example.org" autoComplete="url" /></label>
-          {!DEMO_MODE && <><label>Owner or authorized contact<input required value={target.owner_contact} onChange={(event) => setTarget({ ...target, owner_contact: event.target.value })} placeholder="Name or contact details" autoComplete="name" /></label><label>In-scope URLs <small>One URL per line. Must use the registered host.</small><textarea required rows={2} value={target.in_scope} onChange={(event) => setTarget({ ...target, in_scope: event.target.value })} placeholder="https://example.org/" /></label><label>Out-of-scope URLs <small>One per line</small><textarea rows={2} value={target.out_of_scope} onChange={(event) => setTarget({ ...target, out_of_scope: event.target.value })} placeholder="https://example.org/billing" /></label></>}
-          <label className="check"><input type="checkbox" checked={target.authorized} onChange={(event) => setTarget({ ...target, authorized: event.target.checked })} />I confirm I have explicit permission to assess this target{DEMO_MODE ? "." : " and the listed scope."}</label>
+          {!DEMO_MODE && <><label>Your name or contact<input required value={target.owner_contact} onChange={(event) => setTarget({ ...target, owner_contact: event.target.value })} placeholder="Name or contact details" autoComplete="name" /></label><label>Pages to check <small>One web address per line.</small><textarea required rows={2} value={target.in_scope} onChange={(event) => setTarget({ ...target, in_scope: event.target.value })} placeholder="https://example.org/" /></label><label>Pages to skip <small>One per line</small><textarea rows={2} value={target.out_of_scope} onChange={(event) => setTarget({ ...target, out_of_scope: event.target.value })} placeholder="https://example.org/billing" /></label></>}
+          <label className="check"><input type="checkbox" checked={target.authorized} onChange={(event) => setTarget({ ...target, authorized: event.target.checked })} />I have permission to check this website{DEMO_MODE ? "." : " and the pages listed above."}</label>
         </>}
-        {formMode === "assessment" && <label className="report-picker"><span>OWASP ZAP JSON report <small>Choose the exported .json file to import.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label>}
-        {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI service is unavailable. The report can still be imported and findings reviewed." : notice}</div>}
-        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Validate & import" : DEMO_MODE ? "Save preview target" : "Validate target"}</button></div>
+        {formMode === "assessment" && <label className="report-picker"><span>OWASP ZAP JSON report <small>Choose a .json file exported from ZAP.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label>}
+        {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The report can still be imported and findings reviewed." : notice}</div>}
+        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
       </form>
     </div>}
 
-    {deleteAuditTarget && <div className="modal-backdrop" role="presentation"><section className="modal" role="alertdialog" aria-modal="true" aria-labelledby="clear-audit-title"><div className="modalhead"><div><div className="eyebrow">CLEAR IMPORTED AUDIT</div><h2 id="clear-audit-title">Remove this audit and its findings?</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setDeleteAuditTarget(null)}><IconX /></button></div><p className="formintro">This permanently removes <b>{deleteAuditTarget.findings_count} findings</b> from {targetFor(deleteAuditTarget)?.name ?? "the selected target"}, including AI explanations and Confirm/Reject decisions. It does not remove the target or other audits.</p>{noticeError && notice && <div className="formerror" role="alert">{notice}</div>}<div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setDeleteAuditTarget(null)}>Cancel</button><button type="button" className="clear-audit" disabled={busy} onClick={() => void clearAudit(deleteAuditTarget)}>{busy ? "Clearing…" : "Clear audit and findings"}</button></div></section></div>}
+    {deleteAuditTarget && <div className="modal-backdrop" role="presentation">
+      <section className="modal" role="alertdialog" aria-modal="true" aria-labelledby="clear-audit-title">
+        <div className="modalhead"><div><div className="eyebrow">CLEAR IMPORTED AUDIT</div><h2 id="clear-audit-title">Remove this audit and its findings?</h2></div><button type="button" className="close" aria-label="Close" onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}><IconX /></button></div>
+        <p className="formintro">This permanently removes <b>{deleteAuditTarget.findings_count} findings</b> from {targetFor(deleteAuditTarget)?.name ?? "the selected target"}, including AI explanations and Confirm/Reject decisions. It does not remove the target or other audits.</p>
+        <label className="clear-confirm-label">Type <strong>{deleteConfirmationName}</strong> to confirm<input autoComplete="off" spellCheck={false} value={clearAuditConfirmText} onChange={(event) => setClearAuditConfirmText(event.target.value)} /></label>
+        {noticeError && notice && <div className="formerror" role="alert">{notice}</div>}
+        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}>Cancel</button><button type="button" className="clear-audit" disabled={busy || !canClearAudit} onClick={() => void clearAudit(deleteAuditTarget)}>{busy ? "Clearing…" : "Clear audit and findings"}</button></div>
+      </section>
+    </div>}
   </div>;
 }

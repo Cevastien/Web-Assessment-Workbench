@@ -1,0 +1,101 @@
+/* Approved sign-in layout. Appearance values come from generated theme tokens. */
+.signin-page {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.signin-page::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 33px 33px;
+  -webkit-mask-image: radial-gradient(ellipse 45% 40% at center, transparent 0%, var(--text) 100%);
+  mask-image: radial-gradient(ellipse 45% 40% at center, transparent 0%, var(--text) 100%);
+  pointer-events: none;
+}
+
+.signin-main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(360px, calc(100vw - var(--space-6)));
+  text-align: center;
+}
+
+.signin-logo {
+  display: block;
+  width: 48px;
+  height: 48px;
+  margin-bottom: var(--space-6);
+  color: var(--text);
+}
+
+.signin-title {
+  margin: 0 0 var(--space-8);
+  color: var(--text);
+  font: 500 clamp(38px, 8vw, 48px)/1.1 var(--font-sans);
+  letter-spacing: -.02em;
+}
+
+.signin-btn {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  width: 100%;
+  height: 41px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font: 500 14px var(--font-sans);
+  cursor: pointer;
+}
+
+.signin-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--btn-primary-bg) 92%, var(--btn-primary-text));
+}
+
+.signin-btn:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-text);
+  opacity: 1;
+  cursor: not-allowed;
+}
+.signin-btn svg { display: block; width: 18px; height: 18px; flex: none; }
+
+.signin-note {
+  margin: var(--space-3) 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.signin-note strong { color: var(--text); font-weight: 500; }
+.signin-error { margin: 0 0 var(--space-3); color: var(--err-text); font-size: 13px; }
+
+.signin-loader {
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: signin-spin .8s linear infinite;
+}
+
+@keyframes signin-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .signin-loader { animation-duration: 2.4s; } }
