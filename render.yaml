@@ -23,6 +23,14 @@ services:
         sync: false
       - key: FRONTEND_ORIGINS
         value: https://web-assessment-workbench.vercel.app
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_ALLOWED_DOMAINS
+        value: umindanao.edu.ph
+      - key: AUTH_SESSION_SECRET
+        sync: false
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
 
 databases:
   - name: web-assessment-workbench-db
