@@ -68,9 +68,8 @@ function aiAnalysisRequestOptions(currentKey = ""): RequestInit {
 const nav = [
   { label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
   { label: "Assessments", name: "Reports", icon: IconListDetails },
-  { label: "Vulnerability Findings", name: "Issues", icon: IconAlertTriangle },
+  { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
   { label: "Pentest activity", name: "Pentest activity", icon: IconClipboardList },
-  { label: "Reports", name: "PDF reports", icon: IconFileText },
   { label: "Settings", name: "Settings", icon: IconSettings },
 ];
 
@@ -929,7 +928,7 @@ export default function Home() {
         setFindings(nextFindings);
         saveDemoState({ scans: nextScans, findings: nextFindings });
         setDeleteAuditTarget(null);
-        setNotice(`Audit cleared. Removed ${findings.length - nextFindings.length} findings and their review decisions.`);
+        setNotice(`Report deleted. Removed ${findings.length - nextFindings.length} findings and their review decisions.`);
         return;
       }
       const response = await apiFetch(`${API}/scans/${scan.id}`, { method: "DELETE" });
@@ -939,7 +938,7 @@ export default function Home() {
       setFindings((rows) => rows.filter((row) => row.scan_id !== scan.id));
       await refreshActivity();
       setDeleteAuditTarget(null);
-      setNotice(`Audit cleared. Removed ${result.findings_deleted} findings and their review decisions.`);
+      setNotice(`Report deleted. Removed ${result.findings_deleted} findings and their review decisions.`);
     } catch (error) {
       setNoticeError(true);
       setNotice(error instanceof Error ? error.message : "Could not clear the selected audit");
@@ -1056,12 +1055,11 @@ export default function Home() {
   const aiHighlightFinding = [...aiReviewedReportFindings].sort((a, b) => (aiRiskOrder[a.ai_analysis?.result.suggested_severity.toLowerCase() ?? ""] ?? 5) - (aiRiskOrder[b.ai_analysis?.result.suggested_severity.toLowerCase() ?? ""] ?? 5))[0];
   const titles: Record<string, string> = {
     Dashboard: "Overview",
-    "New Assessment": "New report",
+    "New Assessment": "Upload ZAP report",
     "Assessment Progress": "Preparing your review",
-    Assessments: "Report history",
-    "Vulnerability Findings": "Issues",
+    Assessments: "Reports",
+    "Vulnerability Findings": "Findings",
     "Pentest activity": "Pentest activity",
-    Reports: "PDF reports",
     Settings: "Settings",
   };
   const services = [
@@ -1076,9 +1074,9 @@ export default function Home() {
       return (
         <section className="panel empty-state"><GridBackground />
           <div className="empty-icon"><IconListDetails /></div>
-          <h2>{scans.length ? "No assessments match these filters" : "No assessments yet"}</h2>
-          <p>{scans.length ? "Clear the status filter or search another target." : "Upload an OWASP ZAP JSON report to create your first assessment record."}</p>
-          {!scans.length && <button className="primary" onClick={startNewAssessment}><IconPlus size={16} /> New report</button>}
+          <h2>{scans.length ? "No reports match these filters" : "No reports yet"}</h2>
+          <p>{scans.length ? "Clear the status filter or search another target." : "Upload an OWASP ZAP JSON report to get started."}</p>
+          {!scans.length && <button className="primary" onClick={startNewAssessment}><IconPlus size={16} /> Upload ZAP report</button>}
         </section>
       );
     }
@@ -1086,7 +1084,7 @@ export default function Home() {
       <div className="table-scroll">
         <table className={`data-table assessment-table${compact ? " compact" : ""}`}>
           <caption className="sr-only">Report history and review actions</caption>
-          <thead><tr><th scope="col">Website</th><th scope="col">Uploaded by</th><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Issues</th>{!compact && <><th scope="col">High risk</th><th scope="col">AI</th><th scope="col">Review</th></>}<th scope="col">Actions</th></tr></thead>
+          <thead><tr><th scope="col">Website</th><th scope="col">Uploaded by</th><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Findings</th>{!compact && <><th scope="col">High risk</th><th scope="col">AI</th><th scope="col">Review</th></>}<th scope="col">Actions</th></tr></thead>
           <tbody>{rows.map((scan) => {
             const info = targetFor(scan);
             const summary = statsFor(scan);
@@ -1097,7 +1095,7 @@ export default function Home() {
               <td><span className={`pill ${summary.status.toLowerCase().replaceAll(" ", "-")}`}><i />{summary.status}</span></td>
               <td>{scan.findings_count}</td>
               {!compact && <><td>{summary.criticalHigh}</td><td><span className={`ai-state ${summary.aiStatus === "Complete" ? "complete" : summary.aiStatus === "Unavailable" ? "unavailable" : ""}`}>{summary.aiStatus}</span></td><td>{summary.needsReview ? `${summary.needsReview} need review` : "Reviewed"}</td></>}
-              <td><div className="row-actions"><button className="table-action" onClick={() => { setFindingPage(1); setFindingScanFilter(scan.id); setFindingPathFilter(""); setIssueUploaderFilter(uploaderFilterValue(scan)); setSection("Vulnerability Findings"); }}>Review</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">Report</a></div></td>
+              <td><div className="row-actions"><button className="table-action" onClick={() => { setFindingPage(1); setFindingScanFilter(scan.id); setFindingPathFilter(""); setIssueUploaderFilter(uploaderFilterValue(scan)); setSection("Vulnerability Findings"); }}>Findings</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">PDF</a><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></div></td>
             </tr>;
           })}</tbody>
         </table>
@@ -1157,7 +1155,7 @@ export default function Home() {
 
     <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{titles[section]}</div></header>
       <div className="content">
-        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{titles[section]}</h1><p>{section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Add a website and its ZAP report." : section === "Vulnerability Findings" ? "Review each issue and its suggested fix." : section === "Assessments" ? "See reports you have uploaded." : section === "Reports" ? "Open a summary of reviewed issues." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New report"}</Button>}</div>}
+        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{titles[section]}</h1><p>{section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Upload a ZAP report for an authorized website." : section === "Vulnerability Findings" ? "Review findings from uploaded ZAP reports." : section === "Assessments" ? "View, download, and remove uploaded ZAP reports." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "Upload ZAP report"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1231,18 +1229,18 @@ export default function Home() {
         {section === "Assessments" && <>
           <div className="assessment-controls"><div className="filter-tabs" aria-label="Filter assessments">{["All", "Processing", "Needs Review", "Completed", "Failed"].map((filter) => <button key={filter} className={assessmentFilter === filter ? "selected" : ""} onClick={() => setAssessmentFilter(filter)}>{filter}{filter === "All" ? ` (${assessmentCounts.all})` : ` (${filter === "Needs Review" ? assessmentCounts.needsReview : filter === "Processing" ? assessmentCounts.processing : filter === "Completed" ? assessmentCounts.completed : assessmentCounts.failed})`}</button>)}</div><InputGroup className="target-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search targets" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search target..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}</div>
           {assessmentTable(filteredAssessments)}
-          <div className="table-footer">Showing {filteredAssessments.length} of {scans.length} assessments</div>
+          <div className="table-footer">Showing {filteredAssessments.length} of {scans.length} reports</div>
         </>}
 
         {section === "Vulnerability Findings" && <>
           <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploader")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>
           {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
           {selectedFinding ? <><button className="back-link" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={16} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
-            <div className="finding-table-heading"><div><h2>Issues found</h2></div></div>
+            <div className="finding-table-heading"><div><h2>Findings</h2></div></div>
             <div className="table-scroll">
               <table className="data-table findings-table">
-                <caption className="sr-only">Website issues and review status</caption>
-                <thead><tr><th scope="col">Issue</th><th scope="col">Risk</th><th scope="col">Page or file</th><th scope="col">Review</th><th scope="col">Details</th></tr></thead>
+                <caption className="sr-only">Website findings and review status</caption>
+                <thead><tr><th scope="col">Finding</th><th scope="col">Risk</th><th scope="col">Page or file</th><th scope="col">Review</th><th scope="col">Details</th></tr></thead>
                 <tbody>{paginatedFindings.map((item) => {
                   const suggestedSeverity = item.ai_analysis?.result.suggested_severity;
                   const displaySeverity = suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : item.scanner_severity;
@@ -1277,21 +1275,6 @@ export default function Home() {
             </div>
           </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconAlertTriangle /></div><h2>{findings.length ? "No issues match these filters" : "No issues yet"}</h2><p>{findings.length ? "Change or clear the filters to see more." : "Upload a ZAP report to see issues here."}</p>{!findings.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New report</button>}</section>}
         </>}
-
-        {section === "Reports" && (scans.length ? <>
-          <div className="table-tools"><InputGroup className="table-search-field"><InputGroupInput ref={reportSearchRef} type="search" aria-label="Search websites or reports" value={reportSearch} onChange={(event) => setReportSearch(event.target.value)} placeholder="Search websites or reports" /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}<span className="result-count">{filteredReports.length} reports</span></div>
-          {filteredReports.length ? <div className="table-scroll"><table className="data-table reports-table">
-            <caption className="sr-only">Reports and assessment status</caption>
-            <thead><tr><th scope="col">Report</th><th scope="col">Uploaded by</th><th scope="col">Status</th><th scope="col">Findings</th><th scope="col">Needs review</th><th scope="col">Confirmed</th><th scope="col">Created</th><th scope="col">Actions</th></tr></thead>
-            <tbody>{filteredReports.map((scan) => { const stats = statsFor(scan); const info = targetFor(scan); return <tr key={scan.id}>
-              <td><b>{info?.name ?? "Final report"}</b><small>{scan.source}</small></td><td><b>{uploaderName(scan)}</b><small>{uploaderContact(scan)}</small></td>
-              <td><span className={`pill ${stats.status.toLowerCase().replaceAll(" ", "-")}`}><i />{stats.status}</span></td>
-              <td>{scan.findings_count}</td><td>{stats.needsReview}</td><td>{stats.rows.filter((item) => item.verification === "confirmed").length}</td>
-              <td>{new Date(scan.created_at).toLocaleDateString()}</td>
-              <td><div className="row-actions"><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">Open PDF</a><button className="table-action" onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Clear</button></div></td>
-            </tr>; })}</tbody>
-          </table></div> : <div className="table-empty">No reports match “{reportSearch}”.</div>}
-        </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconFileText /></div><h2>No reports available</h2><p>Import scanner evidence and review findings before opening an assessment report.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New report</button></section>)}
 
         {section === "Settings" && <>
           <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
@@ -1334,11 +1317,11 @@ export default function Home() {
 
     {deleteAuditTarget && <div className="modal-backdrop" role="presentation">
       <section className="modal" role="alertdialog" aria-modal="true" aria-labelledby="clear-audit-title">
-        <div className="modalhead"><div><div className="eyebrow">CLEAR IMPORTED AUDIT</div><h2 id="clear-audit-title">Remove this audit and its findings?</h2></div><button type="button" className="close" aria-label="Close" onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}><IconX /></button></div>
-        <p className="formintro">This permanently removes <b>{deleteAuditTarget.findings_count} findings</b> from {targetFor(deleteAuditTarget)?.name ?? "the selected target"}, including AI explanations and Confirm/Reject decisions. Uploaded by <b>{uploaderName(deleteAuditTarget)}</b>{deleteAuditTarget.uploaded_by_email ? ` (${deleteAuditTarget.uploaded_by_email})` : "; uploader email not recorded"}. It does not remove the target or other audits.</p>
-        <label className="clear-confirm-label">Type <strong>{deleteConfirmationName}</strong> to confirm<input autoComplete="off" spellCheck={false} value={clearAuditConfirmText} onChange={(event) => setClearAuditConfirmText(event.target.value)} /></label>
+        <div className="modalhead"><div><div className="eyebrow">DELETE UPLOADED REPORT</div><h2 id="clear-audit-title">Delete this report and its findings?</h2></div><button type="button" className="close" aria-label="Close" onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}><IconX /></button></div>
+        <p className="formintro">This permanently deletes the uploaded report and its <b>{deleteAuditTarget.findings_count} findings</b> from {targetFor(deleteAuditTarget)?.name ?? "the selected website"}, including AI explanations and review decisions. Uploaded by <b>{uploaderName(deleteAuditTarget)}</b>{deleteAuditTarget.uploaded_by_email ? ` (${deleteAuditTarget.uploaded_by_email})` : "; uploader email not recorded"}. It does not remove the target or other audits.</p>
+        <label className="clear-confirm-label">Type the website name <strong>{deleteConfirmationName}</strong> to confirm<input autoComplete="off" spellCheck={false} value={clearAuditConfirmText} onChange={(event) => setClearAuditConfirmText(event.target.value)} /></label>
         {noticeError && notice && <div className="formerror" role="alert">{notice}</div>}
-        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}>Cancel</button><button type="button" className="clear-audit" disabled={busy || !canClearAudit} onClick={() => void clearAudit(deleteAuditTarget)}>{busy ? "Clearing…" : "Clear audit and findings"}</button></div>
+        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}>Cancel</button><button type="button" className="clear-audit" disabled={busy || !canClearAudit} onClick={() => void clearAudit(deleteAuditTarget)}>{busy ? "Deleting…" : "Delete report and findings"}</button></div>
       </section>
     </div>}
 
