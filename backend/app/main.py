@@ -460,9 +460,25 @@ def target_payload(target: Target) -> dict:
             "authorization_confirmed": target.authorization_confirmed,
             "created_at": target.created_at.isoformat() if target.created_at else None}
 
-def finding_payload(finding: Finding) -> dict:
+def finding_payload(finding: Finding, db: Session | None = None) -> dict:
     ai_result = (finding.ai_analysis or {}).get("result", {})
-    return {"id": finding.id, "scan_id": finding.scan_id, "title": finding.title, "url": finding.url,
+    uploader = {}
+    if db:
+        scan = db.get(Scan, finding.scan_id)
+        if scan:
+            uploaded_by_email = scan.uploaded_by_email
+            uploaded_by_surname = scan.uploaded_by_surname
+            if not uploaded_by_email:
+                previous_upload = db.scalar(select(ActivityEvent).where(
+                    ActivityEvent.scan_id == scan.id, ActivityEvent.action == "report_uploaded"
+                ).order_by(ActivityEvent.created_at.desc()).limit(1))
+                if previous_upload:
+                    uploaded_by_email = previous_upload.user_email
+                    uploaded_by_surname = previous_upload.user_surname or surname_from_email(uploaded_by_email)
+            elif not uploaded_by_surname:
+                uploaded_by_surname = surname_from_email(uploaded_by_email)
+            uploader = {"uploaded_by_email": uploaded_by_email, "uploaded_by_surname": uploaded_by_surname}
+    return {"id": finding.id, "scan_id": finding.scan_id, **uploader, "title": finding.title, "url": finding.url,
             "target_url": finding.target_url, "vuln_name": finding.vuln_name or finding.title,
             "risk_level": finding.risk_level or finding.scanner_severity, "raw_description": finding.raw_description or finding.description,
             "evidence_url": finding.evidence_url or finding.url, "ai_explanation": finding.ai_explanation or ai_result.get("explanation"),
@@ -854,7 +870,7 @@ def list_findings(target_id: str | None = None, verification: str | None = None,
         query = query.join(Scan, Finding.scan_id == Scan.id).where(Scan.target_id.in_(related_target_ids(target_id, db)))
     if verification:
         query = query.where(Finding.verification == verification)
-    return [finding_payload(item) for item in db.scalars(query.order_by(Finding.created_at.desc())).all()]
+    return [finding_payload(item, db) for item in db.scalars(query.order_by(Finding.created_at.desc())).all()]
 
 def redact_for_ai(value: str) -> str:
     return redact_sensitive_text(value)[:3000]
@@ -1123,7 +1139,7 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
         record_activity(db, request_identity(http_request), "finding_ai_reviewed", scan=scan, finding=finding, target=target,
                         details={"risk": finding.risk_level, "provider": "Groq"})
         db.commit()
-        return finding_payload(finding)
+        return finding_payload(finding, db)
     except HTTPException:
         raise
     except (KeyError, ValueError, json.JSONDecodeError) as exc:
@@ -1153,7 +1169,7 @@ def verify_finding(finding_id: str, decision: VerificationRequest, request: Requ
     record_activity(db, request_identity(request), "finding_reviewed", scan=scan, finding=finding, target=target,
                     details={"decision": decision.verification, "risk": finding.risk_level})
     db.commit()
-    return finding_payload(finding)
+    return finding_payload(finding, db)
 
 @app.post("/api/findings/{finding_id}/verify")
 def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, request: Request, db: Session = Depends(get_db)):
@@ -1172,7 +1188,7 @@ def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, reques
     record_activity(db, request_identity(request), "finding_reviewed", scan=scan, finding=finding, target=target,
                     details={"decision": finding.verification, "risk": finding.risk_level})
     db.commit()
-    return {"message": "Finding " + finding.verification, "finding": finding_payload(finding)}
+    return {"message": "Finding " + finding.verification, "finding": finding_payload(finding, db)}
 
 @app.get("/reports/{scan_id}")
 def assessment_report(scan_id: str, db: Session = Depends(get_db)):
@@ -1227,6 +1243,10 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
         method = "OWASP ZAP JSON report imported by the assessor. No scanner run was initiated by this platform."
         limitations = "This report includes uploaded ZAP observations and assessor decisions only. AI analysis and independent technical validation were not performed by this version."
     discovered_rows = "".join("<li>" + html.escape(item) + "</li>" for item in (scan.raw_output or {}).get("discovered_endpoints", []))
+    uploader = scan_payload(scan, db)
+    uploader_label = uploader.get("uploaded_by_surname") or "Unknown"
+    if uploader.get("uploaded_by_email"):
+        uploader_label += " (" + uploader["uploaded_by_email"] + ")"
     report = (
         "<!doctype html><html><meta charset='utf-8'><title>Assessment report</title>"
         "<style>body{font:16px/1.6 Arial,sans-serif;max-width:850px;margin:40px auto;color:#191919}"
@@ -1234,6 +1254,7 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
         "<h1>Security Assessment Report</h1><p><b>Target:</b> " + html.escape(target.name) + " (" + html.escape(target.url) + ")</p>"
         "<p><b>Application:</b> " + html.escape(target.application_description or "Not provided") + "</p>"
         "<p><b>Owner contact:</b> " + html.escape(target.owner_contact) + "</p>"
+        "<p><b>Uploaded by:</b> " + html.escape(uploader_label) + "</p>"
         "<p><b>Authorization:</b> assessor confirmation recorded at registration; authorization documents were not independently verified by this platform.</p>"
         "<h2>Assessment scope</h2><b>In scope</b><ul>" + in_scope + "</ul><b>Out of scope</b><ul>" + out_scope + "</ul>"
         "<h2>Discovered pages and endpoints</h2><ul>" + (discovered_rows or "<li>No pages were recorded.</li>") + "</ul>"
@@ -1264,6 +1285,7 @@ def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db)):
     target = db.get(Target, scan.target_id)
     findings = db.scalars(select(Finding).where(Finding.scan_id == scan_id).order_by(Finding.created_at)).all()
     confirmed = [item for item in findings if item.verification == "confirmed"]
+    uploader = scan_payload(scan, db)
     styles = getSampleStyleSheet()
     styles["Title"].textColor = colors.HexColor("#e85002")
     buffer = io.BytesIO()
@@ -1279,6 +1301,10 @@ def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db)):
     add("Application", target.application_description)
     add("Authorized contact", target.owner_contact)
     add("Assessment date", scan.created_at.isoformat())
+    uploader_label = uploader.get("uploaded_by_surname") or "Unknown"
+    if uploader.get("uploaded_by_email"):
+        uploader_label += " (" + uploader["uploaded_by_email"] + ")"
+    add("Uploaded by", uploader_label)
     story.extend([Paragraph("Assessment scope", styles["Heading2"]), Paragraph("In scope", styles["Heading3"])])
     for url in target.in_scope:
         story.append(Paragraph("• " + escape(url), styles["BodyText"]))
