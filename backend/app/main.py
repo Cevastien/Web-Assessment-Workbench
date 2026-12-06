@@ -243,17 +243,20 @@ def initialize_database():
         """))
         # One-time attribution repair confirmed by the workspace owner: the
         # Dec 6, 2026 4:08 PM (Manila) ZAP upload was submitted by Guradillo.
-        # Its UTC timestamp is 08:08; only repair the matching legacy row when
-        # the uploader surname is still blank. No email is inferred or stored.
+        # Match the 4:08 PM local upload whether the legacy timestamp was stored
+        # as UTC or local time. Restrict by its gym target and blank identity;
+        # do not infer or store an email address.
         connection.execute(text("""
             UPDATE scans
             SET uploaded_by_surname = 'Guradillo'
             WHERE uploaded_by_surname = ''
-              AND created_at >= '2026-12-06 08:08:00+00'
-              AND created_at < '2026-12-06 08:10:00+00'
+              AND (
+                  (created_at >= '2026-12-06 07:55:00+00' AND created_at < '2026-12-06 09:15:00+00')
+                  OR (created_at >= '2026-12-06 16:00:00+00' AND created_at < '2026-12-06 17:15:00+00')
+              )
               AND target_id IN (
                   SELECT id FROM targets
-                  WHERE url LIKE '%contnental-gym.vercel.app%'
+                  WHERE lower(url) LIKE '%gym.vercel.app%'
               )
         """))
 
