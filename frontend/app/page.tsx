@@ -69,6 +69,7 @@ const nav = [
   { label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
   { label: "Assessments", name: "Reports", icon: IconListDetails },
   { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
+  { label: "AI", name: "AI", icon: IconBrain },
   { label: "Pentest activity", name: "Pentest activity", icon: IconClipboardList },
   { label: "Settings", name: "Settings", icon: IconSettings },
 ];
@@ -1059,9 +1060,11 @@ export default function Home() {
     "Assessment Progress": "Preparing your review",
     Assessments: "Reports",
     "Vulnerability Findings": "Findings",
+    AI: "AI",
     "Pentest activity": "Pentest activity",
     Settings: "Settings",
   };
+  const pageTitle = section === "Settings" && settingsView === "AI provider" ? "AI" : titles[section];
   const services = [
     { name: "App service", key: "api", icon: IconActivity },
     { name: "Database", key: "database", icon: IconDatabase },
@@ -1149,13 +1152,13 @@ export default function Home() {
     <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
       <div className="brand"><Logo className="brandmark" title="Pentest Workbench" /><div><b>PENTEST WORKBENCH</b><small>WEB SECURITY ASSESSMENT</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
       <div className="workspace-label">WORKSPACE</div>
-      <nav aria-label="Workspace navigation">{nav.map((item) => <button key={item.label} aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { setSection(item.label); setMobileNav(false); }} className={section === item.label || (section === "New Assessment" && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button>)}</nav>
+      <nav aria-label="Workspace navigation">{nav.map((item) => <button key={item.label} aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { if (item.label === "AI") { setSettingsView("AI provider"); setSection("Settings"); } else { if (item.label === "Settings") setSettingsView("Target & scope"); setSection(item.label); } setMobileNav(false); }} className={(section === item.label && !(item.label === "Settings" && settingsView === "AI provider")) || (section === "Settings" && settingsView === "AI provider" && item.label === "AI") || (section === "New Assessment" && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button>)}</nav>
       <div className="sidebottom"><a className="github-link" href="https://github.com/Cevastien/Web-Assessment-Workbench" target="_blank" rel="noreferrer" aria-label="Open our GitHub repository" title="GitHub"><IconBrandGithub size={20} strokeWidth={1.8} /></a><button className="auth-logout" onClick={() => void signOut()} title="Sign out" aria-label="Sign out"><IconLogout size={16} /><span>Sign out</span></button></div>
     </aside>
 
-    <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{titles[section]}</div></header>
+    <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{pageTitle}</div></header>
       <div className="content">
-        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{titles[section]}</h1><p>{section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Upload a ZAP report for an authorized website." : section === "Vulnerability Findings" ? "Review findings from uploaded ZAP reports." : section === "Assessments" ? "View, download, and remove uploaded ZAP reports." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "Upload ZAP report"}</Button>}</div>}
+        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Upload a ZAP report for an authorized website." : section === "Vulnerability Findings" ? "Review findings from uploaded ZAP reports." : section === "Assessments" ? "View, download, and remove uploaded ZAP reports." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "Upload ZAP report"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1277,7 +1280,7 @@ export default function Home() {
         </>}
 
         {section === "Settings" && <>
-          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
+          {settingsView !== "AI provider" && <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>}
           {settingsView === "Appearance" && <section className="panel appearance-settings"><div className="eyebrow">DISPLAY</div><h2>Theme</h2><p>Choose light, dark, or match your device.</p><div className="theme-toggle" role="group" aria-label="Color theme">{(["light", "dark", "system"] as const).map((preference) => <button key={preference} type="button" className={themePreference === preference ? "selected" : ""} aria-pressed={themePreference === preference} onClick={() => chooseTheme(preference)}>{preference[0].toUpperCase() + preference.slice(1)}</button>)}</div></section>}
           {settingsView === "Target & scope" && <>
             {targets.length > 1 && <label className="target-selector">Selected target<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
