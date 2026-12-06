@@ -220,6 +220,15 @@ function estimatedDifficulty(finding: Finding) {
   return "Low";
 }
 
+function scannerSeverityRank(value: string) {
+  const severity = value.toLowerCase();
+  if (severity === "critical") return 5;
+  if (severity === "high") return 4;
+  if (severity === "medium") return 3;
+  if (severity === "low") return 2;
+  return 1;
+}
+
 function formatEffort(seconds: number) {
   const minutes = Math.max(0, Math.floor(seconds / 60));
   if (minutes < 1) return seconds > 0 ? "Under 1 min" : "0 min";
@@ -575,7 +584,10 @@ export default function Home() {
     if (DEMO_MODE) return;
     try {
       const response = await apiFetch(`${API}/activity`);
-      if (response.ok) setActivities((await readApiJson(response)) as ActivityEvent[]);
+      if (response.ok) {
+        setActivities((await readApiJson(response)) as ActivityEvent[]);
+        setActivityNow(Date.now());
+      }
     } catch { /* Activity history can refresh on the next workspace load. */ }
   }
 
@@ -850,6 +862,7 @@ export default function Home() {
       const response = await apiFetch(`${API}/findings/${findingId}/effort/${action}`, { method: "POST" });
       const data = await readApiJson(response);
       if (!response.ok) throw new Error(data.detail || "Could not update the effort timer.");
+      setActivityNow(Date.now());
       await refreshActivity();
       setNoticeError(false);
       setNotice(action === "start" ? "Work timer started." : "Work time saved to Pentest activity.");
@@ -1139,7 +1152,22 @@ export default function Home() {
     if (event.finding_id) effortByFinding.set(event.finding_id, (effortByFinding.get(event.finding_id) ?? 0) + elapsed);
   });
   const currentEffortTimer = [...openEffortTimers.values()].find((event) => event.user_email.toLowerCase() === userEmail.toLowerCase()) ?? null;
+  useEffect(() => {
+    if (section !== "Pentest activity" || !currentEffortTimer) return;
+    const timer = window.setInterval(() => setActivityNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [section, currentEffortTimer?.id]);
   const visiblePresentationCandidates = presentationCandidates.filter((candidate) => candidate.instances.some(({ scan }) => matchesUploader(scan, uploaderFilter)));
+  const recommendedAiFinding = visiblePresentationCandidates
+    .flatMap((candidate) => candidate.openInstances.map(({ finding, scan }) => ({ finding, scan })))
+    .filter(({ finding }) => !finding.ai_analysis?.result && !aiRunningIds.includes(finding.id))
+    .sort((a, b) => {
+      const severity = scannerSeverityRank(b.finding.scanner_severity) - scannerSeverityRank(a.finding.scanner_severity);
+      if (severity) return severity;
+      const evidence = Number(Boolean(b.finding.evidence.trim())) - Number(Boolean(a.finding.evidence.trim()));
+      return evidence || a.finding.title.localeCompare(b.finding.title);
+    })[0] ?? null;
+  const recommendedHasHighRisk = Boolean(recommendedAiFinding && scannerSeverityRank(recommendedAiFinding.finding.scanner_severity) >= 4);
   const visibleDuplicateTypes = duplicateVulnerabilityTypes.filter((group) => uploaderFilter === "all" || [...group.owners.keys()].some((ownerKey) => uploaderFilter === "mine" ? ownerKey === userEmail.toLowerCase() || ownerKey === `legacy:${userSurname.toLowerCase()}` : ownerKey === uploaderFilter.toLowerCase() || ownerKey === uploaderFilter));
   const totalAssessmentEffort = [...effortByFinding.values()].reduce((total, seconds) => total + seconds, 0);
   const trackedMembers = new Set(presentationCandidates.filter((candidate) => !candidate.ownerKey.startsWith("unknown:")).map((candidate) => candidate.ownerKey)).size;
@@ -1328,8 +1356,9 @@ export default function Home() {
             <article className="stat"><div>FIX TIME LOGGED <IconActivity size={17} /></div><strong className="activity-time-stat">{formatEffort(totalAssessmentEffort)}</strong></article>
             <article className="stat"><div>FINAL PRESENTATION PICKS <IconCircleCheck size={17} /></div><strong>{finalPresentationPool.length}<small> / {trackedMembers * 2}</small></strong></article>
           </div>
-          <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Compare, track, and choose</h2><p>Track time spent working on each vulnerability and select up to two assessor-confirmed types per uploader.</p></section>
-          {currentEffortTimer && <div className="active-effort-banner"><span><b>Timer running:</b> {currentEffortTimer.finding_title}</span><button className="secondary" disabled={activityActionBusy !== ""} onClick={() => currentEffortTimer.finding_id && void setEffortTimer(currentEffortTimer.finding_id, "stop")}>Stop timer</button></div>}
+          <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Compare, track, and choose</h2><p>Start the work timer when you begin assessing a finding; stop it when you pause. Confirm findings in Findings, then select up to two types per uploader for the presentation.</p></section>
+          {currentEffortTimer && <div className="active-effort-banner"><span><b>Work timer running:</b> {currentEffortTimer.finding_title}</span><button className="secondary" disabled={activityActionBusy !== ""} onClick={() => currentEffortTimer.finding_id && void setEffortTimer(currentEffortTimer.finding_id, "stop")}>Stop work timer</button></div>}
+          {recommendedAiFinding && <section className="panel activity-ai-recommendation"><div><div className="eyebrow">RECOMMENDED AI REVIEW</div><h2>{recommendedAiFinding.finding.title}</h2><p>{recommendedHasHighRisk ? "Highest-risk unreviewed finding available in these reports." : "No Critical or High unreviewed finding is present; this is the highest-severity option available."} ZAP severity is a scanner rating, not proof of exploitability. AI analyzes the uploaded report only; it does not scan or exploit the website.</p><div className="activity-recommendation-meta"><span className={severityChipClass(recommendedAiFinding.finding.scanner_severity)}>{displaySeverityLabel(recommendedAiFinding.finding.scanner_severity)} · ZAP</span><span>Uploaded by {recommendedAiFinding.scan.uploaded_by_surname || "Unknown"}</span></div></div><div className="activity-recommendation-action">{groqApiKey.trim() ? <button className="primary" disabled={aiRunningIds.includes(recommendedAiFinding.finding.id)} onClick={() => void analyzeFinding(recommendedAiFinding.finding)}>{aiRunningIds.includes(recommendedAiFinding.finding.id) ? "Reviewing…" : "Ask AI to review"}</button> : <button className="secondary" onClick={() => { setSettingsView("AI provider"); setSection("Settings"); }}>Add Groq key in Settings</button>}<small>One AI request. Any API charge depends on your Groq account.</small></div></section>}
           <div className="sectionrow activity-toolbar"><div><h2>Vulnerability assessment</h2><p>Same ZAP alert titles are grouped across uploaders.</p></div><div className="activity-filter-tools">{uploaderFilterControl(uploaderFilter, (value) => { setActivityPage(1); setUploaderFilter(value); })}<span className="result-count">{visiblePresentationCandidates.length} types</span></div></div>
           {visibleDuplicateTypes.length > 0 && <section className="activity-subsection"><div className="sectionrow"><div><h2>Found in multiple uploads</h2><p>Matching ZAP alert titles; compare each report’s evidence.</p></div><span className="result-count">{visibleDuplicateTypes.length} shared types</span></div><div className="duplicate-grid">{visibleDuplicateTypes.map((group) => <article className="panel duplicate-card" key={group.key}><h3>{group.title}</h3><p>{group.owners.size} uploaders · {Array.from(group.owners.values()).reduce((total, owner) => total + owner.findings, 0)} findings</p><div className="duplicate-uploaders">{[...group.owners.values()].map((owner) => <span className="activity-type" key={owner.surname}>{owner.surname} · {owner.findings}</span>)}</div></article>)}</div></section>}
           <div className="sectionrow activity-history-heading"><div><h2>Final presentation pool</h2><p>Choose two confirmed vulnerability types per uploader.</p></div><span className="result-count">{finalPresentationPool.length} selected</span></div>
@@ -1349,8 +1378,8 @@ export default function Home() {
             const target = targetFor(firstInstance.scan);
             return <article className="panel evidence-row vulnerability-activity-card" key={candidate.key}>
               <div className="evidence-main"><div><h3>{candidate.title}</h3><p>{candidate.ownerSurname} · {target?.name === "Contnental" ? "Contnental Fitness Gym" : target?.name ?? "Assessment"} · {reportCount} report{reportCount === 1 ? "" : "s"}</p></div><span className={`decision ${confirmed ? "confirmed" : candidate.openInstances.length ? "needs_review" : "rejected"}`}>{confirmed ? "Confirmed finding" : candidate.openInstances.length ? "Needs review" : "Not an issue"}</span></div>
-              <div className="vulnerability-activity-metrics"><div><b>UPLOADED BY</b><span>{candidate.ownerSurname}</span></div><div><b>ASSESSMENT DIFFICULTY</b><span className={`difficulty-tag difficulty-${difficulty.toLowerCase()}`}>{difficulty}</span></div><div><b>FIX TIME</b><span>{formatEffort(effortSeconds)}{timerActive && <i className="timer-live"> · running</i>}</span></div><div><b>ZAP FINDINGS</b><span>{candidate.instances.length}</span></div></div>
-              <div className="vulnerability-activity-actions"><button className="secondary" disabled={activityActionBusy !== "" || (!timerActive && Boolean(currentEffortTimer))} onClick={() => void setEffortTimer(timerActive ? currentEffortTimer?.finding_id ?? firstInstance.finding.id : firstInstance.finding.id, timerActive ? "stop" : "start")}>{timerActive ? "Stop fix timer" : activityActionBusy === `${firstInstance.finding.id}:start` ? "Starting…" : "Start fix timer"}</button><button className={selected ? "secondary" : "primary"} disabled={activityActionBusy !== "" || (!selected && (!confirmed || !knownUploader || selectedCount >= 2))} onClick={() => void setFinalPresentationSelection(selectionFinding.id, !selected)}>{activityActionBusy === `${selectionFinding.id}:presentation` ? "Saving…" : selected ? "Remove from final pool" : !confirmed ? "Confirm before selecting" : !knownUploader ? "Uploader unknown" : selectedCount >= 2 ? "2 picks selected" : "Select for final"}</button></div>
+              <div className="vulnerability-activity-metrics"><div><b>UPLOADED BY</b><span>{candidate.ownerSurname}</span></div><div><b>ASSESSMENT DIFFICULTY</b><span className={`difficulty-tag difficulty-${difficulty.toLowerCase()}`}>{difficulty}</span></div><div><b>WORK TIME</b><span>{formatEffort(effortSeconds)}{timerActive && <i className="timer-live"> · running</i>}</span></div><div><b>ZAP FINDINGS</b><span>{candidate.instances.length}</span></div></div>
+              <div className="vulnerability-activity-actions"><button className="secondary" disabled={activityActionBusy !== "" || (!timerActive && Boolean(currentEffortTimer))} onClick={() => void setEffortTimer(timerActive ? currentEffortTimer?.finding_id ?? firstInstance.finding.id : firstInstance.finding.id, timerActive ? "stop" : "start")}>{timerActive ? "Stop work timer" : activityActionBusy === `${firstInstance.finding.id}:start` ? "Starting…" : "Start work timer"}</button><button className={selected ? "secondary" : "primary"} disabled={activityActionBusy !== "" || (!selected && (!confirmed || !knownUploader || selectedCount >= 2))} onClick={() => void setFinalPresentationSelection(selectionFinding.id, !selected)}>{activityActionBusy === `${selectionFinding.id}:presentation` ? "Saving…" : selected ? "Remove from final pool" : !confirmed ? "Confirm before selecting" : !knownUploader ? "Uploader unknown" : selectedCount >= 2 ? "2 picks selected" : "Select for final"}</button></div>
             </article>;
           })}</div> : <section className="panel empty-state"><div className="empty-icon"><IconClipboardList /></div><h2>No vulnerability findings</h2><p>Import a ZAP JSON report to compare the team’s findings.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Import a report</button></section>}
           <div className="sectionrow activity-history-heading"><div><h2>Uploaded reports</h2><p>Who uploaded each ZAP report and how many findings it contains.</p></div><span className="result-count">{visibleScans.length} reports</span></div>
