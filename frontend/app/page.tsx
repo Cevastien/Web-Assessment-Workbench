@@ -59,9 +59,9 @@ async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   return response;
 }
 
-function aiAnalysisRequestOptions(): RequestInit {
-  const apiKey = window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY)?.trim();
-  if (!apiKey) throw new Error("Enter your Groq API key in Settings and save it before requesting a review.");
+function aiAnalysisRequestOptions(currentKey = ""): RequestInit {
+  const apiKey = currentKey.trim() || window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY)?.trim();
+  if (!apiKey) throw new Error("Add your Groq API key in first-time setup or AI settings before requesting a review.");
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_key: apiKey }) };
 }
 
@@ -820,6 +820,16 @@ export default function Home() {
     }
   }
 
+  function updateGroqApiKey(value: string) {
+    setGroqApiKey(value);
+    try {
+      if (value.trim()) window.sessionStorage.setItem(GROQ_KEY_SESSION_KEY, value.trim());
+      else window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY);
+    } catch { /* The review request can still use the current key held in state. */ }
+    setGroqTestResult("");
+    setGroqTestError("");
+  }
+
   async function testGroqConnection(): Promise<boolean> {
     const apiKey = groqApiKey.trim();
     if (!apiKey) {
@@ -885,7 +895,7 @@ export default function Home() {
     setNoticeError(false);
     setAiRunningIds((ids) => ids.includes(item.id) ? ids : [...ids, item.id]);
     try {
-      const response = await apiFetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions());
+      const response = await apiFetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions(groqApiKey));
       const data = await readApiJson(response);
       if (!response.ok) throw new Error(data.detail || "AI suggestions failed");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
@@ -1254,7 +1264,7 @@ export default function Home() {
               </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconGlobe /></div><h2>No websites added</h2><p>Add your website before uploading a report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Add website</button></section>}
           </>}
           {settingsView === "Connected services" && <><div className="service-toolbar"><p>Status updates every 15 seconds.</p><button className="secondary" onClick={() => void refreshHealth()}><IconRefresh size={15} /> Refresh</button></div><div className="service-grid">{services.map((service) => { const value = health?.services[service.key]; return <article className="service" key={service.key}><service.icon size={18} /><div className="servicetext"><b>{service.name}</b><small>{value?.detail ?? "Checking connection…"}</small></div><span className={`status ${value?.status ?? "starting"}`}><i />{value?.status === "ready" ? "Ready for JSON Import" : value?.status ?? "starting"}</span></article>; })}</div><div className="footnote"><IconLock size={16} /><span>A green status means the service responded recently.</span></div></>}
-          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Groq</h2><p>AI uses Groq only when you request a finding review.</p><label>Groq API key<input type="password" autoComplete="off" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your Groq API key" /><small><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Get your personal Groq API key</a></small></label><div className="btn-row"><button type="button" className="secondary" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Testing Groq…" : "Test Groq connection"}</button><button type="button" className="primary" disabled={!aiSettingsReady || !groqApiKey.trim()} onClick={saveAiProviderSettings}>Save</button></div>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<div className="footnote groq-key-guide"><IconLock size={16} /><span><strong>For each tester:</strong> Sign in to Groq Console, create your own API key, paste it here, then select <b>Test Groq connection</b> and <b>Save</b>. Never share or commit your key. It stays in this browser tab’s session and is sent over HTTPS only for a connection test or AI review.</span></div></section>}
+          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Groq</h2><p>AI uses Groq only when you request a finding review.</p><label>Groq API key<input type="password" autoComplete="off" spellCheck={false} value={groqApiKey} onChange={(event) => updateGroqApiKey(event.target.value)} placeholder="Paste your Groq API key" /><small><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Get your personal Groq API key</a></small></label><div className="btn-row"><button type="button" className="secondary" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Testing Groq…" : "Test Groq connection"}</button><button type="button" className="primary" disabled={!aiSettingsReady || !groqApiKey.trim()} onClick={saveAiProviderSettings}>Save</button></div>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<div className="footnote groq-key-guide"><IconLock size={16} /><span><strong>For each tester:</strong> Sign in to Groq Console, create your own API key, paste it here, then select <b>Test Groq connection</b> and <b>Save</b>. Never share or commit your key. It stays in this browser tab’s session and is sent over HTTPS only for a connection test or AI review.</span></div></section>}
         </>}
       </div>
     </main>
@@ -1301,7 +1311,7 @@ export default function Home() {
         <p id="groq-setup-description">Complete each step in order. Your progress is saved for this browser session.</p>
         <div className="setup-progress" aria-label={`Step ${setupStep} of 3`}><span className={setupStep === 1 ? "current" : setupStep > 1 ? "done" : ""}>{setupStep > 1 ? "✓" : "1."} Groq key</span><span className={setupStep === 2 ? "current" : setupStep > 2 ? "done" : ""}>{setupStep > 2 ? "✓" : "2."} ZAP JSON</span><span className={setupStep === 3 ? "current" : ""}>3. Upload</span></div>
         {setupStep === 1 && <div className="groq-setup-steps single-step">
-          <article><b>1. Create and save a private API key</b><p>Open Groq Console, sign in, select <b>API Keys</b> in the left menu, click <b>Create API Key</b>, give it a name, create it, then copy it. Keep it somewhere private so you don’t lose it—never share or photograph it.</p><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Open Groq API Keys ↗</a><label htmlFor="groq-onboarding-key">Paste your personal Groq API key<input id="groq-onboarding-key" type="password" autoComplete="new-password" spellCheck={false} value={groqApiKey} onChange={(event) => { setGroqApiKey(event.target.value); setGroqTestResult(""); setGroqTestError(""); }} placeholder="Paste your personal key" /></label></article>
+          <article><b>1. Create and save a private API key</b><p>Open Groq Console, sign in, select <b>API Keys</b> in the left menu, click <b>Create API Key</b>, give it a name, create it, then copy it. Keep it somewhere private so you don’t lose it—never share or photograph it.</p><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Open Groq API Keys ↗</a><label htmlFor="groq-onboarding-key">Paste your personal Groq API key<input id="groq-onboarding-key" type="password" autoComplete="new-password" spellCheck={false} value={groqApiKey} onChange={(event) => updateGroqApiKey(event.target.value)} placeholder="Paste your personal key" /></label></article>
         </div>}
         {setupStep === 2 && <div className="groq-setup-steps single-step"><article><b>2. Install ZAP and export your own JSON</b><p><a href="https://www.zaproxy.org/download/" target="_blank" rel="noreferrer">Download OWASP ZAP Desktop ↗</a>. In ZAP choose <b>Quick Start → Automated Scan</b>, enter only a website you own or have explicit written permission to test, click <b>Attack</b>, and wait for the scan.</p><p>Then choose <b>Report → Generate Report… → Traditional JSON Report</b>, select the site, choose a save location, and generate the report. <a href="https://www.zaproxy.org/docs/desktop/addons/report-generation/" target="_blank" rel="noreferrer">Open the ZAP report guide ↗</a></p><label className="setup-check"><input type="checkbox" checked={setupZapInstalled} onChange={(event) => { setSetupZapInstalled(event.target.checked); window.sessionStorage.setItem("web-assessment-zap-installed", String(event.target.checked)); }} /> I installed or already have OWASP ZAP.</label><label className="setup-check"><input type="checkbox" checked={setupAuthorized} onChange={(event) => { setSetupAuthorized(event.target.checked); window.sessionStorage.setItem("web-assessment-test-authorized", String(event.target.checked)); }} /> I have permission to test the website I will report.</label><label className="setup-check"><input type="checkbox" checked={setupJsonReady} onChange={(event) => { setSetupJsonReady(event.target.checked); window.sessionStorage.setItem("web-assessment-zap-json-ready", String(event.target.checked)); }} /> I exported my own ZAP JSON report.</label></article></div>}
         {setupStep === 3 && <div className="groq-setup-steps single-step"><article><b>3. Upload and confirm</b><p>Your own report will be recorded under your school email surname (<b>{userSurname || "your surname"}</b>). After import, use <b>Pentest activity</b> in the sidebar to track your upload, vulnerability categories, review progress, and completion.</p><p>The workspace is shared: other signed-in testers can see uploaded reports and activity. Do not upload private or unauthorized data.</p><div className="setup-confirmation"><IconCircleCheck size={18} /> Groq key tested · ZAP report checklist completed</div></article></div>}

@@ -80,7 +80,7 @@ export async function POST(request: Request) {
     return Response.json({ detail: "Invalid test request." }, { status: 400 });
   }
   if (typeof apiKey !== "string" || apiKey.trim().length < 10 || apiKey.length > 512) {
-    return Response.json({ detail: "Enter a valid Groq API key in Settings." }, { status: 400 });
+    return Response.json({ detail: "Enter a valid Groq API key in first-time setup or AI settings." }, { status: 400 });
   }
 
   const key = apiKey.trim();
@@ -93,7 +93,7 @@ export async function POST(request: Request) {
     }
     if (!response.ok) {
       const hint = response.status === 401 || response.status === 403
-        ? "Groq did not accept this key. Check the key in Settings."
+        ? "Groq did not accept this key. Check that you copied it correctly."
         : response.status === 429
           ? "Groq's request limit was reached. Wait a bit and retry."
           : `Groq returned an error (HTTP ${response.status}).`;

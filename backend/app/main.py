@@ -375,7 +375,7 @@ async def health():
     elif ai_provider == "groq":
         groq_token = os.getenv("GROQ_API_KEY", "").strip()
         if not groq_token:
-            ai = {"status": "ready", "detail": "Groq is selected; provide the API key in Settings to request reviews"}
+            ai = {"status": "ready", "detail": "Groq is selected; provide your personal API key in first-time setup or AI settings to request reviews"}
         else:
             try:
                 async with httpx.AsyncClient(timeout=8) as client:
@@ -905,7 +905,7 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
     if ai_provider != "groq":
         raise HTTPException(status_code=503, detail="This deployment is configured to use Groq only.")
     if ai_provider == "groq" and not provider_api_key:
-        raise HTTPException(status_code=400, detail="Enter your Groq API key in Settings and save it before requesting a review.")
+        raise HTTPException(status_code=400, detail="Add your Groq API key in first-time setup or AI settings before requesting a review.")
     scan = db.get(Scan, finding.scan_id)
     target = db.get(Target, scan.target_id) if scan else None
     observation = {
