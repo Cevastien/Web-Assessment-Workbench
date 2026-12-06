@@ -129,6 +129,14 @@ type Finding = {
     notice: string;
   } | null;
 };
+type FindingPriority = {
+  finding_id: string;
+  rank: number;
+  priority: string;
+  estimated_minutes: number;
+  rationale: string;
+  safe_first_check: string;
+};
 type AiActionStep = {
   tool: string;
   where: string;
@@ -218,15 +226,6 @@ function estimatedDifficulty(finding: Finding) {
   if (/access control|authorization|authentication|session|csrf|cors|content security|cookie|cache|configuration|https|transport security/.test(type)) return "Moderate";
   if (["critical", "high", "medium"].includes(finding.scanner_severity.toLowerCase())) return "Moderate";
   return "Low";
-}
-
-function scannerSeverityRank(value: string) {
-  const severity = value.toLowerCase();
-  if (severity === "critical") return 5;
-  if (severity === "high") return 4;
-  if (severity === "medium") return 3;
-  if (severity === "low") return 2;
-  return 1;
 }
 
 function formatEffort(seconds: number) {
@@ -360,6 +359,11 @@ export default function Home() {
   const [findingReviewFilter, setFindingReviewFilter] = useState("Any status");
   const [findingPage, setFindingPage] = useState(1);
   const [findingsPageSize, setFindingsPageSize] = useState(10);
+  const [findingPriorityRankings, setFindingPriorityRankings] = useState<FindingPriority[]>([]);
+  const [findingPrioritySourceKey, setFindingPrioritySourceKey] = useState("");
+  const [findingPrioritySummary, setFindingPrioritySummary] = useState("");
+  const [findingPriorityBusy, setFindingPriorityBusy] = useState(false);
+  const [findingPriorityError, setFindingPriorityError] = useState("");
   const [aiReviewPage, setAiReviewPage] = useState(1);
   const [aiReviewPageSize, setAiReviewPageSize] = useState(10);
   const [aiReviewSearch, setAiReviewSearch] = useState("");
@@ -1006,6 +1010,50 @@ export default function Home() {
     }
   }
 
+  async function prioritizeFindingsWithGroq() {
+    const candidates = filteredFindings.filter((item) => item.verification === "needs_review").slice(0, 50);
+    if (!candidates.length) return;
+    if (!groqApiKey.trim()) {
+      setSettingsView("AI provider");
+      setSection("Settings");
+      return;
+    }
+    const sourceKey = candidates.map((item) => item.id).sort().join("|");
+    setFindingPriorityBusy(true);
+    setFindingPriorityError("");
+    try {
+      const response = await apiFetch("/api/findings-priority", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_key: groqApiKey,
+          findings: candidates.map((item) => ({
+            id: item.id,
+            title: item.title,
+            category: item.category,
+            severity: item.scanner_severity,
+            url: item.url,
+            evidence: item.evidence,
+            description: item.description,
+            ai_severity: item.ai_analysis?.result.suggested_severity,
+            evidence_assessment: item.ai_analysis?.result.evidence_assessment,
+            ai_explanation: item.ai_analysis?.result.explanation,
+          })),
+        }),
+      });
+      const data = await readApiJson(response) as { detail?: string; summary?: string; rankings?: FindingPriority[] };
+      if (!response.ok) throw new Error(data.detail || "Groq could not prioritize these findings.");
+      if (!Array.isArray(data.rankings) || !data.rankings.length) throw new Error("Groq returned no ranking. Try again.");
+      setFindingPriorityRankings(data.rankings);
+      setFindingPrioritySourceKey(sourceKey);
+      setFindingPrioritySummary(data.summary || "Groq ranked these open findings for human review.");
+    } catch (error) {
+      setFindingPriorityError(error instanceof Error ? error.message : "Groq could not rank these findings.");
+    } finally {
+      setFindingPriorityBusy(false);
+    }
+  }
+
   async function clearAudit(scan: Scan) {
     setBusy(true);
     setNotice("");
@@ -1158,16 +1206,6 @@ export default function Home() {
     return () => window.clearInterval(timer);
   }, [section, currentEffortTimer?.id]);
   const visiblePresentationCandidates = presentationCandidates.filter((candidate) => candidate.instances.some(({ scan }) => matchesUploader(scan, uploaderFilter)));
-  const recommendedAiFinding = visiblePresentationCandidates
-    .flatMap((candidate) => candidate.openInstances.map(({ finding, scan }) => ({ finding, scan })))
-    .filter(({ finding }) => !finding.ai_analysis?.result && !aiRunningIds.includes(finding.id))
-    .sort((a, b) => {
-      const severity = scannerSeverityRank(b.finding.scanner_severity) - scannerSeverityRank(a.finding.scanner_severity);
-      if (severity) return severity;
-      const evidence = Number(Boolean(b.finding.evidence.trim())) - Number(Boolean(a.finding.evidence.trim()));
-      return evidence || a.finding.title.localeCompare(b.finding.title);
-    })[0] ?? null;
-  const recommendedHasHighRisk = Boolean(recommendedAiFinding && scannerSeverityRank(recommendedAiFinding.finding.scanner_severity) >= 4);
   const visibleDuplicateTypes = duplicateVulnerabilityTypes.filter((group) => uploaderFilter === "all" || [...group.owners.keys()].some((ownerKey) => uploaderFilter === "mine" ? ownerKey === userEmail.toLowerCase() || ownerKey === `legacy:${userSurname.toLowerCase()}` : ownerKey === uploaderFilter.toLowerCase() || ownerKey === uploaderFilter));
   const totalAssessmentEffort = [...effortByFinding.values()].reduce((total, seconds) => total + seconds, 0);
   const trackedMembers = new Set(presentationCandidates.filter((candidate) => !candidate.ownerKey.startsWith("unknown:")).map((candidate) => candidate.ownerKey)).size;
@@ -1198,9 +1236,18 @@ export default function Home() {
       && (findingSeverityFilter === "Any risk level" || item.scanner_severity.toLowerCase() === findingSeverityFilter.toLowerCase())
       && (findingReviewFilter === "Any status" || item.verification === findingReviewFilter);
   });
+  const rankableFindings = filteredFindings.filter((item) => item.verification === "needs_review").slice(0, 50);
+  const findingPriorityKey = rankableFindings.map((item) => item.id).sort().join("|");
+  const currentFindingPriorityRankings = findingPrioritySourceKey === findingPriorityKey ? findingPriorityRankings : [];
+  const findingPriorityById = new Map(currentFindingPriorityRankings.map((item) => [item.finding_id, item]));
+  const orderedFilteredFindings = currentFindingPriorityRankings.length
+    ? [...filteredFindings].sort((a, b) => (findingPriorityById.get(a.id)?.rank ?? Number.MAX_SAFE_INTEGER) - (findingPriorityById.get(b.id)?.rank ?? Number.MAX_SAFE_INTEGER))
+    : filteredFindings;
+  const topFindingPriority = [...currentFindingPriorityRankings].sort((a, b) => a.rank - b.rank)[0] ?? null;
+  const topPrioritizedFinding = topFindingPriority ? filteredFindings.find((item) => item.id === topFindingPriority.finding_id) ?? null : null;
   const findingsPageCount = Math.max(1, Math.ceil(filteredFindings.length / findingsPageSize));
   const currentFindingsPage = Math.min(findingPage, findingsPageCount);
-  const paginatedFindings = filteredFindings.slice((currentFindingsPage - 1) * findingsPageSize, currentFindingsPage * findingsPageSize);
+  const paginatedFindings = orderedFilteredFindings.slice((currentFindingsPage - 1) * findingsPageSize, currentFindingsPage * findingsPageSize);
   const selectedFinding = findings.find((item) => item.id === selectedFindingId);
   const selectedAssessmentTarget = targets.find((item) => item.id === assessmentTargetId)
     ?? (registered?.id === assessmentTargetId ? registered : null);
@@ -1358,7 +1405,6 @@ export default function Home() {
           </div>
           <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Compare, track, and choose</h2><p>Start the work timer when you begin assessing a finding; stop it when you pause. Confirm findings in Findings, then select up to two types per uploader for the presentation.</p></section>
           {currentEffortTimer && <div className="active-effort-banner"><span><b>Work timer running:</b> {currentEffortTimer.finding_title}</span><button className="secondary" disabled={activityActionBusy !== ""} onClick={() => currentEffortTimer.finding_id && void setEffortTimer(currentEffortTimer.finding_id, "stop")}>Stop work timer</button></div>}
-          {recommendedAiFinding && <section className="panel activity-ai-recommendation"><div><div className="eyebrow">RECOMMENDED AI REVIEW</div><h2>{recommendedAiFinding.finding.title}</h2><p>{recommendedHasHighRisk ? "Highest-risk unreviewed finding available in these reports." : "No Critical or High unreviewed finding is present; this is the highest-severity option available."} ZAP severity is a scanner rating, not proof of exploitability. AI analyzes the uploaded report only; it does not scan or exploit the website.</p><div className="activity-recommendation-meta"><span className={severityChipClass(recommendedAiFinding.finding.scanner_severity)}>{displaySeverityLabel(recommendedAiFinding.finding.scanner_severity)} · ZAP</span><span>Uploaded by {recommendedAiFinding.scan.uploaded_by_surname || "Unknown"}</span></div></div><div className="activity-recommendation-action">{groqApiKey.trim() ? <button className="primary" disabled={aiRunningIds.includes(recommendedAiFinding.finding.id)} onClick={() => void analyzeFinding(recommendedAiFinding.finding)}>{aiRunningIds.includes(recommendedAiFinding.finding.id) ? "Reviewing…" : "Ask AI to review"}</button> : <button className="secondary" onClick={() => { setSettingsView("AI provider"); setSection("Settings"); }}>Add Groq key in Settings</button>}<small>One AI request. Any API charge depends on your Groq account.</small></div></section>}
           <div className="sectionrow activity-toolbar"><div><h2>Vulnerability assessment</h2><p>Same ZAP alert titles are grouped across uploaders.</p></div><div className="activity-filter-tools">{uploaderFilterControl(uploaderFilter, (value) => { setActivityPage(1); setUploaderFilter(value); })}<span className="result-count">{visiblePresentationCandidates.length} types</span></div></div>
           {visibleDuplicateTypes.length > 0 && <section className="activity-subsection"><div className="sectionrow"><div><h2>Found in multiple uploads</h2><p>Matching ZAP alert titles; compare each report’s evidence.</p></div><span className="result-count">{visibleDuplicateTypes.length} shared types</span></div><div className="duplicate-grid">{visibleDuplicateTypes.map((group) => <article className="panel duplicate-card" key={group.key}><h3>{group.title}</h3><p>{group.owners.size} uploaders · {Array.from(group.owners.values()).reduce((total, owner) => total + owner.findings, 0)} findings</p><div className="duplicate-uploaders">{[...group.owners.values()].map((owner) => <span className="activity-type" key={owner.surname}>{owner.surname} · {owner.findings}</span>)}</div></article>)}</div></section>}
           <div className="sectionrow activity-history-heading"><div><h2>Final presentation pool</h2><p>Choose two confirmed vulnerability types per uploader.</p></div><span className="result-count">{finalPresentationPool.length} selected</span></div>
@@ -1423,6 +1469,7 @@ export default function Home() {
         {section === "Vulnerability Findings" && <>
           <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>
           {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
+          {!selectedFinding && rankableFindings.length > 0 && <section className="panel finding-priority-panel"><div className="finding-priority-content"><div className="eyebrow">GROQ REVIEW PRIORITY</div>{topPrioritizedFinding && topFindingPriority ? <><h2>Review this first</h2><h3>{topPrioritizedFinding.title}</h3><div className="finding-priority-meta"><span className="priority-tag">#{topFindingPriority.rank} · {topFindingPriority.priority}</span><span>About {topFindingPriority.estimated_minutes} min human review</span><span className={severityChipClass(topPrioritizedFinding.scanner_severity)}>{displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ZAP</span></div><p>{topFindingPriority.rationale}</p><p className="finding-safe-check"><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p></> : <><h2>What should we review first?</h2><p>Ask Groq to rank your filtered open findings. Groq weighs report evidence, possible impact, and how quickly a person can safely assess each one. The order and time estimates come from AI, not a fixed severity rule.</p><p className="finding-safe-check">This uses the uploaded report only. It does not scan or exploit the website. One ranking request uses your Groq API quota.</p></>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{rankableFindings.length > 50 && <p className="finding-priority-limit">Ranking the first 50 matching open findings. Narrow your search, uploader, or risk filters to rank another group.</p>}</div><div className="finding-priority-actions"><button className={topPrioritizedFinding ? "secondary" : "primary"} disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking with Groq…" : topPrioritizedFinding ? "Refresh ranking" : groqApiKey.trim() ? `Rank ${Math.min(rankableFindings.length, 50)} with Groq` : "Add Groq key in Settings"}</button>{topPrioritizedFinding && <button className="primary" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open #1 finding</button>}<small>{topPrioritizedFinding ? findingPrioritySummary : "AI output is advisory; you decide what to assess."}</small></div></section>}
           {selectedFinding ? <><button className="back-link" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={16} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
             <div className="finding-table-heading"><div><h2>Findings</h2></div></div>
             <div className="table-scroll">
@@ -1436,8 +1483,9 @@ export default function Home() {
                   const sourceScan = scans.find((scan) => scan.id === item.scan_id);
                   const owner = item.uploaded_by_surname || (sourceScan ? uploaderName(sourceScan) : "Unknown");
                   const ownerEmail = item.uploaded_by_email || sourceScan?.uploaded_by_email || (owner !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
+                  const priority = findingPriorityById.get(item.id);
                   return <tr key={item.id}>
-                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small><small className="finding-owner" title={ownerEmail}>Uploaded by {owner}</small></td>
+                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small><small className="finding-owner" title={ownerEmail}>Uploaded by {owner}</small>{priority && <small className="finding-priority-row">Groq #{priority.rank} · {priority.priority} · ~{priority.estimated_minutes} min</small>}</td>
                     <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td>
                     <td className="endpoint-cell" title={item.url}>{item.url}</td>
                     <td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td>

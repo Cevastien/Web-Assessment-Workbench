@@ -268,6 +268,19 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .findings-table th:nth-child(5), .findings-table td:nth-child(5) { width: 10%; }
 .findings-table td:nth-child(1) small { display: block; line-height: 1.35; }
 .findings-table .endpoint-cell { overflow-wrap: anywhere; }
+.finding-priority-panel { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); margin: var(--space-4) 0 var(--space-6); padding: var(--space-5); }
+.finding-priority-content { min-width: 0; }
+.finding-priority-content h2 { margin: var(--space-2) 0; font-size: 17px; }
+.finding-priority-content h3 { margin: var(--space-2) 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.finding-priority-content > p { max-width: 80ch; margin: var(--space-2) 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.finding-priority-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); color: var(--muted); font-size: 12px; }
+.priority-tag { padding: 4px 9px; border: 1px solid var(--accent); border-radius: var(--radius-control); background: var(--accent-soft); color: var(--on-accent-soft); }
+.finding-safe-check { color: var(--text) !important; }
+.finding-priority-actions { display: grid; justify-items: end; gap: var(--space-2); flex: 0 0 auto; }
+.finding-priority-actions small { max-width: 260px; color: var(--text-muted); font-size: 11px; text-align: right; }
+.finding-priority-error { color: var(--danger, #ef7b75) !important; }
+.finding-priority-limit { font-size: 12px !important; }
+.finding-priority-row { color: var(--accent); font-size: 11px; }
 .finding-status-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .finding-status-cell .ai-state, .finding-status-cell .decision { font-size: 12px; }
 .findings-table .severity-tag { font-size: 12px; }
@@ -439,6 +452,9 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 
 @media (max-width: 760px) {
   .assessment-controls, .finding-controls { align-items: stretch; flex-direction: column; }
+  .finding-priority-panel { align-items: stretch; flex-direction: column; padding: var(--space-4); }
+  .finding-priority-actions { justify-items: stretch; }
+  .finding-priority-actions small { max-width: none; text-align: left; }
   .filter-tabs { overflow-x: auto; }
   .report-row { align-items: flex-start; flex-wrap: wrap; }
   .report-actions { width: 100%; flex-wrap: wrap; }
@@ -629,13 +645,6 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .activity-intro { margin-bottom: var(--space-6); }
 .activity-intro h2 { margin: var(--space-2) 0; font-size: 18px; }
 .activity-intro p { max-width: 78ch; line-height: 1.55; }
-.activity-ai-recommendation { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); margin-bottom: var(--space-6); padding: var(--space-5); }
-.activity-ai-recommendation > div:first-child { min-width: 0; }
-.activity-ai-recommendation h2 { margin: var(--space-2) 0; font-size: 18px; line-height: 1.4; overflow-wrap: anywhere; }
-.activity-ai-recommendation p { max-width: 78ch; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
-.activity-recommendation-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-3); color: var(--text-muted); font-size: 12px; }
-.activity-recommendation-action { display: grid; justify-items: end; gap: var(--space-2); flex: 0 0 auto; }
-.activity-recommendation-action small { color: var(--text-muted); font-size: 11px; text-align: right; }
 .activity-toolbar { align-items: end; margin-top: var(--space-6); }
 .activity-toolbar > div:first-child { min-width: 0; }
 .activity-filter-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-left: auto; }
@@ -686,9 +695,6 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
   .activity-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .activity-toolbar { align-items: stretch; flex-direction: column; }
   .activity-filter-tools { justify-content: space-between; width: 100%; margin-left: 0; }
-  .activity-ai-recommendation { align-items: stretch; flex-direction: column; gap: var(--space-4); padding: var(--space-4); }
-  .activity-recommendation-action { justify-items: stretch; }
-  .activity-recommendation-action small { text-align: left; }
   .duplicate-grid, .final-pool-grid { grid-template-columns: 1fr; }
   .vulnerability-activity-card { padding: var(--space-4); }
   .vulnerability-activity-card .evidence-main { align-items: flex-start; flex-direction: column; }
