@@ -8,3 +8,6 @@ __pycache__/
 *.py[cod]
 *.log
 *.db
+/docs/
+/AUTHENTICATION.md
+/test_groq_api.py
