@@ -1362,3 +1362,123 @@ def generate_report_api(scan_id: str | None = None, db: Session = Depends(get_db
             raise HTTPException(status_code=404, detail="No assessment is available to report.")
         scan_id = scan.id
     return assessment_report(scan_id, db)
+
+
+class PresentationSelectionRequest(BaseModel):
+    selected: bool
+
+
+def presentation_selection_key(scan: Scan, finding: Finding) -> tuple[str, str, str]:
+    owner_email = (scan.uploaded_by_email or "").strip().casefold()
+    owner_surname = (scan.uploaded_by_surname or "Unknown").strip().casefold()
+    owner_key = owner_email or (f"legacy:{owner_surname}" if owner_surname != "unknown" else f"unknown:{scan.id}")
+    vulnerability_key = re.sub(r"[^a-z0-9]+", " ", finding.title.casefold()).strip()
+    return owner_key, vulnerability_key, f"{owner_key}::{vulnerability_key}"
+
+
+@app.post("/findings/{finding_id}/effort/start")
+def start_finding_effort(finding_id: str, request: Request, db: Session = Depends(get_db)):
+    identity = request_identity(request)
+    finding = db.get(Finding, finding_id)
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found.")
+    scan = db.get(Scan, finding.scan_id)
+    if not scan:
+        raise HTTPException(status_code=404, detail="Report not found.")
+
+    latest = db.scalar(select(ActivityEvent).where(
+        ActivityEvent.user_email == identity["email"],
+        ActivityEvent.action.in_(["finding_effort_started", "finding_effort_stopped"]),
+    ).order_by(ActivityEvent.created_at.desc()).limit(1))
+    if latest and latest.action == "finding_effort_started":
+        if latest.finding_id == finding.id:
+            return {"active": True, "finding_id": finding.id}
+        raise HTTPException(status_code=409, detail="Stop your other vulnerability timer before starting a new one.")
+
+    target = db.get(Target, scan.target_id)
+    record_activity(db, identity, "finding_effort_started", scan=scan, finding=finding, target=target,
+                    details={"timer": "assessment_effort"})
+    db.commit()
+    return {"active": True, "finding_id": finding.id}
+
+
+@app.post("/findings/{finding_id}/effort/stop")
+def stop_finding_effort(finding_id: str, request: Request, db: Session = Depends(get_db)):
+    identity = request_identity(request)
+    finding = db.get(Finding, finding_id)
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found.")
+    scan = db.get(Scan, finding.scan_id)
+    if not scan:
+        raise HTTPException(status_code=404, detail="Report not found.")
+    latest = db.scalar(select(ActivityEvent).where(
+        ActivityEvent.user_email == identity["email"],
+        ActivityEvent.action.in_(["finding_effort_started", "finding_effort_stopped"]),
+    ).order_by(ActivityEvent.created_at.desc()).limit(1))
+    if not latest or latest.action != "finding_effort_started" or latest.finding_id != finding.id:
+        raise HTTPException(status_code=409, detail="There is no active timer for this vulnerability.")
+
+    started_at = latest.created_at
+    if started_at and started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    duration_seconds = max(0, int((now - started_at).total_seconds())) if started_at else 0
+    target = db.get(Target, scan.target_id)
+    record_activity(db, identity, "finding_effort_stopped", scan=scan, finding=finding, target=target,
+                    details={"timer": "assessment_effort", "duration_seconds": duration_seconds})
+    db.commit()
+    return {"active": False, "finding_id": finding.id, "duration_seconds": duration_seconds}
+
+
+@app.post("/findings/{finding_id}/presentation-selection")
+def set_presentation_selection(finding_id: str, body: PresentationSelectionRequest, request: Request, db: Session = Depends(get_db)):
+    identity = request_identity(request)
+    finding = db.get(Finding, finding_id)
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found.")
+    scan = db.get(Scan, finding.scan_id)
+    if not scan:
+        raise HTTPException(status_code=404, detail="Report not found.")
+    owner_key, vulnerability_key, selection_key = presentation_selection_key(scan, finding)
+    selection_events = db.scalars(select(ActivityEvent).where(
+        ActivityEvent.action.in_(["final_presentation_selected", "final_presentation_deselected"]),
+    ).order_by(ActivityEvent.created_at.asc())).all()
+    latest_by_key = {}
+    for event in selection_events:
+        key = str((event.details or {}).get("selection_key") or "")
+        if key:
+            latest_by_key[key] = event
+    current = latest_by_key.get(selection_key)
+    current_selected = bool(current and current.action == "final_presentation_selected")
+    if current_selected == body.selected:
+        return {"selected": current_selected, "owner_key": owner_key}
+    if body.selected:
+        if finding.verification != "confirmed":
+            raise HTTPException(status_code=409, detail="Only assessor-confirmed vulnerabilities can enter the final pool.")
+        active_owner_by_key = {}
+        for confirmed_finding, confirmed_scan in db.execute(
+            select(Finding, Scan).join(Scan, Finding.scan_id == Scan.id)
+            .where(Finding.verification == "confirmed")
+        ).all():
+            active_owner, _, active_key = presentation_selection_key(confirmed_scan, confirmed_finding)
+            active_owner_by_key[active_key] = active_owner
+        owner_count = sum(
+            1 for key, event in latest_by_key.items()
+            if active_owner_by_key.get(key) == owner_key
+            and event.action == "final_presentation_selected"
+        )
+        if owner_count >= 2:
+            raise HTTPException(status_code=409, detail="This uploader already has two final presentation vulnerabilities selected.")
+
+    target = db.get(Target, scan.target_id)
+    action = "final_presentation_selected" if body.selected else "final_presentation_deselected"
+    record_activity(db, identity, action, scan=scan, finding=finding, target=target, details={
+        "selected": body.selected,
+        "owner_key": owner_key,
+        "owner_email": (scan.uploaded_by_email or "").casefold(),
+        "owner_surname": scan.uploaded_by_surname or "Unknown",
+        "vulnerability_key": vulnerability_key,
+        "selection_key": selection_key,
+    })
+    db.commit()
+    return {"selected": body.selected, "owner_key": owner_key}

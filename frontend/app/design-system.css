@@ -624,10 +624,66 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .final-pool-item svg { color: var(--ok); }
 .final-pool-item b { overflow-wrap: anywhere; }
 .final-pool-item span { color: var(--muted); }
+.activity-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); margin-bottom: var(--space-6); }
+.activity-stats .activity-time-stat { font-size: 24px; }
+.activity-intro { margin-bottom: var(--space-6); }
+.activity-intro h2 { margin: var(--space-2) 0; font-size: 18px; }
+.activity-intro p { max-width: 78ch; line-height: 1.55; }
+.activity-toolbar { align-items: end; margin-top: var(--space-6); }
+.activity-toolbar > div:first-child { min-width: 0; }
+.activity-filter-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-left: auto; }
+.activity-subsection { margin-top: var(--space-6); }
+.activity-subsection > .sectionrow { margin-top: 0; }
+.duplicate-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.duplicate-card { min-width: 0; padding: var(--space-4); }
+.duplicate-card h3 { margin: 0; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.duplicate-card > p { margin: var(--space-1) 0 var(--space-3); color: var(--muted); font-size: 12px; }
+.duplicate-uploaders, .activity-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.duplicate-uploaders .activity-type { max-width: 100%; padding: 4px var(--space-2); }
+.activity-history-heading { margin-top: var(--space-8); }
+.activity-history-heading > div { min-width: 0; }
+.activity-history-heading p { max-width: 85ch; margin-top: var(--space-1); color: var(--muted); font-size: 12px; line-height: 1.5; }
+.final-pool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.final-pool-card { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; padding: var(--space-4); }
+.final-pool-card-head { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
+.final-pool-card-head svg { flex: 0 0 auto; margin-top: 2px; color: var(--ok); }
+.final-pool-card-head > div { display: grid; gap: var(--space-1); min-width: 0; }
+.final-pool-card-head b { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.final-pool-card-head span { color: var(--muted); font-size: 11px; }
+.final-pick-count { flex: 0 0 auto; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-muted); font-size: 11px; }
+.vulnerability-activity-card { display: grid; gap: var(--space-4); padding: var(--space-5); }
+.vulnerability-activity-card .evidence-main { align-items: center; }
+.vulnerability-activity-card .evidence-main > div { min-width: 0; }
+.vulnerability-activity-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); padding: var(--space-3) 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.vulnerability-activity-metrics > div { display: grid; align-content: start; gap: var(--space-1); min-width: 0; }
+.vulnerability-activity-metrics b { color: var(--text-muted); font-size: 10px; font-weight: 550; letter-spacing: .06em; }
+.vulnerability-activity-metrics span { color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+.difficulty-tag { justify-self: start; padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.difficulty-low { background: var(--ok-bg); color: var(--ok-text) !important; }
+.difficulty-moderate { background: var(--warn-bg); color: var(--warn-text) !important; }
+.difficulty-high { background: var(--err-bg); color: var(--err-text) !important; }
+.timer-live { color: var(--ok-text); font-size: 11px; font-style: normal; }
+.vulnerability-activity-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.active-effort-banner { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); color: var(--text); font-size: 13px; }
+.activity-empty-note { line-height: 1.5; }
+.activity-table { min-width: 940px; }
+.activity-table th, .activity-table td { padding-inline: var(--space-3); }
+.activity-events-table { min-width: 720px; }
+.activity-events-table td { vertical-align: middle; }
 @media (max-width: 600px) {
   .setup-progress { display: grid; grid-template-columns: 1fr; }
   .groq-onboarding-dialog { width: min(100%, 560px); }
   .evidence-meta { grid-template-columns: 1fr; }
   .final-pool-item { grid-template-columns: 18px minmax(0, 1fr); }
   .final-pool-item span { grid-column: 2; }
+  .activity-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .activity-toolbar { align-items: stretch; flex-direction: column; }
+  .activity-filter-tools { justify-content: space-between; width: 100%; margin-left: 0; }
+  .duplicate-grid, .final-pool-grid { grid-template-columns: 1fr; }
+  .vulnerability-activity-card { padding: var(--space-4); }
+  .vulnerability-activity-card .evidence-main { align-items: flex-start; flex-direction: column; }
+  .vulnerability-activity-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+  .vulnerability-activity-actions { justify-content: stretch; }
+  .vulnerability-activity-actions button { flex: 1 1 180px; }
+  .active-effort-banner { align-items: flex-start; flex-direction: column; }
 }

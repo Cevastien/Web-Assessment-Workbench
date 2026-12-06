@@ -30,6 +30,7 @@ import {
   Search as IconSearch,
   Settings as IconSettings,
   Upload as IconUpload,
+  Users as IconUsers,
   X as IconX,
 } from "lucide-react";
 import { IconBrandGithub } from "@tabler/icons-react";
@@ -207,6 +208,25 @@ function severityRank(value: string) {
   return value.toLowerCase() === "critical" || value.toLowerCase() === "high";
 }
 
+function vulnerabilityKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function estimatedDifficulty(finding: Finding) {
+  const type = `${finding.title} ${finding.category}`.toLowerCase();
+  if (/sql injection|command injection|cross.?site scripting|\bxss\b|ssrf|path traversal|authentication bypass|deserializ|remote code/.test(type)) return "High";
+  if (/access control|authorization|authentication|session|csrf|cors|content security|cookie|cache|configuration|https|transport security/.test(type)) return "Moderate";
+  if (["critical", "high", "medium"].includes(finding.scanner_severity.toLowerCase())) return "Moderate";
+  return "Low";
+}
+
+function formatEffort(seconds: number) {
+  const minutes = Math.max(0, Math.floor(seconds / 60));
+  if (minutes < 1) return seconds > 0 ? "Under 1 min" : "0 min";
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours}h ${minutes % 60}m` : `${minutes} min`;
+}
+
 function FilterDropdown({
   label,
   value,
@@ -318,6 +338,8 @@ export default function Home() {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
   const [activities, setActivities] = useState<ActivityEvent[]>([]);
+  const [activityNow, setActivityNow] = useState(Date.now());
+  const [activityActionBusy, setActivityActionBusy] = useState("");
   const [userSurname, setUserSurname] = useState("");
   const [userEmail, setUserEmail] = useState("");
   const [findingPathFilter, setFindingPathFilter] = useState("");
@@ -554,6 +576,12 @@ export default function Home() {
       if (response.ok) setActivities((await readApiJson(response)) as ActivityEvent[]);
     } catch { /* Activity history can refresh on the next workspace load. */ }
   }
+
+  useEffect(() => {
+    if (section !== "Pentest activity") return;
+    const interval = window.setInterval(() => setActivityNow(Date.now()), 30_000);
+    return () => window.clearInterval(interval);
+  }, [section]);
 
 
   useEffect(() => {
@@ -810,6 +838,44 @@ export default function Home() {
     }
   }
 
+  async function setEffortTimer(findingId: string, action: "start" | "stop") {
+    setActivityActionBusy(`${findingId}:${action}`);
+    try {
+      const response = await apiFetch(`${API}/findings/${findingId}/effort/${action}`, { method: "POST" });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not update the effort timer.");
+      await refreshActivity();
+      setNoticeError(false);
+      setNotice(action === "start" ? "Work timer started." : "Work time saved to Pentest activity.");
+    } catch (error) {
+      setNoticeError(true);
+      setNotice(error instanceof Error ? error.message : "Could not update the effort timer.");
+    } finally {
+      setActivityActionBusy("");
+    }
+  }
+
+  async function setFinalPresentationSelection(findingId: string, selected: boolean) {
+    setActivityActionBusy(`${findingId}:presentation`);
+    try {
+      const response = await apiFetch(`${API}/findings/${findingId}/presentation-selection`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ selected }),
+      });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not update the final presentation pool.");
+      await refreshActivity();
+      setNoticeError(false);
+      setNotice(selected ? "Added to the final presentation pool." : "Removed from the final presentation pool.");
+    } catch (error) {
+      setNoticeError(true);
+      setNotice(error instanceof Error ? error.message : "Could not update the final presentation pool.");
+    } finally {
+      setActivityActionBusy("");
+    }
+  }
+
   function saveAiProviderSettings(): boolean {
     const apiKey = groqApiKey.trim();
     if (!apiKey) {
@@ -971,6 +1037,7 @@ export default function Home() {
   const matchesActivityUploader = (event: ActivityEvent) => uploaderFilter === "all"
     || (uploaderFilter === "mine" ? Boolean(userEmail) && event.user_email.toLowerCase() === userEmail : uploaderFilter.startsWith("legacy:") ? event.user_surname.toLowerCase() === uploaderFilter.slice("legacy:".length) : event.user_email.toLowerCase() === uploaderFilter);
   const visibleActivity = activities.filter(matchesActivityUploader);
+  const pentestActivityEvents = visibleActivity.filter((event) => event.action !== "visited_workspace" && event.action !== "signed_in");
   const uploaderFilterControl = (value: string, onChange: (value: string) => void, label = "Uploaded by") => <label className="uploader-filter"><span className="uploader-filter-label">{label}</span><select className="uploader-select" aria-label={`${label} filter`} value={value} onChange={(event) => onChange(event.target.value)}><option value="all">All uploaders</option><option value="mine">My uploads</option>{uploaderMembers.map(([key, surname]) => <option key={key} value={key}>{surname}{key.startsWith("legacy:") ? " · historical record" : ` · ${key}`}</option>)}{scans.some((scan) => !uploaderEmail(scan) && uploaderName(scan) === "Unknown") && <option value="unknown">Unknown · uploader not recorded</option>}</select></label>;
   const deleteConfirmationName = deleteAuditTarget ? targetFor(deleteAuditTarget)?.name ?? deleteAuditTarget.source : "";
   const canClearAudit = clearAuditConfirmText.trim().toLocaleLowerCase() === deleteConfirmationName.trim().toLocaleLowerCase();
@@ -1008,12 +1075,65 @@ export default function Home() {
   };
   const findingsToReview = findings.filter((item) => item.verification === "needs_review").length;
   const confirmedFindings = findings.filter((item) => item.verification === "confirmed").length;
-  const uploaderEvidence = visibleScans.flatMap((scan) => {
-    const byTitle = new Map<string, Finding[]>();
-    findingsFor(scan.id).forEach((finding) => byTitle.set(finding.title, [...(byTitle.get(finding.title) ?? []), finding]));
-    return [...byTitle.entries()].map(([title, rows]) => ({ scan, title, rows, confirmedRows: rows.filter((finding) => finding.verification === "confirmed"), pendingRows: rows.filter((finding) => finding.verification === "needs_review") }));
+  const candidateGroups = new Map<string, { key: string; ownerKey: string; ownerEmail: string; ownerSurname: string; title: string; instances: { finding: Finding; scan: Scan }[] }>();
+  findings.forEach((finding) => {
+    const scan = scans.find((row) => row.id === finding.scan_id);
+    if (!scan) return;
+    const ownerEmail = (scan.uploaded_by_email || finding.uploaded_by_email || "").toLowerCase();
+    const ownerSurname = scan.uploaded_by_surname || finding.uploaded_by_surname || "Unknown";
+    const ownerKey = ownerEmail || (ownerSurname !== "Unknown" ? `legacy:${ownerSurname.toLowerCase()}` : `unknown:${scan.id}`);
+    const typeKey = vulnerabilityKey(finding.title);
+    const key = `${ownerKey}::${typeKey}`;
+    const existing = candidateGroups.get(key) ?? { key, ownerKey, ownerEmail, ownerSurname, title: finding.title, instances: [] };
+    existing.instances.push({ finding, scan });
+    candidateGroups.set(key, existing);
   });
-  const finalPresentationPool = uploaderEvidence.filter((entry) => entry.confirmedRows.length > 0);
+  const presentationCandidates = [...candidateGroups.values()].map((candidate) => ({
+    ...candidate,
+    confirmedInstances: candidate.instances.filter(({ finding }) => finding.verification === "confirmed"),
+    openInstances: candidate.instances.filter(({ finding }) => finding.verification === "needs_review"),
+  }));
+  const activityTypeGroups = new Map<string, { title: string; owners: Map<string, { surname: string; findings: number }> }>();
+  presentationCandidates.forEach((candidate) => {
+    if (candidate.ownerKey.startsWith("unknown:")) return;
+    const typeKey = vulnerabilityKey(candidate.title);
+    const group = activityTypeGroups.get(typeKey) ?? { title: candidate.title, owners: new Map<string, { surname: string; findings: number }>() };
+    const owner = group.owners.get(candidate.ownerKey) ?? { surname: candidate.ownerSurname, findings: 0 };
+    owner.findings += candidate.instances.length;
+    group.owners.set(candidate.ownerKey, owner);
+    activityTypeGroups.set(typeKey, group);
+  });
+  const duplicateVulnerabilityTypes = [...activityTypeGroups.entries()].filter(([, group]) => group.owners.size > 1).map(([key, group]) => ({ key, ...group }));
+  const selectionEvents = [...activities].filter((event) => event.action === "final_presentation_selected" || event.action === "final_presentation_deselected").sort((a, b) => Date.parse(a.created_at ?? "") - Date.parse(b.created_at ?? ""));
+  const latestPresentationSelection = new Map<string, boolean>();
+  selectionEvents.forEach((event) => {
+    const key = String(event.details.selection_key ?? "");
+    if (key) latestPresentationSelection.set(key, event.action === "final_presentation_selected");
+  });
+  const finalPresentationPool = presentationCandidates.filter((candidate) => latestPresentationSelection.get(candidate.key) && candidate.confirmedInstances.length > 0);
+  const selectionCountByOwner = new Map<string, number>();
+  finalPresentationPool.forEach((candidate) => selectionCountByOwner.set(candidate.ownerKey, (selectionCountByOwner.get(candidate.ownerKey) ?? 0) + 1));
+  const effortByFinding = new Map<string, number>();
+  const openEffortTimers = new Map<string, ActivityEvent>();
+  [...activities].filter((event) => event.action === "finding_effort_started" || event.action === "finding_effort_stopped").sort((a, b) => Date.parse(a.created_at ?? "") - Date.parse(b.created_at ?? "")).forEach((event) => {
+    if (!event.finding_id) return;
+    const timerKey = `${event.user_email.toLowerCase()}::${event.finding_id}`;
+    if (event.action === "finding_effort_started") openEffortTimers.set(timerKey, event);
+    else {
+      const duration = Number(event.details.duration_seconds ?? 0);
+      effortByFinding.set(event.finding_id, (effortByFinding.get(event.finding_id) ?? 0) + (Number.isFinite(duration) ? duration : 0));
+      openEffortTimers.delete(timerKey);
+    }
+  });
+  openEffortTimers.forEach((event) => {
+    const elapsed = Math.max(0, Math.floor((activityNow - Date.parse(event.created_at ?? "")) / 1000));
+    if (event.finding_id) effortByFinding.set(event.finding_id, (effortByFinding.get(event.finding_id) ?? 0) + elapsed);
+  });
+  const currentEffortTimer = [...openEffortTimers.values()].find((event) => event.user_email.toLowerCase() === userEmail.toLowerCase()) ?? null;
+  const visiblePresentationCandidates = presentationCandidates.filter((candidate) => candidate.instances.some(({ scan }) => matchesUploader(scan, uploaderFilter)));
+  const visibleDuplicateTypes = duplicateVulnerabilityTypes.filter((group) => uploaderFilter === "all" || [...group.owners.keys()].some((ownerKey) => uploaderFilter === "mine" ? ownerKey === userEmail.toLowerCase() || ownerKey === `legacy:${userSurname.toLowerCase()}` : ownerKey === uploaderFilter.toLowerCase() || ownerKey === uploaderFilter));
+  const totalAssessmentEffort = [...effortByFinding.values()].reduce((total, seconds) => total + seconds, 0);
+  const trackedMembers = new Set(presentationCandidates.filter((candidate) => !candidate.ownerKey.startsWith("unknown:")).map((candidate) => candidate.ownerKey)).size;
   const filteredAssessments = scans.filter((scan) => {
     const stats = statsFor(scan);
     const query = assessmentSearch.trim().toLowerCase();
@@ -1193,34 +1313,41 @@ export default function Home() {
         </>}
 
         {section === "Pentest activity" && <>
-          <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Uploads and demonstrated vulnerabilities</h2><p>Reports are attributed automatically to the signed-in uploader. The uploader’s surname comes from their school email. A vulnerability enters the final presentation pool only after an assessor confirms its finding; ZAP detection or AI suggestions alone do not count as proof. Older reports without uploader metadata appear as Unknown.</p></section>
-          <div className="sectionrow"><h2>Vulnerability evidence</h2>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}<span className="result-count">{uploaderEvidence.length} types</span></div>
-          {uploaderEvidence.length ? <div className="evidence-list">{uploaderEvidence.map(({ scan, title, rows, confirmedRows, pendingRows }) => {
-            const confirmedAt = confirmedRows.map((finding) => finding.verified_at).filter((value): value is string => Boolean(value)).sort().at(-1);
-            const info = targetFor(scan);
-            const status = confirmedRows.length ? "Assessor confirmed" : pendingRows.length ? "Needs assessor review" : "Not confirmed";
-            return <article className="panel evidence-row" key={`${scan.id}:${title}`}>
-              <div className="evidence-main"><div><h3>{title}</h3><p>{info?.name === "Contnental" ? "Contnental Fitness Gym" : info?.name ?? "Assessment"} · {rows.length} finding{rows.length === 1 ? "" : "s"}</p></div><span className={`decision ${confirmedRows.length ? "confirmed" : pendingRows.length ? "needs_review" : "rejected"}`}>{status}</span></div>
-              <div className="evidence-meta"><span><b>Uploaded by</b>{scan.uploaded_by_surname || "Unknown"}{scan.uploaded_by_email && <small>{scan.uploaded_by_email}</small>}</span><span><b>Report uploaded</b>{new Date(scan.created_at).toLocaleString()}</span><span><b>Confirmed</b>{confirmedRows.length ? confirmedAt ? new Date(confirmedAt).toLocaleString() : "Confirmed; time unavailable" : "—"}</span></div>
+          <div className="stat-grid dashboard-stats activity-stats">
+            <article className="stat"><div>UPLOADERS <IconUsers size={17} /></div><strong>{trackedMembers}</strong></article>
+            <article className="stat"><div>ZAP REPORTS <IconListDetails size={17} /></div><strong>{scans.length}</strong></article>
+            <article className="stat"><div>FIX TIME LOGGED <IconActivity size={17} /></div><strong className="activity-time-stat">{formatEffort(totalAssessmentEffort)}</strong></article>
+            <article className="stat"><div>FINAL PRESENTATION PICKS <IconCircleCheck size={17} /></div><strong>{finalPresentationPool.length}<small> / {trackedMembers * 2}</small></strong></article>
+          </div>
+          <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Compare, track, and choose</h2><p>Track time spent working on each vulnerability and select up to two assessor-confirmed types per uploader.</p></section>
+          {currentEffortTimer && <div className="active-effort-banner"><span><b>Timer running:</b> {currentEffortTimer.finding_title}</span><button className="secondary" disabled={activityActionBusy !== ""} onClick={() => currentEffortTimer.finding_id && void setEffortTimer(currentEffortTimer.finding_id, "stop")}>Stop timer</button></div>}
+          <div className="sectionrow activity-toolbar"><div><h2>Vulnerability assessment</h2><p>Same ZAP alert titles are grouped across uploaders.</p></div><div className="activity-filter-tools">{uploaderFilterControl(uploaderFilter, setUploaderFilter)}<span className="result-count">{visiblePresentationCandidates.length} types</span></div></div>
+          {visibleDuplicateTypes.length > 0 && <section className="activity-subsection"><div className="sectionrow"><div><h2>Found in multiple uploads</h2><p>Matching ZAP alert titles; compare each report’s evidence.</p></div><span className="result-count">{visibleDuplicateTypes.length} shared types</span></div><div className="duplicate-grid">{visibleDuplicateTypes.map((group) => <article className="panel duplicate-card" key={group.key}><h3>{group.title}</h3><p>{group.owners.size} uploaders · {Array.from(group.owners.values()).reduce((total, owner) => total + owner.findings, 0)} findings</p><div className="duplicate-uploaders">{[...group.owners.values()].map((owner) => <span className="activity-type" key={owner.surname}>{owner.surname} · {owner.findings}</span>)}</div></article>)}</div></section>}
+          <div className="sectionrow activity-history-heading"><div><h2>Final presentation pool</h2><p>Choose two confirmed vulnerability types per uploader.</p></div><span className="result-count">{finalPresentationPool.length} selected</span></div>
+          {finalPresentationPool.length ? <div className="final-pool-grid">{finalPresentationPool.map((candidate) => <article className="panel final-pool-card" key={candidate.key}><div className="final-pool-card-head"><IconCircleCheck size={18} /><div><b>{candidate.title}</b><span>{candidate.ownerSurname} · {candidate.instances.length} report finding{candidate.instances.length === 1 ? "" : "s"}</span></div></div><span className="final-pick-count">{selectionCountByOwner.get(candidate.ownerKey) ?? 0} / 2</span></article>)}</div> : <p className="activity-empty-note">No vulnerabilities selected yet. Choose from the confirmed findings below.</p>}
+          <div className="sectionrow activity-history-heading"><div><h2>Review and choose</h2><p>Difficulty is a system estimate from the ZAP alert type and risk. Fix time counts only while a tester’s timer is running.</p></div></div>
+          {visiblePresentationCandidates.length ? <div className="evidence-list">{visiblePresentationCandidates.map((candidate) => {
+            const firstInstance = candidate.instances[0];
+            const confirmed = candidate.confirmedInstances.length > 0;
+            const selected = Boolean(latestPresentationSelection.get(candidate.key));
+            const selectedCount = selectionCountByOwner.get(candidate.ownerKey) ?? 0;
+            const knownUploader = !candidate.ownerKey.startsWith("unknown:");
+            const timerActive = Boolean(currentEffortTimer && candidate.instances.some(({ finding }) => finding.id === currentEffortTimer?.finding_id));
+            const effortSeconds = candidate.instances.reduce((total, { finding }) => total + (effortByFinding.get(finding.id) ?? 0), 0);
+            const difficulty = candidate.instances.some(({ finding }) => estimatedDifficulty(finding) === "High") ? "High" : candidate.instances.some(({ finding }) => estimatedDifficulty(finding) === "Moderate") ? "Moderate" : "Low";
+            const reportCount = new Set(candidate.instances.map(({ scan }) => scan.id)).size;
+            const selectionFinding = candidate.confirmedInstances[0]?.finding ?? firstInstance.finding;
+            const target = targetFor(firstInstance.scan);
+            return <article className="panel evidence-row vulnerability-activity-card" key={candidate.key}>
+              <div className="evidence-main"><div><h3>{candidate.title}</h3><p>{candidate.ownerSurname} · {target?.name === "Contnental" ? "Contnental Fitness Gym" : target?.name ?? "Assessment"} · {reportCount} report{reportCount === 1 ? "" : "s"}</p></div><span className={`decision ${confirmed ? "confirmed" : candidate.openInstances.length ? "needs_review" : "rejected"}`}>{confirmed ? "Confirmed finding" : candidate.openInstances.length ? "Needs review" : "Not an issue"}</span></div>
+              <div className="vulnerability-activity-metrics"><div><b>UPLOADED BY</b><span>{candidate.ownerSurname}</span></div><div><b>ASSESSMENT DIFFICULTY</b><span className={`difficulty-tag difficulty-${difficulty.toLowerCase()}`}>{difficulty}</span></div><div><b>FIX TIME</b><span>{formatEffort(effortSeconds)}{timerActive && <i className="timer-live"> · running</i>}</span></div><div><b>ZAP FINDINGS</b><span>{candidate.instances.length}</span></div></div>
+              <div className="vulnerability-activity-actions"><button className="secondary" disabled={activityActionBusy !== "" || (!timerActive && Boolean(currentEffortTimer))} onClick={() => void setEffortTimer(timerActive ? currentEffortTimer?.finding_id ?? firstInstance.finding.id : firstInstance.finding.id, timerActive ? "stop" : "start")}>{timerActive ? "Stop fix timer" : activityActionBusy === `${firstInstance.finding.id}:start` ? "Starting…" : "Start fix timer"}</button><button className={selected ? "secondary" : "primary"} disabled={activityActionBusy !== "" || (!selected && (!confirmed || !knownUploader || selectedCount >= 2))} onClick={() => void setFinalPresentationSelection(selectionFinding.id, !selected)}>{activityActionBusy === `${selectionFinding.id}:presentation` ? "Saving…" : selected ? "Remove from final pool" : !confirmed ? "Confirm before selecting" : !knownUploader ? "Uploader unknown" : selectedCount >= 2 ? "2 picks selected" : "Select for final"}</button></div>
             </article>;
-          })}</div> : <p className="activity-empty-note">Import a ZAP JSON report to record its uploader and findings.</p>}
-          <div className="sectionrow activity-history-heading"><h2>Final presentation pool</h2><span className="result-count">{finalPresentationPool.length} confirmed vulnerability types</span></div>
-          {finalPresentationPool.length ? <div className="final-pool-list">{finalPresentationPool.map(({ scan, title, confirmedRows }) => <div className="final-pool-item" key={`${scan.id}:${title}`}><IconCircleCheck size={17} /><b>{title}</b><span>{targetFor(scan)?.name === "Contnental" ? "Contnental Fitness Gym" : targetFor(scan)?.name ?? "Assessment"} · {scan.uploaded_by_surname || "Unknown"} · {confirmedRows.length} confirmed</span></div>)}</div> : <p className="activity-empty-note">Confirmed findings will appear here automatically after assessor review.</p>}
-          <div className="sectionrow"><h2>Uploaded pentests</h2>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}<span className="result-count">{visibleScans.length} reports</span></div>
-          {visibleScans.length ? <div className="table-scroll"><table className="data-table activity-table">
-            <caption className="sr-only">Pentest uploads, vulnerability types, and completion status</caption>
-            <thead><tr><th>Target</th><th>Uploaded by</th><th>Uploaded</th><th>Vulnerability types</th><th>Review progress</th><th>Completion</th></tr></thead>
-            <tbody>{visibleScans.map((scan) => { const info = targetFor(scan); const rows = findingsFor(scan.id); const reviewed = rows.filter((item) => item.verification !== "needs_review").length; const types = [...new Set(rows.map((item) => item.category).filter(Boolean))]; return <tr key={scan.id}>
-              <td><b>{info?.name === "Contnental" ? "Contnental Fitness Gym" : info?.name ?? "Assessment"}</b><small>{info?.url ? new URL(info.url).hostname : scan.source}</small></td>
-              <td><b>{scan.uploaded_by_surname || "Unknown"}</b><small>{scan.uploaded_by_email || "Uploader not recorded"}</small></td>
-              <td>{new Date(scan.created_at).toLocaleString()}</td>
-              <td><div className="activity-chips">{types.length ? types.slice(0, 5).map((type) => <span className="activity-type" key={type}>{type}</span>) : <span className="muted">No findings</span>}{types.length > 5 && <span className="activity-type">+{types.length - 5}</span>}</div></td>
-              <td>{reviewed} / {rows.length} reviewed</td>
-              <td>{scan.pentest_completed_at ? <><span className="pill completed"><i />Completed</span><small>by {scan.pentest_completed_by_surname || "Unknown"} · {new Date(scan.pentest_completed_at).toLocaleDateString()}</small></> : reviewed === rows.length ? <button className="table-action" onClick={() => void completePentest(scan)}>Mark complete</button> : <span className="pill needs-review"><i />In progress</span>}</td>
-            </tr>; })}</tbody>
-          </table></div> : <section className="panel empty-state"><div className="empty-icon"><IconClipboardList /></div><h2>No pentest activity yet</h2><p>When a tester imports their ZAP JSON, the uploader, vulnerability categories, and review progress will appear here.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Import a report</button></section>}
-          <div className="sectionrow activity-history-heading"><h2>Recent activity</h2><span className="result-count">{visibleActivity.length} events</span></div>
-          {visibleActivity.length ? <div className="table-scroll"><table className="data-table activity-table"><caption className="sr-only">Workspace visits, uploads, reviews, and completion events</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / finding</th><th>Details</th><th>When</th></tr></thead><tbody>{visibleActivity.map((event) => <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{({ visited_workspace: "Visited workspace", signed_in: "Signed in with Google", report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested Groq review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report", } as Record<string, string>)[event.action] ?? event.action}</td><td><b>{event.target_name === "Contnental" ? "Contnental Fitness Gym" : event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "finding_ai_reviewed" ? "Groq" : event.action === "visited_workspace" ? "Dashboard session" : "Google sign-in"}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>)}</tbody></table></div> : <p className="activity-empty-note">Visits and review actions will be recorded here as the team uses the workspace.</p>}
+          })}</div> : <section className="panel empty-state"><div className="empty-icon"><IconClipboardList /></div><h2>No vulnerability findings</h2><p>Import a ZAP JSON report to compare the team’s findings.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Import a report</button></section>}
+          <div className="sectionrow activity-history-heading"><div><h2>Uploaded reports</h2><p>Who uploaded each ZAP report and how many findings it contains.</p></div><span className="result-count">{visibleScans.length} reports</span></div>
+          {visibleScans.length ? <div className="table-scroll"><table className="data-table activity-table"><caption className="sr-only">Pentest uploads, vulnerability types, and completion status</caption><thead><tr><th>Target</th><th>Uploaded by</th><th>Uploaded</th><th>Vulnerability types</th><th>Review progress</th><th>Completion</th></tr></thead><tbody>{visibleScans.map((scan) => { const info = targetFor(scan); const rows = findingsFor(scan.id); const reviewed = rows.filter((item) => item.verification !== "needs_review").length; const types = [...new Set(rows.map((item) => item.category).filter(Boolean))]; return <tr key={scan.id}><td><b>{info?.name === "Contnental" ? "Contnental Fitness Gym" : info?.name ?? "Assessment"}</b><small>{info?.url ? new URL(info.url).hostname : scan.source}</small></td><td><b>{scan.uploaded_by_surname || "Unknown"}</b><small>{scan.uploaded_by_email || "Uploader not recorded"}</small></td><td>{new Date(scan.created_at).toLocaleString()}</td><td><div className="activity-chips">{types.length ? types.slice(0, 5).map((type) => <span className="activity-type" key={type}>{type}</span>) : <span className="muted">No findings</span>}{types.length > 5 && <span className="activity-type">+{types.length - 5}</span>}</div></td><td>{reviewed} / {rows.length} reviewed</td><td>{scan.pentest_completed_at ? <><span className="pill completed"><i />Completed</span><small>by {scan.pentest_completed_by_surname || "Unknown"} · {new Date(scan.pentest_completed_at).toLocaleDateString()}</small></> : reviewed === rows.length ? <button className="table-action" onClick={() => void completePentest(scan)}>Mark complete</button> : <span className="pill needs-review"><i />In progress</span>}</td></tr>; })}</tbody></table></div> : <p className="activity-empty-note">No uploaded reports for this uploader.</p>}
+          <div className="sectionrow activity-history-heading"><div><h2>Recent activity</h2><p>Uploads, review decisions, work timers, and final-pool choices.</p></div><span className="result-count">{pentestActivityEvents.length} events</span></div>
+          {pentestActivityEvents.length ? <div className="table-scroll"><table className="data-table activity-events-table"><caption className="sr-only">Recent pentest uploads, reviews, effort timers, and presentation-pool choices</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / vulnerability</th><th>Details</th><th>When</th></tr></thead><tbody>{pentestActivityEvents.map((event) => { const actionNames: Record<string, string> = { report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested AI review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report", finding_effort_started: "Started work timer", finding_effort_stopped: "Stopped work timer", final_presentation_selected: "Selected final vulnerability", final_presentation_deselected: "Removed final vulnerability" }; const seconds = Number(event.details.duration_seconds ?? 0); return <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{actionNames[event.action] ?? event.action}</td><td><b>{event.target_name === "Contnental" ? "Contnental Fitness Gym" : event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "finding_effort_stopped" ? formatEffort(seconds) : event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "final_presentation_selected" ? `For ${String(event.details.owner_surname ?? "Unknown")} · max 2 per uploader` : event.action === "final_presentation_deselected" ? "Removed from final pool" : event.action === "finding_ai_reviewed" ? "Groq" : ""}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>; })}</tbody></table></div> : <p className="activity-empty-note">Uploads and review actions will appear here.</p>}
         </>}
 
         {section === "Assessment Progress" && <section className="panel assessment-progress">
