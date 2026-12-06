@@ -1018,7 +1018,7 @@ export default function Home() {
       setSection("Settings");
       return;
     }
-    const sourceKey = candidates.map((item) => item.id).sort().join("|");
+    const sourceKey = candidates.map((item) => `${item.id}:${workloadMatchesForFinding(item).map((match) => `${match.surname}:${match.state}`).sort().join(",")}`).sort().join("|");
     setFindingPriorityBusy(true);
     setFindingPriorityError("");
     try {
@@ -1038,6 +1038,7 @@ export default function Home() {
             ai_severity: item.ai_analysis?.result.suggested_severity,
             evidence_assessment: item.ai_analysis?.result.evidence_assessment,
             ai_explanation: item.ai_analysis?.result.explanation,
+            duplicate_uploaders: workloadMatchesForFinding(item),
           })),
         }),
       });
@@ -1163,17 +1164,6 @@ export default function Home() {
     confirmedInstances: candidate.instances.filter(({ finding }) => finding.verification === "confirmed"),
     openInstances: candidate.instances.filter(({ finding }) => finding.verification === "needs_review"),
   }));
-  const activityTypeGroups = new Map<string, { title: string; owners: Map<string, { surname: string; findings: number }> }>();
-  presentationCandidates.forEach((candidate) => {
-    if (candidate.ownerKey.startsWith("unknown:")) return;
-    const typeKey = vulnerabilityKey(candidate.title);
-    const group = activityTypeGroups.get(typeKey) ?? { title: candidate.title, owners: new Map<string, { surname: string; findings: number }>() };
-    const owner = group.owners.get(candidate.ownerKey) ?? { surname: candidate.ownerSurname, findings: 0 };
-    owner.findings += candidate.instances.length;
-    group.owners.set(candidate.ownerKey, owner);
-    activityTypeGroups.set(typeKey, group);
-  });
-  const duplicateVulnerabilityTypes = [...activityTypeGroups.entries()].filter(([, group]) => group.owners.size > 1).map(([key, group]) => ({ key, ...group }));
   const selectionEvents = [...activities].filter((event) => event.action === "final_presentation_selected" || event.action === "final_presentation_deselected").sort((a, b) => Date.parse(a.created_at ?? "") - Date.parse(b.created_at ?? ""));
   const latestPresentationSelection = new Map<string, boolean>();
   selectionEvents.forEach((event) => {
@@ -1200,13 +1190,40 @@ export default function Home() {
     if (event.finding_id) effortByFinding.set(event.finding_id, (effortByFinding.get(event.finding_id) ?? 0) + elapsed);
   });
   const currentEffortTimer = [...openEffortTimers.values()].find((event) => event.user_email.toLowerCase() === userEmail.toLowerCase()) ?? null;
+  const candidateByFindingId = new Map<string, (typeof presentationCandidates)[number]>();
+  presentationCandidates.forEach((candidate) => candidate.instances.forEach(({ finding }) => candidateByFindingId.set(finding.id, candidate)));
+  const workloadMatchesForFinding = (finding: Finding) => {
+    const currentCandidate = candidateByFindingId.get(finding.id);
+    if (!currentCandidate || currentCandidate.ownerKey.startsWith("unknown:")) return [];
+    const typeKey = vulnerabilityKey(finding.title);
+    const targetIds = new Set(currentCandidate.instances.map(({ scan }) => scan.target_id));
+    return presentationCandidates.filter((candidate) => candidate.ownerKey !== currentCandidate.ownerKey
+      && !candidate.ownerKey.startsWith("unknown:")
+      && vulnerabilityKey(candidate.title) === typeKey
+      && candidate.instances.some(({ scan }) => targetIds.has(scan.target_id)))
+      .map((candidate) => {
+        const selectedForPresentation = Boolean(latestPresentationSelection.get(candidate.key) && candidate.confirmedInstances.length > 0);
+        const currentlyBeingReviewed = candidate.instances.some(({ finding: matchingFinding }) => [...openEffortTimers.values()].some((event) => event.finding_id === matchingFinding.id && event.user_email.toLowerCase() === candidate.ownerEmail));
+        const state = selectedForPresentation && currentlyBeingReviewed
+          ? "selected for final presentation; work timer running"
+          : selectedForPresentation
+            ? "selected for final presentation"
+            : currentlyBeingReviewed
+              ? "work timer running"
+              : candidate.confirmedInstances.length
+                ? "assessor confirmed"
+                : candidate.openInstances.length
+                  ? "awaiting assessor review"
+                  : "marked not an issue";
+        return { surname: candidate.ownerSurname, finding_count: candidate.instances.length, selected_for_presentation: selectedForPresentation, currently_being_reviewed: currentlyBeingReviewed, state };
+      });
+  };
   useEffect(() => {
     if (section !== "Pentest activity" || !currentEffortTimer) return;
     const timer = window.setInterval(() => setActivityNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [section, currentEffortTimer?.id]);
   const visiblePresentationCandidates = presentationCandidates.filter((candidate) => candidate.instances.some(({ scan }) => matchesUploader(scan, uploaderFilter)));
-  const visibleDuplicateTypes = duplicateVulnerabilityTypes.filter((group) => uploaderFilter === "all" || [...group.owners.keys()].some((ownerKey) => uploaderFilter === "mine" ? ownerKey === userEmail.toLowerCase() || ownerKey === `legacy:${userSurname.toLowerCase()}` : ownerKey === uploaderFilter.toLowerCase() || ownerKey === uploaderFilter));
   const totalAssessmentEffort = [...effortByFinding.values()].reduce((total, seconds) => total + seconds, 0);
   const trackedMembers = new Set(presentationCandidates.filter((candidate) => !candidate.ownerKey.startsWith("unknown:")).map((candidate) => candidate.ownerKey)).size;
   const filteredAssessments = scans.filter((scan) => {
@@ -1237,7 +1254,7 @@ export default function Home() {
       && (findingReviewFilter === "Any status" || item.verification === findingReviewFilter);
   });
   const rankableFindings = filteredFindings.filter((item) => item.verification === "needs_review").slice(0, 50);
-  const findingPriorityKey = rankableFindings.map((item) => item.id).sort().join("|");
+  const findingPriorityKey = rankableFindings.map((item) => `${item.id}:${workloadMatchesForFinding(item).map((match) => `${match.surname}:${match.state}`).sort().join(",")}`).sort().join("|");
   const currentFindingPriorityRankings = findingPrioritySourceKey === findingPriorityKey ? findingPriorityRankings : [];
   const findingPriorityById = new Map(currentFindingPriorityRankings.map((item) => [item.finding_id, item]));
   const orderedFilteredFindings = currentFindingPriorityRankings.length
@@ -1345,9 +1362,11 @@ export default function Home() {
     const findingScan = scans.find((scan) => scan.id === item.scan_id);
     const findingUploader = item.uploaded_by_surname || (findingScan ? uploaderName(findingScan) : "Unknown");
     const findingUploaderEmail = item.uploaded_by_email || findingScan?.uploaded_by_email || (findingUploader !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
+    const duplicateUploaders = workloadMatchesForFinding(item);
     return <article className="panel finding-card" key={item.id}>
       <div className="finding-head"><div><span className="eyebrow">ISSUE FROM REPORT · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></div>
       <p className="finding-uploader" title={findingUploaderEmail}><b>Uploaded by:</b> {findingUploader}</p>
+      {duplicateUploaders.length > 0 && <p className="finding-duplicate-detail"><b>Same ZAP finding in:</b> {duplicateUploaders.map((match) => `${match.surname} (${match.finding_count} findings) · ${match.state}`).join("; ")}</p>}
       <p className="finding-url">{item.url}</p>
       {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-summary-head"><div className="eyebrow">AI EXPLANATION · {item.ai_analysis.provider}</div><div className="ai-summary-badges"><span className={severityChipClass(aiRiskLabel)}>{aiRiskLabel} risk</span><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>Evidence: {(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div></div><p className="ai-summary-copy">{ai?.explanation}</p><div className="ai-summary-impact"><b>Why this matters</b><p>{ai?.why_it_matters}</p></div><CompactDisclosure title="Check and fix steps" hint="Step-by-step instructions and how to confirm the fix"><div className="ai-detail-grid">{actionSection("How to check", ai?.investigation_steps)}{ai?.remediation && <section className="ai-action-section"><h3>Suggested fix</h3><p>{ai.remediation}</p></section>}{actionSection("Fix steps", ai?.fix_steps)}{actionSection("Check the fix", ai?.verification_steps)}</div>{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}</CompactDisclosure><CompactDisclosure title="More about this result" hint="Evidence and original ZAP report text"><div className="technical-copy"><p><b>Possible harm:</b> {ai?.possible_impact}</p><p><b>Why this risk level:</b> {ai?.reasoning}</p><p><b>What ZAP reported:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Affected details:</b> {ai?.affected_parameters?.join(", ")}</p>}<div className="evidence-section"><div className="eyebrow">ORIGINAL ZAP DESCRIPTION</div><p>{plainText(item.description) || "No description in the report."}</p><div className="eyebrow">ZAP'S SUGGESTED FIX</div><p>{plainText(item.remediation) || "No fix suggestion in the report."}</p><div className="eyebrow">EVIDENCE RECORDED</div><p>{item.evidence || "The report did not include extra evidence."}</p></div></div></CompactDisclosure><div className="ai-review-time">AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()} <button className="textbutton" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : `Review again with ${selectedAiProvider}`}</button></div></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI EXPLANATION</div><p>{aiRunningIds.includes(item.id) ? "AI is reviewing this issue…" : "No AI review yet. Choose when to spend a request."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Ask {selectedAiProvider} to review</button>}{Boolean(aiError) && <CompactDisclosure title="Why the AI could not answer"><p>{aiError}</p></CompactDisclosure>}</section>}
       <CompactDisclosure title="Your note" hint="Optional"><label className="comment-label"><span className="sr-only">Your note</span><textarea rows={2} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Is the suggested fix correct?" /></label></CompactDisclosure>
@@ -1405,14 +1424,7 @@ export default function Home() {
           </div>
           <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Compare, track, and choose</h2><p>Start the work timer when you begin assessing a finding; stop it when you pause. Confirm findings in Findings, then select up to two types per uploader for the presentation.</p></section>
           {currentEffortTimer && <div className="active-effort-banner"><span><b>Work timer running:</b> {currentEffortTimer.finding_title}</span><button className="secondary" disabled={activityActionBusy !== ""} onClick={() => currentEffortTimer.finding_id && void setEffortTimer(currentEffortTimer.finding_id, "stop")}>Stop work timer</button></div>}
-          <div className="sectionrow activity-toolbar"><div><h2>Vulnerability assessment</h2><p>Same ZAP alert titles are grouped across uploaders.</p></div><div className="activity-filter-tools">{uploaderFilterControl(uploaderFilter, (value) => { setActivityPage(1); setUploaderFilter(value); })}<span className="result-count">{visiblePresentationCandidates.length} types</span></div></div>
-          {visibleDuplicateTypes.length > 0 && <section className="activity-subsection"><div className="sectionrow"><div><h2>Shared vulnerabilities</h2><p>Check who has each finding before starting work or choosing it for the presentation.</p></div><span className="result-count">{visibleDuplicateTypes.length} shared types</span></div><div className="duplicate-grid">{visibleDuplicateTypes.map((group) => <article className="panel duplicate-card" key={group.key}><h3>{group.title}</h3><p>{group.owners.size} uploaders · {Array.from(group.owners.values()).reduce((total, owner) => total + owner.findings, 0)} findings</p><div className="duplicate-uploaders">{[...group.owners.entries()].map(([ownerKey, owner]) => {
-            const candidate = presentationCandidates.find((item) => item.ownerKey === ownerKey && vulnerabilityKey(item.title) === group.key);
-            const nominated = Boolean(candidate && latestPresentationSelection.get(candidate.key) && candidate.confirmedInstances.length > 0);
-            const checking = Boolean(candidate?.instances.some(({ finding }) => [...openEffortTimers.values()].some((event) => event.finding_id === finding.id && event.user_email.toLowerCase() === candidate.ownerEmail)));
-            const status = nominated ? "Selected for presentation" : checking ? "Checking now" : candidate?.confirmedInstances.length ? "Confirmed" : candidate?.openInstances.length ? "Needs review" : "Not an issue";
-            return <div className="duplicate-owner" key={ownerKey}><div className="duplicate-owner-person"><b>{owner.surname}</b><span>{owner.findings} finding{owner.findings === 1 ? "" : "s"}</span></div><div className="duplicate-owner-statuses"><span className={`duplicate-owner-status ${nominated ? "nominated" : checking ? "checking" : ""}`}>{status}</span>{nominated && checking && <span className="duplicate-owner-status checking">Checking now</span>}</div></div>;
-          })}</div></article>)}</div></section>}
+          <div className="sectionrow activity-toolbar"><div><h2>Vulnerability assessment</h2><p>Use Findings to compare duplicates and Groq workload priorities.</p></div><div className="activity-filter-tools">{uploaderFilterControl(uploaderFilter, (value) => { setActivityPage(1); setUploaderFilter(value); })}<span className="result-count">{visiblePresentationCandidates.length} types</span></div></div>
           <div className="sectionrow activity-history-heading"><div><h2>Final presentation pool</h2><p>Choose two confirmed vulnerability types per uploader.</p></div><span className="result-count">{finalPresentationPool.length} selected</span></div>
           {finalPresentationPool.length ? <div className="final-pool-grid">{finalPresentationPool.map((candidate) => <article className="panel final-pool-card" key={candidate.key}><div className="final-pool-card-head"><IconCircleCheck size={18} /><div><b>{candidate.title}</b><span>{candidate.ownerSurname} · {candidate.instances.length} report finding{candidate.instances.length === 1 ? "" : "s"}</span></div></div><span className="final-pick-count">{selectionCountByOwner.get(candidate.ownerKey) ?? 0} / 2</span></article>)}</div> : <p className="activity-empty-note">No vulnerabilities selected yet. Choose from the confirmed findings below.</p>}
           <div className="sectionrow activity-history-heading"><div><h2>Review and choose</h2><p>Difficulty is a system estimate from the ZAP alert type and risk. Fix time counts only while a tester’s timer is running.</p></div></div>
@@ -1475,7 +1487,7 @@ export default function Home() {
         {section === "Vulnerability Findings" && <>
           <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>
           {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
-          {!selectedFinding && rankableFindings.length > 0 && <section className="panel finding-priority-panel"><div className="finding-priority-content"><div className="eyebrow">GROQ REVIEW PRIORITY</div>{topPrioritizedFinding && topFindingPriority ? <><h2>Review this first</h2><h3>{topPrioritizedFinding.title}</h3><div className="finding-priority-meta"><span className="priority-tag">#{topFindingPriority.rank} · {topFindingPriority.priority}</span><span>About {topFindingPriority.estimated_minutes} min human review</span><span className={severityChipClass(topPrioritizedFinding.scanner_severity)}>{displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ZAP</span></div><p>{topFindingPriority.rationale}</p><p className="finding-safe-check"><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p></> : <><h2>What should we review first?</h2><p>Ask Groq to rank your filtered open findings. Groq weighs report evidence, possible impact, and how quickly a person can safely assess each one. The order and time estimates come from AI, not a fixed severity rule.</p><p className="finding-safe-check">This uses the uploaded report only. It does not scan or exploit the website. One ranking request uses your Groq API quota.</p></>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{rankableFindings.length > 50 && <p className="finding-priority-limit">Ranking the first 50 matching open findings. Narrow your search, uploader, or risk filters to rank another group.</p>}</div><div className="finding-priority-actions"><button className={topPrioritizedFinding ? "secondary" : "primary"} disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking with Groq…" : topPrioritizedFinding ? "Refresh ranking" : groqApiKey.trim() ? `Rank ${Math.min(rankableFindings.length, 50)} with Groq` : "Add Groq key in Settings"}</button>{topPrioritizedFinding && <button className="primary" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open #1 finding</button>}<small>{topPrioritizedFinding ? findingPrioritySummary : "AI output is advisory; you decide what to assess."}</small></div></section>}
+          {!selectedFinding && rankableFindings.length > 0 && <section className="panel finding-priority-panel"><div className="finding-priority-content"><div className="eyebrow">GROQ REVIEW PRIORITY</div>{topPrioritizedFinding && topFindingPriority ? <><h2>Review this first</h2><h3>{topPrioritizedFinding.title}</h3><div className="finding-priority-meta"><span className="priority-tag">#{topFindingPriority.rank} · {topFindingPriority.priority}</span><span>About {topFindingPriority.estimated_minutes} min human review</span><span className={severityChipClass(topPrioritizedFinding.scanner_severity)}>{displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ZAP</span></div><p>{topFindingPriority.rationale}</p><p className="finding-safe-check"><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p></> : <><h2>What should we review first?</h2><p>Ask Groq to rank your filtered open findings. It weighs report evidence, impact, review effort, and whether a teammate is already checking or has selected a matching finding for presentation. This helps direct work toward findings the team has not already covered.</p><p className="finding-safe-check">This uses the uploaded report only. It does not scan or exploit the website. One ranking request uses your Groq API quota.</p></>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{rankableFindings.length > 50 && <p className="finding-priority-limit">Ranking the first 50 matching open findings. Narrow your search, uploader, or risk filters to rank another group.</p>}</div><div className="finding-priority-actions"><button className={topPrioritizedFinding ? "secondary" : "primary"} disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking with Groq…" : topPrioritizedFinding ? "Refresh ranking" : groqApiKey.trim() ? `Rank ${Math.min(rankableFindings.length, 50)} with Groq` : "Add Groq key in Settings"}</button>{topPrioritizedFinding && <button className="primary" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open #1 finding</button>}<small>{topPrioritizedFinding ? findingPrioritySummary : "AI output is advisory; you decide what to assess."}</small></div></section>}
           {selectedFinding ? <><button className="back-link" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={16} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
             <div className="finding-table-heading"><div><h2>Findings</h2></div></div>
             <div className="table-scroll">
@@ -1490,8 +1502,9 @@ export default function Home() {
                   const owner = item.uploaded_by_surname || (sourceScan ? uploaderName(sourceScan) : "Unknown");
                   const ownerEmail = item.uploaded_by_email || sourceScan?.uploaded_by_email || (owner !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
                   const priority = findingPriorityById.get(item.id);
+                  const duplicates = workloadMatchesForFinding(item);
                   return <tr key={item.id}>
-                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small><small className="finding-owner" title={ownerEmail}>Uploaded by {owner}</small>{priority && <small className="finding-priority-row">Groq #{priority.rank} · {priority.priority} · ~{priority.estimated_minutes} min</small>}</td>
+                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small><small className="finding-owner" title={ownerEmail}>Uploaded by {owner}</small>{duplicates.length > 0 && <small className="finding-duplicate-row">Also found in: {duplicates.map((match) => `${match.surname} (${match.finding_count}) · ${match.state}`).join("; ")}</small>}{priority && <small className="finding-priority-row">Groq #{priority.rank} · {priority.priority} · ~{priority.estimated_minutes} min</small>}</td>
                     <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td>
                     <td className="endpoint-cell" title={item.url}>{item.url}</td>
                     <td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td>
