@@ -579,7 +579,11 @@ export default function Home() {
 
   useEffect(() => {
     if (section !== "Pentest activity") return;
-    const interval = window.setInterval(() => setActivityNow(Date.now()), 30_000);
+    void refreshActivity();
+    const interval = window.setInterval(() => {
+      setActivityNow(Date.now());
+      void refreshActivity();
+    }, 30_000);
     return () => window.clearInterval(interval);
   }, [section]);
 
