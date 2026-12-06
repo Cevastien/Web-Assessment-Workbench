@@ -241,6 +241,21 @@ def initialize_database():
                 WHERE scans.id = findings.scan_id
             ) WHERE target_url = ''
         """))
+        # One-time attribution repair confirmed by the workspace owner: the
+        # Dec 6, 2026 4:08 PM (Manila) ZAP upload was submitted by Guradillo.
+        # Its UTC timestamp is 08:08; only repair the matching legacy row when
+        # the uploader surname is still blank. No email is inferred or stored.
+        connection.execute(text("""
+            UPDATE scans
+            SET uploaded_by_surname = 'Guradillo'
+            WHERE uploaded_by_surname = ''
+              AND created_at >= '2026-12-06 08:08:00+00'
+              AND created_at < '2026-12-06 08:10:00+00'
+              AND target_id IN (
+                  SELECT id FROM targets
+                  WHERE url LIKE '%contnental-gym.vercel.app%'
+              )
+        """))
 
 class TargetRequest(BaseModel):
     name: str = Field(min_length=2, max_length=100)
