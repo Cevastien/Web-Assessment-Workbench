@@ -268,19 +268,18 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .findings-table th:nth-child(5), .findings-table td:nth-child(5) { width: 10%; }
 .findings-table td:nth-child(1) small { display: block; line-height: 1.35; }
 .findings-table .endpoint-cell { overflow-wrap: anywhere; }
-.finding-priority-panel { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); margin: var(--space-4) 0 var(--space-6); padding: var(--space-5); }
-.finding-priority-content { min-width: 0; }
-.finding-priority-content h2 { margin: var(--space-2) 0; font-size: 17px; }
-.finding-priority-content h3 { margin: var(--space-2) 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
-.finding-priority-content > p { max-width: 80ch; margin: var(--space-2) 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
-.finding-priority-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); color: var(--muted); font-size: 12px; }
-.priority-tag { padding: 4px 9px; border: 1px solid var(--accent); border-radius: var(--radius-control); background: var(--accent-soft); color: var(--on-accent-soft); }
-.finding-safe-check { color: var(--text) !important; }
-.finding-priority-actions { display: grid; justify-items: end; gap: var(--space-2); flex: 0 0 auto; }
-.finding-priority-actions small { max-width: 260px; color: var(--text-muted); font-size: 11px; text-align: right; }
+.finding-priority-strip { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin: var(--space-3) 0 var(--space-5); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.finding-priority-message { display: grid; gap: var(--space-1); min-width: 0; }
+.finding-priority-label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 10px; font-weight: 550; letter-spacing: .06em; text-transform: uppercase; }
+.finding-priority-message > p { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.finding-priority-message > small { color: var(--text-faint); font-size: 10px; }
+.finding-priority-details { color: var(--text-muted); font-size: 11px; }
+.finding-priority-details summary { width: fit-content; color: var(--link); cursor: pointer; }
+.finding-priority-details p { margin: var(--space-1) 0; line-height: 1.45; }
+.finding-priority-strip-actions { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; gap: var(--space-2); }
+.finding-priority-button { min-height: 32px; padding: 0 10px; font-size: 12px; }
 .finding-priority-error { color: var(--danger, #ef7b75) !important; }
-.finding-priority-limit { font-size: 12px !important; }
-.finding-priority-row { color: var(--accent); font-size: 11px; }
+.finding-priority-message .finding-priority-error { color: var(--danger, #ef7b75); }
 .finding-duplicate-row { display: block; margin-top: var(--space-1); color: var(--warn-text); font-size: 11px; line-height: 1.45; }
 .finding-duplicate-detail { margin: -4px 0 var(--space-3); color: var(--warn-text); font-size: 12px; line-height: 1.5; }
 .finding-status-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -454,9 +453,8 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 
 @media (max-width: 760px) {
   .assessment-controls, .finding-controls { align-items: stretch; flex-direction: column; }
-  .finding-priority-panel { align-items: stretch; flex-direction: column; padding: var(--space-4); }
-  .finding-priority-actions { justify-items: stretch; }
-  .finding-priority-actions small { max-width: none; text-align: left; }
+  .finding-priority-strip { align-items: flex-start; flex-direction: column; }
+  .finding-priority-strip-actions { justify-content: flex-start; }
   .filter-tabs { overflow-x: auto; }
   .report-row { align-items: flex-start; flex-wrap: wrap; }
   .report-actions { width: 100%; flex-wrap: wrap; }

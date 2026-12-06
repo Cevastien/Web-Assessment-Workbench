@@ -37,6 +37,7 @@ import { IconBrandGithub } from "@tabler/icons-react";
 
 const API = "/backend";
 const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+const FINDING_PRIORITY_STORAGE_PREFIX = "pentest-workbench-finding-priority-v1:";
 const DEMO_STORAGE_KEY = "web-assessment-workbench-demo-v1";
 const severityChipClass = (severity: string) => {
   const value = severity.toLowerCase();
@@ -362,6 +363,7 @@ export default function Home() {
   const [findingPriorityRankings, setFindingPriorityRankings] = useState<FindingPriority[]>([]);
   const [findingPrioritySourceKey, setFindingPrioritySourceKey] = useState("");
   const [findingPrioritySummary, setFindingPrioritySummary] = useState("");
+  const [findingPrioritySavedAt, setFindingPrioritySavedAt] = useState("");
   const [findingPriorityBusy, setFindingPriorityBusy] = useState(false);
   const [findingPriorityError, setFindingPriorityError] = useState("");
   const [aiReviewPage, setAiReviewPage] = useState(1);
@@ -1018,7 +1020,7 @@ export default function Home() {
       setSection("Settings");
       return;
     }
-    const sourceKey = candidates.map((item) => `${item.id}:${workloadMatchesForFinding(item).map((match) => `${match.surname}:${match.state}`).sort().join(",")}`).sort().join("|");
+    const sourceKey = candidates.map((item) => item.id).sort().join("|");
     setFindingPriorityBusy(true);
     setFindingPriorityError("");
     try {
@@ -1045,9 +1047,15 @@ export default function Home() {
       const data = await readApiJson(response) as { detail?: string; summary?: string; rankings?: FindingPriority[] };
       if (!response.ok) throw new Error(data.detail || "Groq could not prioritize these findings.");
       if (!Array.isArray(data.rankings) || !data.rankings.length) throw new Error("Groq returned no ranking. Try again.");
+      const summary = data.summary || "Groq ranked these open findings for human review.";
+      const savedAt = new Date().toISOString();
       setFindingPriorityRankings(data.rankings);
       setFindingPrioritySourceKey(sourceKey);
-      setFindingPrioritySummary(data.summary || "Groq ranked these open findings for human review.");
+      setFindingPrioritySummary(summary);
+      setFindingPrioritySavedAt(savedAt);
+      try {
+        window.localStorage.setItem(`${FINDING_PRIORITY_STORAGE_PREFIX}${sourceKey}`, JSON.stringify({ rankings: data.rankings, summary, savedAt }));
+      } catch { /* Keep the current ranking in memory if browser storage is unavailable. */ }
     } catch (error) {
       setFindingPriorityError(error instanceof Error ? error.message : "Groq could not rank these findings.");
     } finally {
@@ -1254,7 +1262,30 @@ export default function Home() {
       && (findingReviewFilter === "Any status" || item.verification === findingReviewFilter);
   });
   const rankableFindings = filteredFindings.filter((item) => item.verification === "needs_review").slice(0, 50);
-  const findingPriorityKey = rankableFindings.map((item) => `${item.id}:${workloadMatchesForFinding(item).map((match) => `${match.surname}:${match.state}`).sort().join(",")}`).sort().join("|");
+  const findingPriorityKey = rankableFindings.map((item) => item.id).sort().join("|");
+  useEffect(() => {
+    if (!findingPriorityKey || findingPrioritySourceKey === findingPriorityKey) return;
+    try {
+      const saved = window.localStorage.getItem(`${FINDING_PRIORITY_STORAGE_PREFIX}${findingPriorityKey}`);
+      const snapshot = saved ? JSON.parse(saved) as { rankings?: unknown; summary?: unknown; savedAt?: unknown } : null;
+      if (snapshot && Array.isArray(snapshot.rankings) && snapshot.rankings.length > 0) {
+        setFindingPriorityRankings(snapshot.rankings as FindingPriority[]);
+        setFindingPrioritySourceKey(findingPriorityKey);
+        setFindingPrioritySummary(typeof snapshot.summary === "string" ? snapshot.summary : "Saved Groq review order.");
+        setFindingPrioritySavedAt(typeof snapshot.savedAt === "string" ? snapshot.savedAt : "");
+      } else {
+        setFindingPriorityRankings([]);
+        setFindingPrioritySourceKey("");
+        setFindingPrioritySummary("");
+        setFindingPrioritySavedAt("");
+      }
+    } catch {
+      setFindingPriorityRankings([]);
+      setFindingPrioritySourceKey("");
+      setFindingPrioritySummary("");
+      setFindingPrioritySavedAt("");
+    }
+  }, [findingPriorityKey, findingPrioritySourceKey]);
   const currentFindingPriorityRankings = findingPrioritySourceKey === findingPriorityKey ? findingPriorityRankings : [];
   const findingPriorityById = new Map(currentFindingPriorityRankings.map((item) => [item.finding_id, item]));
   const orderedFilteredFindings = currentFindingPriorityRankings.length
@@ -1487,7 +1518,7 @@ export default function Home() {
         {section === "Vulnerability Findings" && <>
           <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>
           {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
-          {!selectedFinding && rankableFindings.length > 0 && <section className="panel finding-priority-panel"><div className="finding-priority-content"><div className="eyebrow">GROQ REVIEW PRIORITY</div>{topPrioritizedFinding && topFindingPriority ? <><h2>Review this first</h2><h3>{topPrioritizedFinding.title}</h3><div className="finding-priority-meta"><span className="priority-tag">#{topFindingPriority.rank} · {topFindingPriority.priority}</span><span>About {topFindingPriority.estimated_minutes} min human review</span><span className={severityChipClass(topPrioritizedFinding.scanner_severity)}>{displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ZAP</span></div><p>{topFindingPriority.rationale}</p><p className="finding-safe-check"><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p></> : <><h2>What should we review first?</h2><p>Ask Groq to rank your filtered open findings. It weighs report evidence, impact, review effort, and whether a teammate is already checking or has selected a matching finding for presentation. This helps direct work toward findings the team has not already covered.</p><p className="finding-safe-check">This uses the uploaded report only. It does not scan or exploit the website. One ranking request uses your Groq API quota.</p></>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{rankableFindings.length > 50 && <p className="finding-priority-limit">Ranking the first 50 matching open findings. Narrow your search, uploader, or risk filters to rank another group.</p>}</div><div className="finding-priority-actions"><button className={topPrioritizedFinding ? "secondary" : "primary"} disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking with Groq…" : topPrioritizedFinding ? "Refresh ranking" : groqApiKey.trim() ? `Rank ${Math.min(rankableFindings.length, 50)} with Groq` : "Add Groq key in Settings"}</button>{topPrioritizedFinding && <button className="primary" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open #1 finding</button>}<small>{topPrioritizedFinding ? findingPrioritySummary : "AI output is advisory; you decide what to assess."}</small></div></section>}
+          {!selectedFinding && rankableFindings.length > 0 && <section className="finding-priority-strip" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · about {topFindingPriority.estimated_minutes} min</p> : <p>Get an AI order based on evidence, risk, difficulty, and teammate workload. One Groq request; report data only, no scan.</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>Why this finding?</summary><p>{topFindingPriority.rationale}</p><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}{findingPrioritySavedAt && topPrioritizedFinding && <small>Saved {new Date(findingPrioritySavedAt).toLocaleString()} · stays until you re-rank</small>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{rankableFindings.length > 50 && <small>Ranking the first 50 matching open findings. Narrow the filters to rank another group.</small>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="secondary finding-priority-button" disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking…" : topPrioritizedFinding ? "Re-rank with Groq" : groqApiKey.trim() ? "Get AI order" : "Add Groq key"}</button></div></section>}
           {selectedFinding ? <><button className="back-link" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={16} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
             <div className="finding-table-heading"><div><h2>Findings</h2></div></div>
             <div className="table-scroll">
@@ -1501,10 +1532,9 @@ export default function Home() {
                   const sourceScan = scans.find((scan) => scan.id === item.scan_id);
                   const owner = item.uploaded_by_surname || (sourceScan ? uploaderName(sourceScan) : "Unknown");
                   const ownerEmail = item.uploaded_by_email || sourceScan?.uploaded_by_email || (owner !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
-                  const priority = findingPriorityById.get(item.id);
                   const duplicates = workloadMatchesForFinding(item);
                   return <tr key={item.id}>
-                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small><small className="finding-owner" title={ownerEmail}>Uploaded by {owner}</small>{duplicates.length > 0 && <small className="finding-duplicate-row">Also found in: {duplicates.map((match) => `${match.surname} (${match.finding_count}) · ${match.state}`).join("; ")}</small>}{priority && <small className="finding-priority-row">Groq #{priority.rank} · {priority.priority} · ~{priority.estimated_minutes} min</small>}</td>
+                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small><small className="finding-owner" title={ownerEmail}>Uploaded by {owner}</small>{duplicates.length > 0 && <small className="finding-duplicate-row">Also found in: {duplicates.map((match) => `${match.surname} (${match.finding_count}) · ${match.state}`).join("; ")}</small>}</td>
                     <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td>
                     <td className="endpoint-cell" title={item.url}>{item.url}</td>
                     <td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td>
