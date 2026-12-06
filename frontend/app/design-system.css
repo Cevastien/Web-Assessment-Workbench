@@ -269,6 +269,8 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .findings-table td:nth-child(1) small { display: block; line-height: 1.35; }
 .findings-table .endpoint-cell { overflow-wrap: anywhere; }
 .finding-priority-strip { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin: var(--space-3) 0 var(--space-5); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.finding-priority-empty { display: grid; gap: var(--space-1); margin: var(--space-3) 0 var(--space-5); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.finding-priority-empty p { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
 .finding-priority-message { display: grid; gap: var(--space-1); min-width: 0; }
 .finding-priority-label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 10px; font-weight: 550; letter-spacing: .06em; text-transform: uppercase; }
 .finding-priority-message > p { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -280,8 +282,10 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .finding-priority-button { min-height: 32px; padding: 0 10px; font-size: 12px; }
 .finding-priority-error { color: var(--danger, #ef7b75) !important; }
 .finding-priority-message .finding-priority-error { color: var(--danger, #ef7b75); }
-.finding-duplicate-row { display: block; margin-top: var(--space-1); color: var(--warn-text); font-size: 11px; line-height: 1.45; }
-.finding-duplicate-detail { margin: -4px 0 var(--space-3); color: var(--warn-text); font-size: 12px; line-height: 1.5; }
+.finding-duplicate-row { display: flex !important; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; margin-top: var(--space-1); color: var(--text-muted); font-size: 11px; line-height: 1.45; }
+.finding-duplicate-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px; background: var(--err-soft); color: var(--err); font-size: 10px; font-weight: 650; white-space: nowrap; }
+.finding-duplicate-badge svg { flex: 0 0 auto; }
+.finding-duplicate-detail { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 7px; margin: -4px 0 var(--space-3); color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .finding-status-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .finding-status-cell .ai-state, .finding-status-cell .decision { font-size: 12px; }
 .findings-table .severity-tag { font-size: 12px; }
@@ -454,6 +458,7 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 @media (max-width: 760px) {
   .assessment-controls, .finding-controls { align-items: stretch; flex-direction: column; }
   .finding-priority-strip { align-items: flex-start; flex-direction: column; }
+  .finding-priority-empty { align-items: flex-start; }
   .finding-priority-strip-actions { justify-content: flex-start; }
   .filter-tabs { overflow-x: auto; }
   .report-row { align-items: flex-start; flex-wrap: wrap; }
