@@ -315,6 +315,9 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .severity-tag.low, .severity-tag.informational { border: 1px solid var(--line); }
 .ai-state { font-size: 11px; }
 .table-action { font-size: 12px; }
+.fix-status-note { display: inline-flex; align-items: center; gap: 5px; margin: 0 0 12px; padding: 5px 9px; border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.fix-status-note.unverified { border-color: var(--warn); color: var(--warn); }
+.fix-status-note.not-verified { border-color: var(--warn); color: var(--warn); }
 
 .finding-card { padding: clamp(17px, 2.3vw, 26px); }
 .finding-head h2 { margin-top: 7px; font-size: 18px; letter-spacing: -.025em; }
