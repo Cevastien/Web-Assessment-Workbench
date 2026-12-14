@@ -1253,20 +1253,6 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
             and isinstance(live_status_code, int) and 200 <= live_status_code < 300
             and not has_frame_protection
         )
-        if live_header_finding_evidence:
-            analysis["evidence_assessment"] = "supported"
-            analysis["explanation"] = (
-                f"The current live response for {zap_finding['affected_url_endpoint']} returned HTTP {live_status_code} "
-                "without X-Frame-Options or a Content-Security-Policy frame-ancestors directive."
-            )
-            analysis["evidence_reasoning"] = (
-                f"A live GET to {zap_finding['affected_url_endpoint']} returned HTTP "
-                f"{live_response.get('status_code')} without X-Frame-Options or a Content-Security-Policy frame-ancestors directive. "
-                "The ZAP report supplied no separate evidence, so this conclusion is based on the current live response."
-            )
-            analysis["investigation_steps"] = [
-                f"Open {zap_finding['affected_url_endpoint']} in Chrome DevTools Network and inspect the document response headers."
-            ]
         source_files = {}
         for section in ("matching_source_files", "applicable_layout_files", "middleware_and_header_files", "config_deployment_files"):
             source_files.update(target_context.get(section, {}) if isinstance(target_context.get(section), dict) else {})
@@ -1283,7 +1269,7 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
             unverified_reason = "The Contnental repository context does not contain source for this endpoint."
         elif not isinstance(target_context.get("live_response"), dict) or target_context["live_response"].get("status") != "available":
             unverified_reason = "Current live response headers for this endpoint are unavailable."
-        elif (not evidence_text and not live_header_finding_evidence) or (analysis["evidence_assessment"] == "insufficient" and not live_header_finding_evidence) or confidence_text in {"0", "false positive"}:
+        elif (not evidence_text and not live_header_finding_evidence) or analysis["evidence_assessment"] == "insufficient" or confidence_text in {"0", "false positive"}:
             unverified_reason = "The report does not contain enough finding-specific evidence to support this fix."
         elif not path_is_supported:
             unverified_reason = "The exact file path is not present in the supplied Contnental source context."
