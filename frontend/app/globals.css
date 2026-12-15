@@ -192,14 +192,14 @@
 @layer utilities {
   .shell {
     color-scheme: light;
-    --bg: #f6f7f9;
-    --surface: #ffffff;
-    --raised: #f8f9fb;
-    --surface-2: #f1f3f6;
-    --border: #e1e4e9;
+    --bg: #f2f4f6;
+    --surface: #fafbfc;
+    --raised: #f3f2fa;
+    --surface-2: #eef0f3;
+    --border: #e2e5e9;
     --border-strong: #cbd1da;
-    --text: #20232a;
-    --text-muted: #596170;
+    --text: #1f2328;
+    --text-muted: #57606a;
     --text-faint: #687180;
     --accent: #5b3df5;
     --accent-hover: #4c2fe0;
@@ -270,6 +270,23 @@
     --ok-bg: var(--ok-soft);
     --orange: var(--accent);
   }
+  .shell .panel,
+  .shell .stat,
+  .shell .service,
+  .shell .finding-card,
+  .shell .finding-detail-component {
+    box-shadow: 0 1px 2px rgb(17 24 39 / 5%);
+  }
+  :root[data-theme] .shell .data-table th { background: #eef0f3; }
+  :root[data-theme] .shell .data-table tbody tr:hover { background: #f3f2fa; }
+  :root[data-theme] .shell .filter-dropdown-trigger:hover,
+  :root[data-theme] .shell .filter-dropdown-trigger[aria-expanded="true"] { background: #f3f2fa; }
+  :root[data-theme] .shell :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea, select, .search-field, .select-filter) {
+    background-color: #f8f9fb;
+    border-color: #d7dce3;
+    color: #1f2328;
+  }
+  :root[data-theme] .shell :is(input, textarea, select)::placeholder { color: #687180; opacity: 1; }
   .shell > .sidebar {
     color-scheme: dark;
     --surface: #111114;
@@ -330,7 +347,7 @@
   .shell .appearance-preview-sidebar,
   .shell .appearance-preview-content { display: grid; flex: 1; place-items: center; padding: 12px; font-size: 12px; }
   .shell .appearance-preview-sidebar { background: #111114; color: #f4f4f5; }
-  .shell .appearance-preview-content { background: #fff; color: #20232a; }
+  .shell .appearance-preview-content { background: #fafbfc; color: #20232a; }
 }
 
 @layer utilities {
