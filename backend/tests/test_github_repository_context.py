@@ -41,7 +41,7 @@ class StubGithubClient:
         "app/admin/page.tsx": "export default function AdminPage() { return <main>Admin</main>; }\n",
         "app/api/v1/health/route.ts": "export async function GET() { return Response.json({ ok: true }); }\n",
         "app/layout.tsx": "export default function RootLayout({ children }) { return <html>{children}</html>; }\n",
-        "app/login/session.ts": "export const sessionToken = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';\nGROQ_API_KEY = 'sensitive-test-key';\n",
+        "app/login/session.ts": "export const sessionToken = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';\nGROQ_API_KEY = 'sensitive-test-key';\nconst githubAccessToken = 'should-not-appear';\n",
         "package.json": '{"name":"contnental-gym"}',
         "package-lock.json": '{"lockfileVersion":3}',
         "tsconfig.json": '{"compilerOptions":{"paths":{"@/*":["./*"]}}}',
@@ -160,6 +160,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
         flattened = "\n".join(context["context_files"].values())
         self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", flattened)
         self.assertNotIn("sensitive-test-key", flattened)
+        self.assertNotIn("should-not-appear", flattened)
         self.assertNotIn("public/site.woff2", context["context_files"])
         self.assertNotIn("package-lock.json", context["context_files"])
         self.assertNotIn("app/login/large-helper.ts", context["context_files"])

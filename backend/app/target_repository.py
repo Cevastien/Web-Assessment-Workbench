@@ -26,6 +26,7 @@ MAX_TREE_DEPTH = 3
 def redact_repository_source(value: str) -> str:
     """Redact common secret assignments and credentials in source before it reaches Groq."""
     value = re.sub(r"(?im)^\s*([A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|TOKEN|CLIENT_SECRET|PASSWORD|PRIVATE_KEY|SECRET)[A-Z0-9_]*)\s*[:=]\s*[^\r\n]+", r"\1=[REDACTED]", value)
+    value = re.sub(r"(?i)([\"']?[\w.-]*(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|private[_-]?key|token|secret)[\w.-]*[\"']?\s*[:=]\s*[\"'])[^\"'\r\n]*([\"'])", r"\1[REDACTED]\2", value)
     value = re.sub(r"(?i)gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}", "[REDACTED_GITHUB_TOKEN]", value)
     value = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{16,}", r"\1[REDACTED_TOKEN]", value)
     value = re.sub(r"(?i)\bsk-[A-Za-z0-9_-]{16,}", "[REDACTED_API_KEY]", value)
@@ -351,14 +352,21 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
 
             total_chars = 0
             bounded_sources = {}
+            source_truncated = False
             for path in priority:
                 if path not in sources:
                     continue
                 source = sources[path]
                 remaining = MAX_CONTEXT_TOTAL_CHARS - total_chars
                 if remaining <= 0:
+                    source_truncated = True
                     break
-                bounded_sources[path] = source[:remaining]
+                bounded = source[:remaining]
+                if len(source) > remaining:
+                    source_truncated = True
+                    if "\n" in bounded:
+                        bounded = bounded.rsplit("\n", 1)[0]
+                bounded_sources[path] = bounded
                 total_chars += len(bounded_sources[path])
 
             tree_set = set()
@@ -398,7 +406,7 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
                 "context_budget": {"max_files": MAX_CONTEXT_FILES, "files_included": len(numbered_sources),
                                    "max_file_bytes": MAX_CONTEXT_FILE_BYTES, "max_total_chars": MAX_CONTEXT_TOTAL_CHARS,
                                    "chars_included": total_chars, "import_depth": MAX_IMPORT_DEPTH,
-                                   "context_truncated": len(priority) > len(numbered_sources) or total_chars >= MAX_CONTEXT_TOTAL_CHARS},
+                                   "context_truncated": source_truncated or len(priority) > len(numbered_sources) or total_chars >= MAX_CONTEXT_TOTAL_CHARS},
                 "context_error": context_error,
             }
     except (httpx.HTTPError, KeyError, TypeError, ValueError, json.JSONDecodeError, PermissionError) as exc:
