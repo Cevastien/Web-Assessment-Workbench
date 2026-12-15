@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ArrowLeft, Check, ChevronLeft, LoaderCircle, Sparkles } from "lucide-react";
+import { ArrowLeft, Check, ChevronLeft, LoaderCircle, Sparkles, X } from "lucide-react";
 
 export type Decision = "confirmed" | "false_positive" | "accepted_risk" | "needs_info";
 
@@ -62,6 +62,10 @@ const decisionLabels: Record<Decision, string> = {
   needs_info: "Needs more information",
 };
 
+function cleanAiText(text: string) {
+  return text.replaceAll("—", ",").replaceAll("--", ",");
+}
+
 export function FindingDetail({
   finding,
   onReviewSection,
@@ -82,12 +86,50 @@ export function FindingDetail({
   const [note, setNote] = React.useState(finding.assessorNote || "");
   const [activeSection, setActiveSection] = React.useState<"explain" | "check" | "fix" | null>(null);
   const [showReviewError, setShowReviewError] = React.useState(false);
+  const modalRef = React.useRef<HTMLElement>(null);
+  const modalCloseRef = React.useRef<HTMLButtonElement>(null);
+  const reviewTriggerRef = React.useRef<HTMLButtonElement>(null);
+
+  function dismissReview() {
+    setActiveSection(null);
+    requestAnimationFrame(() => reviewTriggerRef.current?.focus());
+  }
   React.useEffect(() => {
     setRequestedSections({});
     setNote(finding.assessorNote || "");
     setActiveSection(null);
     setShowReviewError(false);
   }, [finding.id, finding.assessorNote]);
+
+  React.useEffect(() => {
+    if (!activeSection) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        dismissReview();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = modalRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])');
+      if (!focusable?.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    modalCloseRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [activeSection]);
 
   async function reviewSection(section: "explain" | "check" | "fix", refresh = false): Promise<boolean> {
     const succeeded = await onReviewSection(section, refresh);
@@ -114,7 +156,8 @@ export function FindingDetail({
     : undefined;
   const reviewBusy = activeSection ? sectionLoading === activeSection : false;
 
-  async function openReview(section: "explain" | "check" | "fix") {
+  async function openReview(section: "explain" | "check" | "fix", trigger: HTMLButtonElement) {
+    reviewTriggerRef.current = trigger;
     setActiveSection(section);
     setShowReviewError(false);
     const alreadyRequested = Boolean(requestedSections[section] && finding.reviewSections?.[section]);
@@ -129,32 +172,6 @@ export function FindingDetail({
     setShowReviewError(false);
     const succeeded = await reviewSection(activeSection, true);
     setShowReviewError(!succeeded);
-  }
-
-  if (activeSection && activeAction) {
-    return <main className="finding-ai-workspace">
-      <button type="button" className="secondary finding-ai-back" onClick={() => setActiveSection(null)}><ArrowLeft size={17} /> Back to Finding</button>
-      <header className="finding-ai-workspace-header">
-        <div className="finding-ai-title-lockup"><span className="finding-ai-mark"><Sparkles size={18} aria-hidden="true" /></span><div><div className="finding-ai-kicker">GROQ REVIEW</div><h1>Groq — {activeAction.label}</h1></div></div>
-        <p className="finding-ai-guidance-label"><Sparkles size={14} aria-hidden="true" /> AI-generated guidance · review before acting</p>
-        <div className="finding-ai-context"><b>{finding.title}</b><span>{severity}</span>{finding.repository && <span>{finding.repository}{finding.branch ? ` · ${finding.branch}` : ""}{finding.commit ? ` · ${finding.commit.slice(0, 12)}` : ""}</span>}</div>
-      </header>
-
-      <div className="finding-ai-workspace-body" aria-live="polite" aria-busy={reviewBusy}>
-        {reviewBusy && <section className="finding-ai-loading-card" role="status"><LoaderCircle className="finding-spin" size={22} /><div><h2>Groq is preparing this review</h2><p>Using the evidence for this finding and this section.</p></div></section>}
-        {!reviewBusy && showReviewError && sectionError && <section className="finding-ai-error-card" role="alert"><h2>Groq couldn’t complete this review</h2><p>{sectionError}</p></section>}
-        {!reviewBusy && activeReview && <div className="finding-ai-workspace-grid">
-          <section className="finding-ai-workspace-card finding-ai-summary-card"><h2>Summary</h2><p>{activeReview.summary}</p></section>
-          {activeReview.steps.length > 0 && <section className="finding-ai-workspace-card"><h2>{activeSection === "check" ? "Steps to check" : activeSection === "fix" ? "Suggested steps" : "Key points"}</h2><ol className="finding-ai-response-steps">{activeReview.steps.map((step, index) => <li key={`${activeSection}-${index}`}><span>{index + 1}</span><p>{step}</p></li>)}</ol></section>}
-          {activeReview.expectedResult && <section className="finding-ai-workspace-card finding-ai-response-note"><h2>What to look for</h2><p>{activeReview.expectedResult}</p></section>}
-          {activeSection === "fix" && <section className="finding-ai-workspace-card"><h2>Fix proposal</h2>{activeReview.proposalStatus && <p className="finding-ai-proposal-status"><b>{activeReview.proposalStatus === "supported" ? "Evidence supported · human review still required" : activeReview.proposalStatus === "no_fix" ? "No change recommended" : "AI suggestion · unverified proposal"}</b></p>}{activeReview.filePath && <p className="finding-ai-file-reference"><span>Repository file</span><code>{activeReview.filePath}</code></p>}{activeReview.diff && <pre className="finding-ai-code"><code>{activeReview.diff}</code></pre>}{!activeReview.diff && activeReview.code && <pre className="finding-ai-code"><code>{activeReview.code}</code></pre>}</section>}
-          {activeReview.unverifiedReason && <section className="finding-ai-unverified"><b>Still unverified</b><span>{activeReview.unverifiedReason}</span></section>}
-          {activeReview.citations.length > 0 && <details className="finding-ai-workspace-evidence"><summary>Evidence Groq used</summary><ul>{activeReview.citations.map((citation, index) => <li key={`${activeSection}-citation-${index}`}>{citation}</li>)}</ul></details>}
-        </div>}
-      </div>
-
-      <footer className="finding-ai-workspace-footer"><span>AI guidance does not change the finding or apply code.</span><div><button type="button" className="secondary" onClick={() => void reviewAgain()} disabled={reviewBusy}>{reviewBusy ? <><LoaderCircle className="finding-spin" size={15} /> Reviewing…</> : "Review again"}</button><button type="button" className="primary" onClick={() => setActiveSection(null)}>Back to Finding</button></div></footer>
-    </main>;
   }
 
   return (
@@ -200,12 +217,37 @@ export function FindingDetail({
           const busy = sectionLoading === action.key;
           return <div className="finding-groq-section" key={action.key}>
             <div className="finding-groq-action-copy"><h3>{action.label}</h3><p>{active ? "Groq response ready" : "Open a focused AI review"}</p></div>
-            <button type="button" className={active ? "secondary finding-review-open" : "primary finding-review-open"} disabled={busy} onClick={() => void openReview(action.key)}>
+            <button type="button" className={active ? "secondary finding-review-open" : "primary finding-review-open"} disabled={busy} onClick={(event) => void openReview(action.key, event.currentTarget)}>
               {busy ? <><LoaderCircle className="finding-spin" size={16} /> Asking Groq…</> : active ? "View response" : action.label}
             </button>
           </div>;
         })}</div>
       </section>
+
+      {activeSection && activeAction && <div className="finding-ai-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) dismissReview(); }}>
+        <section ref={modalRef} className="finding-ai-modal" role="dialog" aria-modal="true" aria-labelledby="finding-ai-modal-title" aria-busy={reviewBusy}>
+          <header className="finding-ai-modal-header">
+            <div className="finding-ai-title-lockup"><span className="finding-ai-mark"><Sparkles size={18} aria-hidden="true" /></span><div><div className="finding-ai-kicker">GROQ REVIEW</div><h2 id="finding-ai-modal-title">Groq: {activeAction.label}</h2></div></div>
+            <button ref={modalCloseRef} type="button" className="finding-ai-modal-close" aria-label="Close Groq review" onClick={dismissReview}><X size={19} /></button>
+            <p className="finding-ai-guidance-label"><Sparkles size={14} aria-hidden="true" /> AI-generated guidance, review before acting</p>
+          </header>
+
+          <div className="finding-ai-modal-content" aria-live="polite">
+            {reviewBusy && <div className="finding-ai-loading-card" role="status"><LoaderCircle className="finding-spin" size={22} /><div><h2>Groq is preparing this review</h2><p>Using the evidence for this finding and this section.</p></div></div>}
+            {!reviewBusy && showReviewError && sectionError && <div className="finding-ai-error-card" role="alert"><h2>Groq could not complete this review</h2><p>{cleanAiText(sectionError)}</p></div>}
+            {!reviewBusy && activeReview && <div className="finding-ai-modal-cards">
+              <section className="finding-ai-modal-card finding-ai-summary-card"><h3>Summary</h3><p>{cleanAiText(activeReview.summary)}</p></section>
+              {activeReview.steps.length > 0 && <section className="finding-ai-modal-card"><h3>{activeSection === "check" ? "Steps to check" : activeSection === "fix" ? "Suggested steps" : "Key points"}</h3><ol className="finding-ai-response-steps">{activeReview.steps.map((step, index) => <li key={`${activeSection}-${index}`}><span>{index + 1}</span><p>{cleanAiText(step)}</p></li>)}</ol></section>}
+              {activeReview.expectedResult && <section className="finding-ai-modal-card finding-ai-response-note"><h3>What to look for</h3><p>{cleanAiText(activeReview.expectedResult)}</p></section>}
+              {activeSection === "fix" && <section className="finding-ai-modal-card"><h3>Fix proposal</h3>{activeReview.proposalStatus && <p className="finding-ai-proposal-status"><b>{activeReview.proposalStatus === "supported" ? "Evidence supported, human review still required" : activeReview.proposalStatus === "no_fix" ? "No change recommended" : "AI suggestion, unverified proposal"}</b></p>}{activeReview.filePath && <p className="finding-ai-file-reference"><span>Repository file</span><code>{activeReview.filePath}</code></p>}{activeReview.diff && <pre className="finding-ai-code"><code>{activeReview.diff}</code></pre>}{!activeReview.diff && activeReview.code && <pre className="finding-ai-code"><code>{activeReview.code}</code></pre>}</section>}
+              {activeReview.unverifiedReason && <section className="finding-ai-unverified"><b>Still unverified</b><span>{cleanAiText(activeReview.unverifiedReason)}</span></section>}
+              {activeReview.citations.length > 0 && <details className="finding-ai-modal-evidence"><summary>Evidence Groq used</summary><ul>{activeReview.citations.map((citation, index) => <li key={`${activeSection}-citation-${index}`}>{cleanAiText(citation)}</li>)}</ul></details>}
+            </div>}
+          </div>
+
+          <footer className="finding-ai-modal-footer"><span>AI guidance does not change the finding or apply code.</span><div><button type="button" className="secondary" onClick={() => void reviewAgain()} disabled={reviewBusy}>{reviewBusy ? <><LoaderCircle className="finding-spin" size={15} /> Reviewing…</> : "Review again"}</button><button type="button" className="primary" onClick={dismissReview}>Close</button></div></footer>
+        </section>
+      </div>}
 
       {onDecide && <aside className="finding-detail-decision">
         <h2>Your review decision</h2>
