@@ -281,7 +281,8 @@ function plainText(value: string) {
 
 async function readApiJson(response: Response) {
   if (!response.headers.get("content-type")?.includes("application/json")) {
-    throw new Error("The backend is not connected to this preview yet.");
+    const body = (await response.text()).trim().slice(0, 240);
+    throw new Error(`HTTP ${response.status}: ${body || "The backend returned a non-JSON response."}`);
   }
   return response.json();
 }
@@ -1095,7 +1096,13 @@ export default function Home() {
         body: JSON.stringify({ refresh }),
       });
       const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.detail || "Groq could not complete this section.");
+      if (!response.ok) {
+        const detail = typeof data.detail === "string" ? data.detail : "Groq could not complete this section.";
+        if (response.status === 404 && detail === "Not Found") {
+          throw new Error(`HTTP 404: The split Groq review route is unavailable on the backend. Render must deploy the current workbench commit before this action can run.`);
+        }
+        throw new Error(`HTTP ${response.status}: ${detail}`);
+      }
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
       return true;
     } catch (error) {

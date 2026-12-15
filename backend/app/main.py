@@ -681,6 +681,7 @@ async def health():
     else:
         ai = {"status": "error", "detail": "AI_PROVIDER must be groq"}
     return {"status": "ok", "database": database["status"], "ai_service": ai["status"],
+            "build": {"commit": os.getenv("RENDER_GIT_COMMIT", "unknown"), "split_groq_reviews": True},
             "services": {"api": {"status": "connected", "detail": "Responding"}, "database": database, "zap": zap, "ai": ai}}
 
 @app.post("/targets/validate")
