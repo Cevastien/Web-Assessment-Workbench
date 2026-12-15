@@ -786,7 +786,7 @@ _NO_REPOSITORY_FILES_CLAIM_RE = re.compile(
 
 def _sanitize_repository_guidance(value: object, repository_context: dict, grounded_file: bool = False) -> object:
     """Remove stale model placeholders and claims contradicted by fetched evidence."""
-    files = repository_context.get("files") if isinstance(repository_context, dict) else []
+    files = (repository_context.get("files") or []) if isinstance(repository_context, dict) else []
     has_repository_excerpts = isinstance(files, list) and bool(files)
     if isinstance(value, dict):
         excerpt_paths = {str(item.get("path") or "").replace("\\", "/").casefold()
@@ -1850,8 +1850,11 @@ GROQ_REVIEW_SECTIONS = {
     "check": "How to check",
     "fix": "How to fix",
 }
-GROQ_SECTION_MAX_INPUT_CHARS = 6200
-GROQ_SECTION_MAX_COMPLETION_TOKENS = 700
+GROQ_SECTION_MAX_INPUT_CHARS = 5200
+GROQ_SECTION_RETRY_INPUT_CHARS = 4000
+GROQ_SECTION_MAX_COMPLETION_TOKENS = 1400
+GROQ_SECTION_RETRY_COMPLETION_TOKENS = 1900
+GROQ_SECTION_MAX_REQUESTED_TOKENS = 7600
 _REPOSITORY_FILE_REFERENCE_RE = re.compile(r"(?<![\w])([\w./()@+-]+\.(?:tsx?|jsx?|mjs|cjs|json|ya?ml|mdx?|css|py|toml|sql|html|sh|xml|conf|ini))(?![\w])", re.IGNORECASE)
 
 
@@ -2049,6 +2052,88 @@ def _section_source_files(context: dict, zap: dict) -> list[dict]:
     return selected
 
 
+def _trim_groq_section_messages(messages: list[dict[str, str]], max_chars: int) -> list[dict[str, str]]:
+    """Reduce a focused review to one minimal evidence bundle for one recovery call."""
+    if len(messages) < 2:
+        return messages
+    try:
+        observation = json.loads(messages[1].get("content") or "{}")
+    except (TypeError, ValueError):
+        return messages
+    if not isinstance(observation, dict):
+        return messages
+    zap = observation.get("zap_finding")
+    if isinstance(zap, dict):
+        for key, limit in (("description", 100), ("zap_remediation", 80), ("attack", 60), ("evidence", 120), ("parameter", 64)):
+            if isinstance(zap.get(key), str):
+                zap[key] = _compact_text(zap[key], limit)
+        if isinstance(zap.get("classification"), dict):
+            zap["classification"] = {key: _compact_text(value, 24) for key, value in zap["classification"].items() if value}
+    live = observation.get("live_response")
+    if isinstance(live, dict) and isinstance(live.get("headers"), dict):
+        live["headers"] = {key: _compact_text(value, 64) for key, value in list(live["headers"].items())[:6]}
+    repository = observation.get("repository")
+    if isinstance(repository, dict):
+        repository["available_files"] = list(repository.get("available_files") or [])[:6]
+        repository["context_note"] = _compact_text(repository.get("context_note"), 72)
+        files = repository.get("files")
+        if isinstance(files, list):
+            repository["files"] = files[:1]
+            if repository["files"] and isinstance(repository["files"][0], dict):
+                repository["files"][0]["excerpt"] = _compact_text(repository["files"][0].get("excerpt"), 160)
+            repository["supplied_excerpt_count"] = len(repository["files"])
+
+    compact_messages = [dict(message) for message in messages]
+    compact_messages[0]["content"] = (
+        messages[0].get("content", "")
+        + " Return compact valid JSON only. Use a short summary and no more than four concise steps. "
+        "Do not add reasoning outside the requested fields."
+    )
+    compact_messages[1]["content"] = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+    for key in ("attack", "zap_remediation", "description", "evidence"):
+        combined = sum(len(message.get("content", "")) for message in compact_messages)
+        if combined <= max_chars:
+            break
+        if isinstance(zap, dict) and key in zap:
+            zap[key] = _compact_text(zap[key], 48)
+            compact_messages[1]["content"] = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+    combined = sum(len(message.get("content", "")) for message in compact_messages)
+    if combined > max_chars and isinstance(repository, dict):
+        repository.pop("context_note", None)
+        repository["available_files"] = [source.get("path") for source in repository.get("files", []) if isinstance(source, dict) and source.get("path")]
+        if repository.get("files"):
+            repository["files"][0]["excerpt"] = _compact_text(repository["files"][0].get("excerpt"), 80)
+        compact_messages[1]["content"] = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+    return compact_messages
+
+
+def _parse_groq_section_response(payload: object) -> tuple[dict, str]:
+    """Parse and minimally validate the generated section without replacing its content."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("choices"), list) or not payload["choices"]:
+        raise ValueError("Groq returned no completion choice")
+    choice = payload["choices"][0]
+    if not isinstance(choice, dict):
+        raise ValueError("Groq returned an invalid completion choice")
+    finish_reason = str(choice.get("finish_reason") or "unknown")
+    message = choice.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError(f"Groq returned empty content (finish_reason={finish_reason})")
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.IGNORECASE)
+    result = json.loads(cleaned)
+    if not isinstance(result, dict) or not isinstance(result.get("summary"), str) or not result["summary"].strip():
+        raise ValueError("Groq section output must include a non-empty summary")
+    steps = result.get("steps", [])
+    if isinstance(steps, str):
+        steps = [steps] if steps.strip() else []
+    if not isinstance(steps, list) or not all(isinstance(value, str) for value in steps):
+        raise ValueError("Groq steps must be text or a list of text")
+    if not any(step.strip() for step in steps):
+        raise ValueError("Groq section output must include at least one concise step")
+    result["steps"] = [step.strip() for step in steps if step.strip()]
+    return result, finish_reason
+
+
 @app.post("/findings/{finding_id}/review/{section}")
 @app.post("/api/findings/{finding_id}/review/{section}")
 async def review_finding_section(finding_id: str, section: str, body: GroqSectionRequest, request: Request,
@@ -2198,66 +2283,75 @@ async def review_finding_section(finding_id: str, section: str, body: GroqSectio
         messages, total_input_chars = build_messages()
 
     model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-    request_body = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0.2,
-        "max_completion_tokens": GROQ_SECTION_MAX_COMPLETION_TOKENS,
-        "response_format": {"type": "json_object"},
-    }
     try:
+        result = None
+        finish_reason = "unknown"
+        response_error = "Groq returned an invalid section response"
+        retry_without_json_mode = False
         async with httpx.AsyncClient(timeout=90) as client:
-            response = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=request_body,
-            )
-            # Groq's JSON mode can occasionally reject a generation before it
-            # returns a completion (notably gpt-oss `failed_generation`). Retry
-            # once without server-side JSON mode; the system prompt still asks
-            # for the same compact JSON object and the normal parser/validation
-            # below remains in force. This avoids turning a transient format
-            # failure into a dead Groq action without accepting unvalidated text.
-            if not response.is_success and response.status_code in {400, 422}:
-                try:
-                    error_payload = response.json()
-                    groq_error = error_payload.get("error", {}) if isinstance(error_payload, dict) else {}
-                    groq_error_text = " ".join(str(groq_error.get(key) or "") for key in ("message", "code", "type")).casefold() if isinstance(groq_error, dict) else ""
-                except (ValueError, AttributeError):
-                    groq_error_text = ""
-                is_json_generation_failure = (
-                    "failed_generation" in groq_error_text
-                    or "failed to generate json" in groq_error_text
-                    or "failed to generate valid json" in groq_error_text
-                    or "json_validate_failed" in groq_error_text
+            for attempt in range(2):
+                attempt_messages = messages if attempt == 0 else _trim_groq_section_messages(messages, GROQ_SECTION_RETRY_INPUT_CHARS)
+                completion_budget = GROQ_SECTION_MAX_COMPLETION_TOKENS if attempt == 0 else GROQ_SECTION_RETRY_COMPLETION_TOKENS
+                attempt_input_chars = sum(len(message.get("content", "")) for message in attempt_messages)
+                if attempt_input_chars + completion_budget > GROQ_SECTION_MAX_REQUESTED_TOKENS:
+                    raise ValueError("focused Groq request exceeds its safe input and completion budget")
+                request_body = {
+                    "model": model,
+                    "messages": attempt_messages,
+                    "temperature": 0.2,
+                    "max_completion_tokens": completion_budget,
+                    "response_format": {"type": "json_object"},
+                }
+                if model.startswith("openai/gpt-oss-"):
+                    # Reserve the completion budget for the user-visible JSON
+                    # rather than allowing hidden reasoning to consume it.
+                    request_body["reasoning_effort"] = "low"
+                    request_body["reasoning_format"] = "hidden"
+                if attempt == 1 and retry_without_json_mode:
+                    request_body.pop("response_format", None)
+                response = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json=request_body,
                 )
-                if is_json_generation_failure:
-                    retry_body = dict(request_body)
-                    retry_body.pop("response_format", None)
-                    response = await client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                        json=retry_body,
+                if not response.is_success:
+                    groq_error_text = ""
+                    try:
+                        error_payload = response.json()
+                        groq_error = error_payload.get("error", {}) if isinstance(error_payload, dict) else {}
+                        groq_error_text = " ".join(str(groq_error.get(key) or "") for key in ("message", "code", "type")).casefold() if isinstance(groq_error, dict) else ""
+                    except (ValueError, AttributeError):
+                        pass
+                    is_json_generation_failure = (
+                        response.status_code in {400, 422}
+                        and any(marker in groq_error_text for marker in ("failed_generation", "failed to generate json", "failed to generate valid json", "json_validate_failed"))
                     )
-        if not response.is_success:
-            detail = "Groq request failed."
-            try:
-                detail += " " + redact_sensitive_text(str(response.json().get("error", {}).get("message", "")), 260)
-            except (ValueError, AttributeError):
-                pass
-            raise HTTPException(status_code=502, detail=f"{detail} No section was saved.")
-        payload = response.json()
-        choice = payload["choices"][0]
-        finish_reason = str(choice.get("finish_reason") or "unknown")
-        content = choice["message"]["content"]
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError(f"Groq returned empty content (finish_reason={finish_reason}).")
-        result = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip()))
-        if not isinstance(result, dict) or not isinstance(result.get("summary"), str) or not result["summary"].strip():
-            raise ValueError("Groq section output must include a non-empty summary.")
+                    if attempt == 0 and is_json_generation_failure:
+                        retry_without_json_mode = True
+                        response_error = redact_sensitive_text(groq_error_text, 260)
+                        continue
+                    detail = "Groq request failed."
+                    if groq_error_text:
+                        detail += " " + redact_sensitive_text(groq_error_text, 260)
+                    raise HTTPException(status_code=502, detail=f"{detail} No section was saved.")
+                try:
+                    candidate, candidate_finish_reason = _parse_groq_section_response(response.json())
+                    if candidate_finish_reason == "length":
+                        raise ValueError("Groq reached the completion limit before finishing the JSON response")
+                except (ValueError, TypeError, json.JSONDecodeError) as invalid_output:
+                    response_error = redact_sensitive_text(str(invalid_output), 300)
+                    if attempt == 0:
+                        continue
+                    raise ValueError(f"bounded recovery failed: {response_error}") from invalid_output
+                result = candidate
+                finish_reason = candidate_finish_reason
+                total_input_chars = attempt_input_chars
+                break
+        if result is None:
+            raise ValueError(f"Groq did not return a valid section after one recovery attempt: {response_error}")
         steps = result.get("steps", [])
         citations = result.get("citations", [])
-        if isinstance(steps, str): steps = [steps]
+        if isinstance(steps, str): steps = [steps] if steps.strip() else []
         if isinstance(citations, str): citations = [citations]
         if not isinstance(steps, list) or not all(isinstance(value, str) for value in steps):
             raise ValueError("Groq steps must be text or a list of text.")
