@@ -1096,7 +1096,7 @@ export default function Home() {
     }
   }
 
-  async function analyzeFinding(item: Finding) {
+  async function analyzeFinding(item: Finding): Promise<boolean> {
     setAiError("");
     setNotice("");
     setNoticeError(false);
@@ -1108,11 +1108,13 @@ export default function Home() {
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
       await refreshActivity();
       setNotice(`${data.ai_analysis?.provider ?? "AI suggestions"} is ready. Check the evidence and suggested fix before confirming the finding.`);
+      return true;
     } catch (error) {
       const message = error instanceof TypeError ? "Could not reach the AI. Check the backend connection and retry." : error instanceof Error ? error.message : "AI suggestions failed.";
       setAiError(message);
       setNotice("Groq review failed. No analysis was saved. See the details in this finding.");
       setNoticeError(true);
+      return false;
     } finally {
       setAiRunningIds((ids) => ids.filter((id) => id !== item.id));
     }
@@ -1597,81 +1599,53 @@ export default function Home() {
     const analysis = item.ai_analysis?.result;
     const scan = scans.find((candidate) => candidate.id === item.scan_id);
     const context = item.repository_context;
-    const severityValue = (item.severity_override || analysis?.suggested_severity || item.scanner_severity || '').toLowerCase();
+    // The detail header reflects ZAP/assessor severity; saved AI severity stays hidden until Groq is requested.
+    const severityValue = (item.severity_override || item.scanner_severity || '').toLowerCase();
     const severity: FindingDetailModel['severity'] = ['critical', 'high', 'medium', 'low'].includes(severityValue)
       ? severityValue as FindingDetailModel['severity']
       : 'informational';
     const backendStatus: FindingDetailModel['status'] = item.verification === 'confirmed'
       ? 'confirmed'
       : item.verification === 'rejected' ? 'false_positive' : 'to_review';
-    const confidenceValue = String(analysis?.detection_confidence || '').toLowerCase();
-    const confidence = ['low', 'medium', 'high'].includes(confidenceValue)
-      ? confidenceValue as 'low' | 'medium' | 'high'
-      : undefined;
-    const sources = analysis?.evidence_sources?.length ? `Sources checked: ${analysis.evidence_sources.join(', ')}.` : '';
-    const matchingNotes = [analysis?.reasoning, analysis?.evidence_reasoning, sources].filter(Boolean).map((value) => plainText(value || '')).filter(Boolean);
-    const verifySteps = analysis?.verification_steps?.length
-      ? analysis.verification_steps.flatMap((entry) => [
-        ...(entry.tool || entry.where ? [`${[entry.tool, entry.where].filter(Boolean).join(' · ')}:`] : []),
-        ...entry.steps.map((step) => plainText(step)),
-        ...(entry.expected_result ? [`Expected result: ${plainText(entry.expected_result)}`] : []),
-      ])
-      : (analysis?.validation_steps?.length ? analysis.validation_steps.map((step) => plainText(step)) : (analysis?.verification?.steps || []).map((step) => plainText(step)));
-    const recommendation = analysis?.primary_recommendation;
-    const fixPath = recommendation?.file_path || analysis?.exact_file_path;
-    const fixSteps = (analysis?.fix_steps || []).flatMap((entry) => [
-      ...(entry.where ? [`${entry.fix_area?.replaceAll('_', ' ') || entry.tool}: ${entry.where}`] : []),
-      ...entry.steps.map((step) => plainText(step)),
-      ...(entry.expected_result ? [`Expected result: ${plainText(entry.expected_result)}`] : []),
-    ]);
-    const fixText = [
-      recommendation?.summary || analysis?.remediation,
-      fixPath ? `File: ${fixPath}` : '',
-      ...(recommendation?.steps || []),
-      ...fixSteps,
-    ].map((value) => plainText(String(value || ''))).filter(Boolean).join('\n');
-    const fixKind: FindingDetailModel['fix']['kind'] = analysis?.fix_status === 'NO_FIX'
-      ? 'NO_FIX'
-      : analysis?.fix_status === 'NOT_VERIFIED' && (analysis.proposed_diff || recommendation?.code || analysis.copy_paste_code || fixText)
-        ? 'PATCH'
-        : 'UNVERIFIED';
     const repositoryName = context?.repository_identity || item.repository_identity || githubConnection.repository_identity || findingTargetForFinding(scan)?.repository_identity;
     const repositoryBranch = context?.branch || item.repository_branch || githubConnection.branch || findingTargetForFinding(scan)?.repository_branch;
     const repositoryCommit = context?.commit_sha || item.repository_commit || githubConnection.commit_sha;
     const repositoryStatus = context?.repository_status || item.repository_status || item.repository_context_status;
-    const repoNote = context?.error || repositoryStatus || context?.context_status || undefined;
-    const rawCwe = item.classification?.cwe || analysis?.cwe;
-    const cwe = rawCwe ? String(rawCwe).replace(/^CWE\s*/i, '') : undefined;
-
     return {
       id: item.id,
       title: item.title,
       severity,
       status: backendStatus,
       url: item.url,
-      cwe: cwe ? `CWE ${cwe}` : undefined,
-      detectedAt: item.created_at ? new Date(item.created_at).toLocaleString() : undefined,
-      uploadedBy: item.uploaded_by_surname || (scan ? scan.uploaded_by_surname : undefined),
+      summary: plainText(item.description || item.evidence || "The ZAP report did not include a description."),
+      repository: repositoryName,
+      branch: repositoryBranch,
+      commit: repositoryCommit,
+      repositoryStatus,
+      excerpts: (context?.files || []).slice(0, 3).map((file) => {
+        const startLine = file.start_line ?? 1;
+        const lines = (file.snippet?.split("\n") || file.lines || []).slice(0, 8);
+        return {
+          path: file.path,
+          lineRange: file.line_range || `${startLine}-${startLine + Math.max(lines.length - 1, 0)}`,
+          snippet: lines.join("\n").slice(0, 900),
+        };
+      }),
+      aiReview: analysis ? {
+        explanation: plainText(analysis.explanation || ""),
+        whyItMatters: plainText(analysis.why_it_matters || analysis.possible_impact || ""),
+        fixStatus: analysis.fix_status || "UNVERIFIED",
+        fixSummary: plainText(analysis.primary_recommendation?.summary || analysis.remediation || ""),
+        filePath: analysis.exact_file_path || analysis.primary_recommendation?.file_path || "",
+        code: analysis.copy_paste_code || analysis.primary_recommendation?.code || "",
+        fixInstructions: [
+          ...(analysis.primary_recommendation?.steps || []),
+          ...(analysis.fix_steps || []).flatMap((step) => step.steps || []),
+        ].map((step) => plainText(step)).filter(Boolean).slice(0, 6),
+        verificationSteps: (analysis.verification_steps || []).flatMap((step) => step.steps || []).map((step) => plainText(step)).filter(Boolean).slice(0, 5),
+        expectedResult: plainText(analysis.verification?.expected_result || ""),
+      } : undefined,
       assessorNote: item.assessor_comment || undefined,
-      verdict: {
-        summary: analysis?.explanation ? plainText(analysis.explanation) : 'No Groq assessment is saved for this finding.',
-        confidence,
-      },
-      whatFound: analysis?.explanation ? plainText(analysis.explanation) : undefined,
-      whyItMatters: analysis?.why_it_matters ? plainText(analysis.why_it_matters) : undefined,
-      howMatched: matchingNotes.length ? matchingNotes.join('\n\n') : undefined,
-      fix: {
-        kind: fixKind,
-        text: fixText || undefined,
-        standardGuidance: item.remediation ? plainText(item.remediation) : undefined,
-      },
-      verifySteps,
-      zapEvidence: item.evidence || item.description ? plainText(item.evidence || item.description) : undefined,
-      repo: repositoryName || repositoryBranch || repositoryCommit || repoNote
-        ? { name: repositoryName, branch: repositoryBranch, commit: repositoryCommit, note: repoNote }
-        : undefined,
-      hasCodeEvidence: Boolean(context?.files?.length),
-      canLoadCodeEvidence: Boolean(context?.files?.length || (githubConnection.status === "connected" && !context?.static_artifact)),
     };
   }
 
@@ -1680,7 +1654,6 @@ export default function Home() {
   }
 
   function renderFindingCard(item: Finding) {
-    const analysis = item.ai_analysis?.result;
     return <FindingDetail
       finding={findingDetailModel(item)}
       onDecide={(decision: FindingDecision, note: string) => {
@@ -1690,12 +1663,10 @@ export default function Home() {
           : decision === 'needs_info' ? `More information needed. ${note}`.trim() : note;
         void decideFinding(item, verification, comment);
       }}
-      onViewAutoFix={() => {
-        setAutoFixView('autofix');
-        setAutoFixFindingId(item.id);
-        if (!analysis && !DEMO_MODE) void analyzeFinding(item);
-      }}
-      onViewCodeEvidence={() => openRepositoryEvidence(item)}
+      isReviewing={aiRunningIds.includes(item.id)}
+      reviewError={aiError}
+      onAskGroq={() => analyzeFinding(item)}
+      onBack={() => setSelectedFindingId("")}
     />;
   }
   if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Pentest Workbench" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
@@ -1820,7 +1791,7 @@ export default function Home() {
           {!selectedFinding && <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>}
           {!selectedFinding && (findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
           {!selectedFinding && openFindingsForFilter.length > 0 && (rankableFindings.length > 0 ? <section className="finding-priority-strip" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ~{topFindingPriority.estimated_minutes} min</p> : <p>Rank unique findings for this uploader.</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>Why this finding?</summary><p>{topFindingPriority.rationale}</p><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="secondary finding-priority-button" disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking…" : topPrioritizedFinding ? "Re-rank" : "Rank with Groq"}</button></div></section> : <div className="finding-priority-empty" role="status"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div><p>No unique findings to rank ({sharedOpenFindingsCount} shared).</p></div>)}
-          {selectedFinding ? <><button type="button" className="secondary finding-back-button" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={18} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
+          {selectedFinding ? renderFindingCard(selectedFinding) : filteredFindings.length ? <>
             <div className="finding-table-heading"><div><h2>Findings</h2></div></div>
             <div className="table-scroll">
               <table className="data-table findings-table">

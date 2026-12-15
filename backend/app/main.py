@@ -1982,6 +1982,29 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
                                         for term in ("clickjacking", "anti-clickjacking", "frame-ancestors", "x-frame-options"))
         live_response = target_context.get("live_response") if isinstance(target_context.get("live_response"), dict) else {}
         live_headers = live_response.get("headers", {}) if isinstance(live_response.get("headers"), dict) else {}
+        # A malformed/missing prose verification field must not invalidate an otherwise
+        # grounded header fix. Derive exact expected values from Groq's proposed code.
+        if header_finding and not expected_headers:
+            code_lower = copy_paste_code.lower()
+            if "x-frame-options" in code_lower:
+                if "deny" in code_lower:
+                    expected_headers.append({"name": "X-Frame-Options", "value": "DENY"})
+                elif "sameorigin" in code_lower:
+                    expected_headers.append({"name": "X-Frame-Options", "value": "SAMEORIGIN"})
+            frame_ancestors_match = re.search(r"frame-ancestors\s+(['\"])([^'\"]+)\1", copy_paste_code, re.IGNORECASE)
+            if frame_ancestors_match:
+                expected_headers.append({"name": "Content-Security-Policy", "value": f"frame-ancestors '{frame_ancestors_match.group(2)}'"})
+        header_expectation = "; ".join(f"{item['name']}: {item['value']}" for item in expected_headers)
+        if header_finding and expected_headers and not (
+            any(term in verification_step.lower() for term in ("f12", "devtools", "developer tools"))
+            and "network" in verification_step.lower()
+            and "response header" in verification_step.lower()
+        ):
+            endpoint = urlsplit(str(zap_finding.get("affected_url_endpoint") or zap_finding.get("url") or "/")).path or "/"
+            verification_step = (
+                f"Open {endpoint} in Chrome, press F12, choose Network, reload, select its document request, "
+                f"then open Response Headers and check {header_expectation}."
+            )
         csp_value = str(live_headers.get("content-security-policy", "")).lower()
         has_frame_protection = (
             str(live_headers.get("x-frame-options", "")).strip().lower() in {"deny", "sameorigin"}
@@ -2030,7 +2053,7 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
             "tool": "Browser verification",
             "where": "Use the exact browser and request named by Groq",
             "steps": [verification_step] if verification_step else [],
-            "expected_result": str((model_analysis.get("verification") or {}).get("expected_result") or "") if isinstance(model_analysis.get("verification"), dict) else "",
+            "expected_result": (str((model_analysis.get("verification") or {}).get("expected_result") or "") if isinstance(model_analysis.get("verification"), dict) else "") or header_expectation,
             "fix_area": "scan_evidence",
         }]) if verification_step else []
         if not ai_verification_steps and isinstance(model_analysis.get("verification"), dict):
