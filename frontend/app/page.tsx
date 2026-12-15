@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Logo } from "./components/Logo";
 import { GridBackground } from "./components/GridBackground";
 import { Button } from "./components/ui/button";
+import { FindingDetail, type Decision as FindingDecision, type Finding as FindingDetailModel } from "@/components/findings/finding-detail";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./components/ui/input-group";
 import { Kbd } from "./components/ui/kbd";
 import {
@@ -963,12 +964,12 @@ export default function Home() {
     }
   }
 
-  async function decideFinding(item: Finding, verification: "confirmed" | "rejected" | "needs_review") {
+  async function decideFinding(item: Finding, verification: "confirmed" | "rejected" | "needs_review", comment = item.assessor_comment || "") {
     try {
       const response = await apiFetch(`${API}/findings/${item.id}/verification`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ verification, comment: item.assessor_comment || "" }),
+        body: JSON.stringify({ verification, comment }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not save decision");
@@ -1592,47 +1593,111 @@ export default function Home() {
     );
   }
 
-  function renderFindingCard(item: Finding) {
-    const ai = item.ai_analysis?.result;
+  function findingDetailModel(item: Finding): FindingDetailModel {
+    const analysis = item.ai_analysis?.result;
     const scan = scans.find((candidate) => candidate.id === item.scan_id);
-    const findingTarget = scan ? targetFor(scan) : null;
-    const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown");
-    const severity = item.severity_override || ai?.suggested_severity || item.scanner_severity;
     const context = item.repository_context;
-    const repositoryName = context?.repository_identity || item.repository_identity || githubConnection.repository_identity || "earljonas/contnental-gym";
-    const files = context?.files || [];
-    let affectedPath = "";
-    let affectedHost = "";
-    try { const parsedUrl = new URL(item.url); affectedPath = parsedUrl.pathname.toLowerCase(); affectedHost = parsedUrl.hostname.toLowerCase().replace(/\.$/, ""); } catch { /* Keep malformed historical URLs displayable. */ }
-    const staticAsset = Boolean(context?.static_artifact) || /\.(?:woff2?|ttf|otf|eot|js|mjs|css|png|svg|ico|map)$/i.test(affectedPath) || affectedPath.includes("/_next/static/");
-    const approvedHosts = [findingTarget?.url, ...(findingTarget?.approved_domains ?? [])].flatMap((value) => {
-      if (!value) return [];
-      try { return [new URL(value.includes("://") ? value : `https://${value}`).hostname.toLowerCase().replace(/\.$/, "")]; } catch { return []; }
-    });
-    const deploymentApproved = ["production", "preview"].includes(context?.deployment_environment || "") || Boolean(affectedHost && approvedHosts.includes(affectedHost));
-    const matched = ["matched", "partial", "verified"].includes((context?.repository_status || item.repository_status || "").toLowerCase()) || (staticAsset && deploymentApproved);
-    const statusLabel = staticAsset && deploymentApproved && !files.length ? "Approved static asset" : matched ? (context?.context_status === "PARTIAL" ? "Matched · partial context" : "Matched") : "UNVERIFIED repository";
-    const rawRemediation = ai?.primary_recommendation?.summary || ai?.remediation || item.remediation;
-    const remediation = rawRemediation ? plainText(rawRemediation) : "";
-    const created = item.created_at ? new Date(item.created_at).toLocaleString() : "date unavailable";
-    const localMeta = findingActionMeta[item.id];
-    const snoozed = localMeta?.snoozed_until && new Date(localMeta.snoozed_until).getTime() > Date.now();
-    return <article className="panel finding-card finding-detail-clean" key={item.id}>
-      <header className="finding-detail-header"><div className="finding-detail-title"><span className="eyebrow">FINDING · {item.category}</span><h2>{item.title}</h2><div className="finding-detail-chips"><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span><span className="decision">{item.lifecycle_status || "Detected"}</span>{snoozed && <span className="decision">Snoozed</span>}</div><p>We found 1 issue · Last detected {created} · Uploaded by {uploader}</p><a className="finding-url" href={item.url} target="_blank" rel="noreferrer">{item.url}</a></div>{findingActionsMenu(item)}</header>
-      {localMeta?.task && <p className="finding-local-task"><b>Task:</b> {localMeta.task}</p>}
-      <div className="finding-detail-grid">
-        <div className="finding-detail-main">
-          <section className="finding-detail-section"><div className="finding-detail-section-heading"><div><div className="eyebrow">AI REVIEW · GROQ</div><h3>What Groq found</h3></div>{ai?.evidence_sources?.length ? <div className="finding-source-chips" aria-label="Sources reviewed by Groq">{ai.evidence_sources.map((source) => <span key={source}>{source}</span>)}</div> : null}</div><p>{ai ? plainText(ai.explanation) || "Groq did not provide an explanation for this finding." : "Groq has not reviewed this finding yet."}</p>{ai?.why_it_matters && <details className="finding-more-context"><summary>Why this matters</summary><p>{plainText(ai.why_it_matters)}</p>{ai.possible_impact && <p><b>Possible impact:</b> {plainText(ai.possible_impact)}</p>}</details>}{ai?.reasoning && <details className="finding-more-context"><summary>How Groq matched the evidence</summary><p>{plainText(ai.reasoning)}</p>{ai.evidence_reasoning && <p>{plainText(ai.evidence_reasoning)}</p>}</details>}</section>
-          <section className="finding-detail-section"><div className="finding-detail-section-heading"><div><div className="eyebrow">REMEDIATION</div><h3>{ai?.fix_status === "NO_FIX" ? "No fix applies" : ai?.fix_status === "UNVERIFIED" ? "Fix needs more evidence" : "AI fix proposal"}</h3></div><button type="button" className="primary" disabled={aiRunningIds.includes(item.id)} onClick={() => { setAutoFixView("autofix"); setAutoFixFindingId(item.id); if (!ai && !DEMO_MODE) void analyzeFinding(item); }}>{aiRunningIds.includes(item.id) ? "Generating…" : ai ? "View AutoFix" : "Generate AI fix"}</button></div>{ai?.fix_status === "UNVERIFIED" ? <p className="finding-unverified-note">{remediation || "Groq could not verify a safe, repository-specific fix from the available evidence. Review the evidence before making a change."}</p> : remediation ? <p>{remediation}</p> : <p>{ai?.fix_status === "NO_FIX" ? "Groq assessed this as informational; no change is recommended." : ai ? "Groq did not return a fix proposal." : "Generate a Groq review to get a finding-specific fix proposal."}</p>}{ai?.fix_status && <small className="fix-status-note not-verified">AI proposal · {ai.fix_status === "NOT_VERIFIED" ? "Human review required" : ai.fix_status}</small>}{aiError && <details className="finding-ai-error" open><summary>Why Groq could not answer</summary><p>{aiError}</p></details>}</section>
-          {ai && <section className="finding-detail-section human-check-section"><div className="eyebrow">CHECK IT YOURSELF</div><h3>Human verification steps</h3>{ai.verification_steps?.length ? ai.verification_steps.map((step, index) => <article className="human-verification-step" key={`${step.tool}-${index}`}><b>{step.tool}{step.where ? ` · ${step.where}` : ""}</b><ol>{step.steps.map((line, lineIndex) => <li key={lineIndex}>{plainText(line)}</li>)}</ol>{step.expected_result && <p><b>What to look for:</b> {plainText(step.expected_result)}</p>}</article>) : <p>Groq did not provide a specific verification procedure. Do not confirm this finding until a reviewer checks it in the browser or the target application.</p>}</section>}
-          <section className="finding-detail-section"><div className="eyebrow">REPOSITORY CODE EVIDENCE</div><div className="repository-evidence-heading"><b>Repository: {repositoryName}</b><span className={`repository-match-status ${matched || (staticAsset && deploymentApproved) ? "matched" : "unverified"}`}>{statusLabel}</span></div>{(context?.branch || item.repository_branch || githubConnection.branch || context?.commit_sha || item.repository_commit) && <p className="repository-evidence-meta">Branch: {context?.branch || item.repository_branch || githubConnection.branch || "unknown"} · Commit: <code>{context?.commit_sha || item.repository_commit || githubConnection.commit_sha || "not pinned"}</code></p>}{staticAsset && deploymentApproved && !files.length ? <p className="repository-static-note">Static build asset served by the approved deployment. Cache and response-header behavior comes from hosting or framework configuration; there is no source file for this generated asset.</p> : context?.error && <p className="repository-evidence-error">{context.error}</p>}{files.length > 0 && <p className="repository-evidence-meta">{files.length} numbered source {files.length === 1 ? "excerpt" : "excerpts"} loaded.</p>}{!files.length && !staticAsset && <p className="repository-evidence-meta">{repositoryEvidenceLoadingIds.includes(item.id) ? "Loading numbered source excerpts…" : "Numbered source excerpts are not loaded yet."}</p>}{(files.length > 0 || (githubConnection.status === "connected" && !staticAsset)) && <button type="button" className="secondary repository-evidence-open" onClick={() => openRepositoryEvidence(item)}>{files.length ? "View code evidence" : repositoryEvidenceLoadingIds.includes(item.id) ? "Loading code evidence…" : "Load code evidence"}</button>}{repositoryEvidenceErrors[item.id] && <p className="repository-evidence-error" role="alert">{repositoryEvidenceErrors[item.id]}</p>}</section>
-        </div>
-        <aside className="finding-detail-side"><section className="finding-detail-section"><div className="finding-detail-section-heading"><div><div className="eyebrow">SCAN REPORT</div><h3>ZAP observation</h3></div><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span></div><p className="finding-evidence-brief">{item.classification?.cwe ? `CWE ${String(item.classification.cwe)}` : item.category} · {item.scanner_severity} · {item.url}</p><details className="finding-more-context"><summary>Read original report evidence</summary><p>{plainText(item.evidence || item.description) || "The report contains no additional evidence text."}</p>{item.remediation && <p><b>ZAP suggested:</b> {plainText(item.remediation)}</p>}</details></section><section className="finding-detail-section"><div className="eyebrow">ASSESSOR REVIEW</div><p>{item.assessor_comment || "Add a note about your verification."}</p><label className="comment-label"><span className="sr-only">Your note</span><textarea rows={3} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Is the finding real?" /></label><div className="finding-lifecycle">Lifecycle: {item.lifecycle_status || "Detected"}{item.retest_status === "passed" ? " · Retest passed" : item.retest_status === "failed" ? " · Retest failed" : ""}</div></section></aside>
-      </div>
-      <div className="decision-actions"><span className="ai-auto-status">{ai ? "AI suggestion · human decision required" : "AI review not run"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Decide later</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Not an issue</button><button className="primary" disabled={!ai} title={!ai ? "Run an AI review before confirming" : "Confirm after checking the evidence"} onClick={() => void decideFinding(item, "confirmed")}>Confirm</button></div>
-    </article>;
+    const severityValue = (item.severity_override || analysis?.suggested_severity || item.scanner_severity || '').toLowerCase();
+    const severity: FindingDetailModel['severity'] = ['critical', 'high', 'medium', 'low'].includes(severityValue)
+      ? severityValue as FindingDetailModel['severity']
+      : 'informational';
+    const backendStatus: FindingDetailModel['status'] = item.verification === 'confirmed'
+      ? 'confirmed'
+      : item.verification === 'rejected' ? 'false_positive' : 'to_review';
+    const confidenceValue = String(analysis?.detection_confidence || '').toLowerCase();
+    const confidence = ['low', 'medium', 'high'].includes(confidenceValue)
+      ? confidenceValue as 'low' | 'medium' | 'high'
+      : undefined;
+    const sources = analysis?.evidence_sources?.length ? `Sources checked: ${analysis.evidence_sources.join(', ')}.` : '';
+    const matchingNotes = [analysis?.reasoning, analysis?.evidence_reasoning, sources].filter(Boolean).map((value) => plainText(value || '')).filter(Boolean);
+    const verifySteps = analysis?.verification_steps?.length
+      ? analysis.verification_steps.flatMap((entry) => [
+        ...(entry.tool || entry.where ? [`${[entry.tool, entry.where].filter(Boolean).join(' · ')}:`] : []),
+        ...entry.steps.map((step) => plainText(step)),
+        ...(entry.expected_result ? [`Expected result: ${plainText(entry.expected_result)}`] : []),
+      ])
+      : (analysis?.validation_steps?.length ? analysis.validation_steps.map((step) => plainText(step)) : (analysis?.verification?.steps || []).map((step) => plainText(step)));
+    const recommendation = analysis?.primary_recommendation;
+    const fixPath = recommendation?.file_path || analysis?.exact_file_path;
+    const fixSteps = (analysis?.fix_steps || []).flatMap((entry) => [
+      ...(entry.where ? [`${entry.fix_area?.replaceAll('_', ' ') || entry.tool}: ${entry.where}`] : []),
+      ...entry.steps.map((step) => plainText(step)),
+      ...(entry.expected_result ? [`Expected result: ${plainText(entry.expected_result)}`] : []),
+    ]);
+    const fixText = [
+      recommendation?.summary || analysis?.remediation,
+      fixPath ? `File: ${fixPath}` : '',
+      ...(recommendation?.steps || []),
+      ...fixSteps,
+    ].map((value) => plainText(String(value || ''))).filter(Boolean).join('\n');
+    const fixKind: FindingDetailModel['fix']['kind'] = analysis?.fix_status === 'NO_FIX'
+      ? 'NO_FIX'
+      : analysis?.fix_status === 'NOT_VERIFIED' && (analysis.proposed_diff || recommendation?.code || analysis.copy_paste_code || fixText)
+        ? 'PATCH'
+        : 'UNVERIFIED';
+    const repositoryName = context?.repository_identity || item.repository_identity || githubConnection.repository_identity || findingTargetForFinding(scan)?.repository_identity;
+    const repositoryBranch = context?.branch || item.repository_branch || githubConnection.branch || findingTargetForFinding(scan)?.repository_branch;
+    const repositoryCommit = context?.commit_sha || item.repository_commit || githubConnection.commit_sha;
+    const repositoryStatus = context?.repository_status || item.repository_status || item.repository_context_status;
+    const repoNote = context?.error || repositoryStatus || context?.context_status || undefined;
+    const rawCwe = item.classification?.cwe || analysis?.cwe;
+    const cwe = rawCwe ? String(rawCwe).replace(/^CWE\s*/i, '') : undefined;
+
+    return {
+      id: item.id,
+      title: item.title,
+      severity,
+      status: backendStatus,
+      url: item.url,
+      cwe: cwe ? `CWE ${cwe}` : undefined,
+      detectedAt: item.created_at ? new Date(item.created_at).toLocaleString() : undefined,
+      uploadedBy: item.uploaded_by_surname || (scan ? scan.uploaded_by_surname : undefined),
+      assessorNote: item.assessor_comment || undefined,
+      verdict: {
+        summary: analysis?.explanation ? plainText(analysis.explanation) : 'No Groq assessment is saved for this finding.',
+        confidence,
+      },
+      whatFound: analysis?.explanation ? plainText(analysis.explanation) : undefined,
+      whyItMatters: analysis?.why_it_matters ? plainText(analysis.why_it_matters) : undefined,
+      howMatched: matchingNotes.length ? matchingNotes.join('\n\n') : undefined,
+      fix: {
+        kind: fixKind,
+        text: fixText || undefined,
+        standardGuidance: item.remediation ? plainText(item.remediation) : undefined,
+      },
+      verifySteps,
+      zapEvidence: item.evidence || item.description ? plainText(item.evidence || item.description) : undefined,
+      repo: repositoryName || repositoryBranch || repositoryCommit || repoNote
+        ? { name: repositoryName, branch: repositoryBranch, commit: repositoryCommit, note: repoNote }
+        : undefined,
+      hasCodeEvidence: Boolean(context?.files?.length),
+      canLoadCodeEvidence: Boolean(context?.files?.length || (githubConnection.status === "connected" && !context?.static_artifact)),
+    };
   }
 
+  function findingTargetForFinding(scan: Scan | undefined) {
+    return scan ? targetFor(scan) : null;
+  }
+
+  function renderFindingCard(item: Finding) {
+    const analysis = item.ai_analysis?.result;
+    return <FindingDetail
+      finding={findingDetailModel(item)}
+      onDecide={(decision: FindingDecision, note: string) => {
+        const verification = decision === 'confirmed' ? 'confirmed' : decision === 'false_positive' ? 'rejected' : 'needs_review';
+        const comment = decision === 'accepted_risk'
+          ? `Accepted risk recorded for assessor review. ${note}`.trim()
+          : decision === 'needs_info' ? `More information needed. ${note}`.trim() : note;
+        void decideFinding(item, verification, comment);
+      }}
+      onViewAutoFix={() => {
+        setAutoFixView('autofix');
+        setAutoFixFindingId(item.id);
+        if (!analysis && !DEMO_MODE) void analyzeFinding(item);
+      }}
+      onViewCodeEvidence={() => openRepositoryEvidence(item)}
+    />;
+  }
   if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Pentest Workbench" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
 
   if (!authenticated) return <main className="signin-page">
