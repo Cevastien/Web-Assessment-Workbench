@@ -85,9 +85,14 @@ def target_url_matches(url: str, target: dict | None = None) -> tuple[bool, str]
     parsed = normalize_host_url(url)
     if not parsed:
         return False, "UNVERIFIED repository"
-    host, _path = parsed
+    host, path = parsed
     if host not in approved_domains(config):
         return False, "UNVERIFIED repository"
+    # Compiled assets are shared deployment outputs rather than user-facing routes.
+    # The approved host is the scope boundary for them; path-level route scope does
+    # not map reliably to hashed static URLs.
+    if _is_static_artifact(path):
+        return True, "Matched"
     if target:
         try:
             root_host = normalize_host_url(str(target.get("url", "")))

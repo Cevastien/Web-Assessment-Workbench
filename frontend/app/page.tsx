@@ -17,6 +17,7 @@ import {
   ChevronLeft as IconChevronLeft,
   Database as IconDatabase,
   FileText as IconFileText,
+  EllipsisVertical as IconMore,
   ListFilter as IconFilter,
   Globe as IconGlobe,
   LayoutDashboard as IconLayoutDashboard,
@@ -91,6 +92,7 @@ type RegisteredTarget = {
 };
 type RepositoryContext = {
   status: string;
+  context_status?: string;
   repository_status?: string;
   repository_identity?: string;
   branch?: string;
@@ -98,6 +100,7 @@ type RepositoryContext = {
   route?: string;
   files?: { path: string; start_line?: number; end_line?: number; line_range?: string; snippet?: string; lines: string[]; truncated: boolean }[];
   static_artifact?: boolean;
+  deployment_environment?: string;
   context_budget?: Record<string, number | boolean>;
   error?: string;
   scan_timestamp?: string;
@@ -117,6 +120,9 @@ type Finding = {
   evidence: string;
   classification: Record<string, unknown>;
   verification: string;
+  created_at?: string;
+  severity_override?: string | null;
+  fix_implemented_at?: string | null;
   assessor_severity: string | null;
   assessor_comment: string;
   verified_at?: string | null;
@@ -153,10 +159,13 @@ type Finding = {
       owasp_category: string | null;
       evidence_assessment?: string;
       evidence_reasoning?: string;
+      verification_step?: string;
       affected_parameters?: string[];
       fix_status?: "NOT_VERIFIED" | "UNVERIFIED" | "NO_FIX";
       exact_file_path?: string;
       copy_paste_code?: string;
+      attack_path?: string;
+      proposed_diff?: string;
       investigation_steps?: AiActionStep[];
       fix_steps?: AiActionStep[];
       verification_steps?: AiActionStep[];
@@ -178,6 +187,8 @@ type Finding = {
     notice: string;
   } | null;
 };
+type FindingActionMeta = { task?: string; snoozed_until?: string };
+type FindingActionDialog = { findingId: string; action: string; value: string; notes: string };
 type FindingPriority = {
   finding_id: string;
   rank: number;
@@ -366,6 +377,23 @@ function CompactDisclosure({ title, hint, children }: { title: string; hint?: st
   </section>;
 }
 
+function UnifiedDiff({ text }: { text: string }) {
+  let oldLine = 0;
+  let newLine = 0;
+  return <pre>{text.split("\n").map((line, index) => {
+    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]); }
+    let oldNumber = "";
+    let newNumber = "";
+    if (hunk) { oldNumber = "…"; newNumber = "…"; }
+    else if (line.startsWith("+") && !line.startsWith("+++")) { newNumber = String(newLine++); }
+    else if (line.startsWith("-") && !line.startsWith("---")) { oldNumber = String(oldLine++); }
+    else if (!line.startsWith("\\")) { oldNumber = String(oldLine++); newNumber = String(newLine++); }
+    const className = line.startsWith("+") && !line.startsWith("+++") ? "added" : line.startsWith("-") && !line.startsWith("---") ? "removed" : hunk ? "hunk" : "";
+    return <span className={className} key={index}><i>{oldNumber}</i><i>{newNumber}</i><code>{line || " "}</code></span>;
+  })}</pre>;
+}
+
 export default function Home() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
@@ -437,6 +465,11 @@ export default function Home() {
   const [groqTestError, setGroqTestError] = useState("");
   const [aiSettingsReady, setAiSettingsReady] = useState(false);
   const [selectedFindingId, setSelectedFindingId] = useState("");
+  const [findingActionMeta, setFindingActionMeta] = useState<Record<string, FindingActionMeta>>({});
+  const [findingActionMetaOwner, setFindingActionMetaOwner] = useState("");
+  const [findingActionDialog, setFindingActionDialog] = useState<FindingActionDialog | null>(null);
+  const [autoFixFindingId, setAutoFixFindingId] = useState("");
+  const [autoFixView, setAutoFixView] = useState<"analysis" | "autofix">("analysis");
   const [deleteAuditTarget, setDeleteAuditTarget] = useState<Scan | null>(null);
   const [clearAuditConfirmText, setClearAuditConfirmText] = useState("");
   const [aiRunningIds, setAiRunningIds] = useState<string[]>([]);
@@ -460,6 +493,18 @@ export default function Home() {
   useEffect(() => {
     setShortcutModifier(/Mac|iPhone|iPad/.test(window.navigator.platform) ? "⌘" : "Ctrl");
   }, []);
+
+  useEffect(() => {
+    if (!userEmail) { setFindingActionMeta({}); setFindingActionMetaOwner(""); return; }
+    try {
+      setFindingActionMeta(JSON.parse(window.localStorage.getItem(`finding-actions:${userEmail.toLowerCase()}`) || "{}"));
+    } catch { setFindingActionMeta({}); }
+    setFindingActionMetaOwner(userEmail.toLowerCase());
+  }, [userEmail]);
+
+  useEffect(() => {
+    if (userEmail && findingActionMetaOwner === userEmail.toLowerCase()) window.localStorage.setItem(`finding-actions:${userEmail.toLowerCase()}`, JSON.stringify(findingActionMeta));
+  }, [findingActionMeta, findingActionMetaOwner, userEmail]);
 
   useEffect(() => {
     try {
@@ -1085,6 +1130,83 @@ export default function Home() {
     }
   }
 
+  async function runFindingAction(action: string, item: Finding, value?: string, notes = "") {
+    const updateMetadata = (patch: FindingActionMeta) => setFindingActionMeta((current) => ({
+      ...current, [item.id]: { ...current[item.id], ...patch },
+    }));
+    const saveLifecycle = async (payload: { action: "fix_implemented" | "retested"; passed?: boolean; notes?: string }) => {
+      const response = await apiFetch(`${API}/findings/${item.id}/lifecycle`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not update finding lifecycle.");
+      setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
+      await refreshActivity();
+      setNoticeError(false);
+      setNotice(payload.action === "fix_implemented" ? "Fix implementation recorded for assessor follow-up." : `Retest recorded as ${payload.passed ? "passed" : "failed"}.`);
+    };
+    if (["Add task", "Snooze", "Mark as solved", "Retest", "Adjust severity"].includes(action) && value === undefined) {
+      setFindingActionDialog({ findingId: item.id, action, value: action === "Snooze" ? "7" : action === "Adjust severity" ? item.severity_override || displaySeverityLabel(item.scanner_severity) : action === "Retest" ? "passed" : "", notes: "" });
+      return;
+    }
+    try {
+      if (action === "View AutoFix") { setAutoFixView("autofix"); setAutoFixFindingId(item.id); return; }
+      if (action === "View attack analysis") { setAutoFixView("analysis"); setAutoFixFindingId(item.id); return; }
+      if (action === "Regenerate AutoFix") { await analyzeFinding(item); return; }
+      if (action === "Add task") {
+        updateMetadata({ task: (value || "").trim() }); setNotice("Task saved in this browser for this signed-in user."); setNoticeError(false);
+        return;
+      }
+      if (action === "Snooze") {
+        const days = value || "";
+        if (!["1", "7", "30"].includes(days.trim())) throw new Error("Choose 1, 7, or 30 days.");
+        updateMetadata({ snoozed_until: new Date(Date.now() + Number(days) * 86400000).toISOString() });
+        setNotice(`Finding snoozed for ${days} days on this browser.`); setNoticeError(false); return;
+      }
+      if (action === "Ignore" || action === "Not an issue") { await decideFinding(item, "rejected"); return; }
+      if (action === "Adjust severity") {
+        const normalized = (value || "").trim().toLowerCase();
+        const chosen = ({ critical: "Critical", high: "High", medium: "Medium", low: "Low", informational: "Informational", info: "Informational" } as Record<string, string>)[normalized];
+        if (!chosen) throw new Error("Choose Critical, High, Medium, Low, or Informational.");
+        const response = await apiFetch(`${API}/findings/${item.id}/severity`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ severity: chosen }) });
+        const data = await readApiJson(response);
+        if (!response.ok) throw new Error(data.detail || "Could not adjust severity.");
+        setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
+        setNoticeError(false); setNotice(`Assessor severity set to ${chosen}; the original ZAP severity remains recorded.`); return;
+      }
+      if (action === "Copy link") {
+        await navigator.clipboard.writeText(`${window.location.origin}/?finding=${encodeURIComponent(item.id)}`);
+        setNotice("Direct finding link copied."); setNoticeError(false); return;
+      }
+      if (action === "Mark as solved") {
+        if (item.verification !== "confirmed") throw new Error("Confirm the finding first, then record that its fix was implemented.");
+        if (value !== "confirmed") throw new Error("Confirm that a human has implemented the fix before continuing.");
+        await saveLifecycle({ action: "fix_implemented", notes: notes || "Human assessor confirmed fix implementation." }); return;
+      }
+      if (action === "Retest") {
+        if (!item.fix_implemented_at) throw new Error("Record the implemented fix before retesting.");
+        const passed = value === "passed";
+        if (!passed && value !== "failed") throw new Error("Choose whether the retest passed or failed.");
+        await saveLifecycle({ action: "retested", passed, notes });
+      }
+    } catch (error) {
+      setNoticeError(true);
+      setNotice(error instanceof Error ? error.message : "Could not complete this finding action.");
+    }
+  }
+
+  function findingActionsMenu(item: Finding) {
+    return <details className="finding-actions-menu"><summary aria-label={`Actions for ${item.title}`} title="Actions"><IconMore size={18} /></summary><div className="finding-actions-popover" role="menu"><span>Actions</span>{["View AutoFix", "Regenerate AutoFix", "Add task", "Mark as solved", "Retest", "Snooze", "Ignore", "Not an issue", "Adjust severity", "Copy link"].map((action) => <button type="button" role="menuitem" key={action} disabled={(action === "Mark as solved" && item.verification !== "confirmed") || (action === "Retest" && !item.fix_implemented_at)} onClick={(event) => { const menu = event.currentTarget.closest("details"); if (menu) menu.open = false; void runFindingAction(action, item); }}>{action}</button>)}</div></details>;
+  }
+
+  async function submitFindingActionDialog() {
+    if (!findingActionDialog) return;
+    const item = findings.find((finding) => finding.id === findingActionDialog.findingId);
+    if (!item) { setFindingActionDialog(null); return; }
+    await runFindingAction(findingActionDialog.action, item, findingActionDialog.value, findingActionDialog.notes);
+    setFindingActionDialog(null);
+  }
+
   async function prioritizeFindingsWithGroq() {
     const candidates = filteredFindings.filter((item) => item.verification === "needs_review" && workloadMatchesForFinding(item).length === 0).slice(0, 50);
     if (!candidates.length) return;
@@ -1225,7 +1347,6 @@ export default function Home() {
     failed: scans.filter((scan) => statsFor(scan).status === "Failed").length,
   };
   const findingsToReview = findings.filter((item) => item.verification === "needs_review").length;
-  const confirmedFindings = findings.filter((item) => item.verification === "confirmed").length;
   const candidateGroups = new Map<string, { key: string; ownerKey: string; ownerEmail: string; ownerSurname: string; title: string; fingerprint: string; instances: { finding: Finding; scan: Scan }[] }>();
   findings.forEach((finding) => {
     const scan = scans.find((row) => row.id === finding.scan_id);
@@ -1329,7 +1450,7 @@ export default function Home() {
     return matchesIssueUploader && (!findingPathFilter || endpointPath(item.url) === findingPathFilter)
       && (!findingScanFilter || item.scan_id === findingScanFilter)
       && (!query || searchable.includes(query))
-      && (findingSeverityFilter === "Any risk level" || item.scanner_severity.toLowerCase() === findingSeverityFilter.toLowerCase())
+      && (findingSeverityFilter === "Any risk level" || (item.severity_override || item.ai_analysis?.result?.suggested_severity || item.scanner_severity).toLowerCase() === findingSeverityFilter.toLowerCase())
       && (findingReviewFilter === "Any status" || item.verification === findingReviewFilter);
   });
   const openFindingsForFilter = filteredFindings.filter((item) => item.verification === "needs_review");
@@ -1371,6 +1492,15 @@ export default function Home() {
   const currentFindingsPage = Math.min(findingPage, findingsPageCount);
   const paginatedFindings = orderedFilteredFindings.slice((currentFindingsPage - 1) * findingsPageSize, currentFindingsPage * findingsPageSize);
   const selectedFinding = findings.find((item) => item.id === selectedFindingId);
+  const autoFixFinding = findings.find((item) => item.id === autoFixFindingId);
+  const solvedFindings = findings.filter((item) => item.retest_status === "passed").length;
+  useEffect(() => {
+    const requestedFinding = new URLSearchParams(window.location.search).get("finding");
+    if (requestedFinding && findings.some((item) => item.id === requestedFinding)) {
+      setSection("Vulnerability Findings");
+      setSelectedFindingId(requestedFinding);
+    }
+  }, [findings]);
   const selectedAssessmentTarget = targets.find((item) => item.id === assessmentTargetId)
     ?? (registered?.id === assessmentTargetId ? registered : null);
   const processingPercent = processingPhase === "upload" ? 35 : processingPhase === "analysis" ? 78 : 100;
@@ -1454,43 +1584,40 @@ export default function Home() {
 
   function renderFindingCard(item: Finding) {
     const ai = item.ai_analysis?.result;
-    const fixAreaLabels = { website_code: "Website code", hosting_settings: "Website hosting settings", backend: "Backend", database: "Database", server: "Server settings", scan_evidence: "Check the scan result", unknown: "Not identified from this report" };
-    const actionSection = (title: string, steps?: AiActionStep[]) => steps?.length ? <section className="ai-action-section"><h3>{title}</h3><div className="ai-action-list">{steps.map((action, index) => {
-      const cleanSteps = (action.steps ?? []).flatMap((step) => step.split(/\s+(?=\d+[.)]\s+)/).map((part) => part.replace(/^(?:\d+[.)]\s*)+/, "").trim()).filter(Boolean));
-      const isFix = title === "Fix steps";
-      return <article className="ai-action-card" key={`${title}-${index}`}><div className="ai-action-heading"><b>{isFix ? fixAreaLabels[action.fix_area ?? "unknown"] : action.tool || "Manual review"}</b>{!isFix && action.where && <span>{action.where}</span>}</div>{isFix && <div className="fix-location-guide"><p><b>Who can help:</b> {action.responsible_person || "Ask whoever manages or edits this website."}</p><p><b>Where to go:</b> {action.where ? `In the Contnental Gym website project, open ${action.where}.` : "The report does not identify the exact file or settings page. Ask the website maintainer before changing anything."}</p></div>}<ol>{cleanSteps.map((step, stepIndex) => <li key={stepIndex}>{step}</li>)}</ol>{action.expected_result && <p><b>What you should see:</b> {action.expected_result}</p>}{action.example && <div className="copyable-example"><pre>{action.example}</pre><button type="button" className="secondary copy-example" onClick={() => { void navigator.clipboard?.writeText(action.example ?? ""); }}>Copy</button></div>}</article>;
-    })}</div></section> : null;
-    const scannerLabel = item.scanner_severity.toLowerCase();
-    const riskFallback = scannerLabel === "info" ? "Informational" : scannerLabel.charAt(0).toUpperCase() + scannerLabel.slice(1);
-    const aiRiskLabel = ai?.suggested_severity && !["unknown", "unavailable"].includes(ai.suggested_severity.toLowerCase()) ? ai.suggested_severity : riskFallback;
-    const selectedAiProvider = "Groq";
-    const findingScan = scans.find((scan) => scan.id === item.scan_id);
-    const findingUploader = item.uploaded_by_surname || (findingScan ? uploaderName(findingScan) : "Unknown");
-    const findingUploaderEmail = item.uploaded_by_email || findingScan?.uploaded_by_email || (findingUploader !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
-    const duplicateUploaders = workloadMatchesForFinding(item);
-    const repositoryEvidence = item.repository_context;
-    const repositoryStatus = repositoryEvidence?.repository_status || item.repository_status || (githubConnection.status === "connected" ? "Matched" : "UNVERIFIED repository");
-    const repositoryMatched = repositoryStatus === "Matched";
-    const repositoryStatusLabel = repositoryMatched ? repositoryEvidence?.status === "PARTIAL" ? "Matched · partial context" : "Matched" : "UNVERIFIED repository";
-    const repositoryName = repositoryEvidence?.repository_identity || item.repository_identity || githubConnection.repository_identity || "earljonas/contnental-gym";
-    return <article className="panel finding-card" key={item.id}>
-      <div className="finding-head"><div><span className="eyebrow">ISSUE FROM REPORT · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></div>
-      <p className="finding-uploader" title={findingUploaderEmail}><b>Uploaded by:</b> {findingUploader}</p>
-      {duplicateUploaders.length > 0 && <p className="finding-duplicate-detail"><span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Shared</span> Same ZAP finding also in: {duplicateUploaders.map((match) => `${match.surname} (${match.finding_count} findings) · ${match.state}`).join("; ")}</p>}
-      <p className="finding-url">{item.url}</p>
-      <section className="repository-evidence-card" aria-label="Repository code evidence">
-        <div className="repository-evidence-heading"><div><span className="eyebrow">REPOSITORY CODE EVIDENCE</span><b>Repository: {repositoryName}</b></div><span className={`repository-match-status ${repositoryMatched ? "matched" : "unverified"}`}>{repositoryStatusLabel}</span></div>
-        {(repositoryEvidence?.branch || item.repository_branch || githubConnection.branch || repositoryEvidence?.commit_sha || item.repository_commit || githubConnection.commit_sha) && <p className="repository-evidence-meta">Branch: {repositoryEvidence?.branch || item.repository_branch || githubConnection.branch || "unknown"} · Commit: <code>{repositoryEvidence?.commit_sha || item.repository_commit || githubConnection.commit_sha || "not pinned"}</code></p>}
-        {repositoryEvidence?.static_artifact ? <p className="repository-evidence-meta">Static or compiled URL · context mapped to project and hosting configuration.</p> : repositoryEvidence?.route && <p className="repository-evidence-meta">Matched path: <code>{repositoryEvidence.route}</code></p>}
-        {repositoryEvidence?.files?.length ? <div className="repository-source-files">{repositoryEvidence.files.map((file) => <details key={file.path}><summary>{file.path} · lines {file.line_range}{file.truncated ? " · excerpt" : ""}</summary><pre>{file.snippet || file.lines.join("\n")}</pre></details>)}</div> : repositoryEvidence?.error ? <p className="repository-evidence-error" role="status">{repositoryEvidence.error}</p> : <p className="repository-evidence-meta">Numbered source excerpts are not loaded for this finding yet.</p>}
-        {!repositoryEvidence?.files?.length && githubConnection.status === "connected" && <button type="button" className="textbutton" disabled={repositoryEvidenceLoadingIds.includes(item.id)} onClick={() => void loadRepositoryEvidence(item)}>{repositoryEvidenceLoadingIds.includes(item.id) ? "Loading source…" : "Load code evidence"}</button>}
-        {!repositoryEvidence && githubConnection.status === "unverified" && <p className="repository-evidence-error">UNVERIFIED repository · this signed-in GitHub account could not verify access to the configured repository.</p>}
-        {!repositoryEvidence && githubConnection.status === "not_connected" && <p className="repository-evidence-error">No repository connection is stored for this account. Sign in again with GitHub to check repository access.</p>}
-        {repositoryEvidenceErrors[item.id] && <p className="repository-evidence-error" role="alert">{repositoryEvidenceErrors[item.id]}</p>}
-      </section>
-      {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-summary-head"><div className="eyebrow">AI EXPLANATION · {item.ai_analysis.provider}</div><div className="ai-summary-badges"><span className={severityChipClass(aiRiskLabel)}>{aiRiskLabel} risk</span><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>Evidence: {(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div></div><p className="ai-summary-copy">{ai?.explanation}</p><div className="ai-summary-impact"><b>Why this matters</b><p>{ai?.why_it_matters}</p></div>{ai?.root_cause?.summary && <p className="ai-root-cause"><b>Root cause:</b> {ai.root_cause.summary}</p>}{ai?.primary_recommendation && <div className="ai-primary-recommendation"><b>Groq’s primary recommendation</b><p>{ai.primary_recommendation.summary}</p>{ai.primary_recommendation.file_path && <code>{ai.primary_recommendation.file_path}</code>}{ai.primary_recommendation.code && <pre>{ai.primary_recommendation.code}</pre>}</div>}{Boolean(ai?.alternatives?.length) && <CompactDisclosure title="Other options and trade-offs">{ai?.alternatives?.map((alternative, index) => <div className="ai-alternative" key={index}><b>{alternative.option}</b><p>{alternative.trade_offs}</p>{alternative.steps.length > 0 && <ol>{alternative.steps.map((step, stepIndex) => <li key={stepIndex}>{step}</li>)}</ol>}</div>)}</CompactDisclosure>}{Boolean(ai?.limitations?.length) && <p className="repository-unverified-note"><b>Limitations:</b> {ai?.limitations?.join(" · ")}</p>}<CompactDisclosure title="Check and fix steps" hint="Step-by-step instructions and how to confirm the fix">{ai?.fix_status && <p className={`fix-status-note ${ai.fix_status === "NOT_VERIFIED" ? "not-verified" : ai.fix_status.toLowerCase()}`}><b>Fix status:</b> {ai.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : ai.fix_status}{ai.exact_file_path && ai.exact_file_path !== "UNVERIFIED" ? ` · ${ai.exact_file_path}` : ""}</p>}<div className="ai-detail-grid">{actionSection("How to check", ai?.investigation_steps)}{actionSection("Fix steps", ai?.fix_steps)}{actionSection("Check the fix", ai?.verification_steps)}</div>{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}</CompactDisclosure><CompactDisclosure title="More about this result" hint="Evidence and original ZAP report text"><div className="technical-copy"><p><b>Possible harm:</b> {ai?.possible_impact}</p><p><b>Why this risk level:</b> {ai?.reasoning}</p><p><b>What ZAP reported:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Affected details:</b> {ai?.affected_parameters?.join(", ")}</p>}<div className="evidence-section"><div className="eyebrow">ORIGINAL ZAP DESCRIPTION</div><p>{plainText(item.description) || "No description in the report."}</p><div className="eyebrow">ZAP'S SUGGESTED FIX</div><p>{plainText(item.remediation) || "No fix suggestion in the report."}</p><div className="eyebrow">EVIDENCE RECORDED</div><p>{item.evidence || "The report did not include extra evidence."}</p></div></div></CompactDisclosure><div className="ai-review-time">AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()} <button className="textbutton" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : `Review again with ${selectedAiProvider}`}</button></div></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI EXPLANATION</div><p>{aiRunningIds.includes(item.id) ? "AI is reviewing this issue…" : "No AI review yet. Choose when to spend a request."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Ask {selectedAiProvider} to review</button>}{Boolean(aiError) && <CompactDisclosure title="Why the AI could not answer"><p>{aiError}</p></CompactDisclosure>}</section>}
-      <CompactDisclosure title="Your note" hint="Optional"><label className="comment-label"><span className="sr-only">Your note</span><textarea rows={2} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Is the suggested fix correct?" /></label></CompactDisclosure>
-      <div className="decision-actions"><span className="ai-auto-status">{item.ai_analysis ? "Check the steps, then choose an answer." : aiRunningIds.includes(item.id) ? "AI is checking…" : "AI review not run"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Decide later</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Not an issue</button><button className="primary" disabled={!item.ai_analysis} title={!item.ai_analysis ? "Review with AI before confirming" : "Confirm after checking that the issue is real and the fix works"} onClick={() => void decideFinding(item, "confirmed")}>Confirm</button></div>
+    const scan = scans.find((candidate) => candidate.id === item.scan_id);
+    const findingTarget = scan ? targetFor(scan) : null;
+    const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown");
+    const severity = item.severity_override || ai?.suggested_severity || item.scanner_severity;
+    const context = item.repository_context;
+    const repositoryName = context?.repository_identity || item.repository_identity || githubConnection.repository_identity || "earljonas/contnental-gym";
+    const files = context?.files || [];
+    let affectedPath = "";
+    let affectedHost = "";
+    try { const parsedUrl = new URL(item.url); affectedPath = parsedUrl.pathname.toLowerCase(); affectedHost = parsedUrl.hostname.toLowerCase().replace(/\.$/, ""); } catch { /* Keep malformed historical URLs displayable. */ }
+    const staticAsset = Boolean(context?.static_artifact) || /\.(?:woff2?|ttf|otf|eot|js|mjs|css|png|svg|ico|map)$/i.test(affectedPath) || affectedPath.includes("/_next/static/");
+    const approvedHosts = [findingTarget?.url, ...(findingTarget?.approved_domains ?? [])].flatMap((value) => {
+      if (!value) return [];
+      try { return [new URL(value.includes("://") ? value : `https://${value}`).hostname.toLowerCase().replace(/\.$/, "")]; } catch { return []; }
+    });
+    const deploymentApproved = ["production", "preview"].includes(context?.deployment_environment || "") || Boolean(affectedHost && approvedHosts.includes(affectedHost));
+    const matched = ["matched", "partial", "verified"].includes((context?.repository_status || item.repository_status || "").toLowerCase()) || (staticAsset && deploymentApproved);
+    const statusLabel = staticAsset && deploymentApproved && !files.length ? "Approved static asset" : matched ? (context?.context_status === "PARTIAL" ? "Matched · partial context" : "Matched") : "UNVERIFIED repository";
+    const remediation = ai?.primary_recommendation?.summary || ai?.remediation || item.remediation;
+    const created = item.created_at ? new Date(item.created_at).toLocaleString() : "date unavailable";
+    const localMeta = findingActionMeta[item.id];
+    const snoozed = localMeta?.snoozed_until && new Date(localMeta.snoozed_until).getTime() > Date.now();
+    return <article className="panel finding-card finding-detail-clean" key={item.id}>
+      <header className="finding-detail-header"><div className="finding-detail-title"><span className="eyebrow">FINDING · {item.category}</span><h2>{item.title}</h2><div className="finding-detail-chips"><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span><span className="decision">{item.lifecycle_status || "Detected"}</span>{snoozed && <span className="decision">Snoozed</span>}</div><p>We found 1 issue · Last detected {created} · Uploaded by {uploader}</p><a className="finding-url" href={item.url} target="_blank" rel="noreferrer">{item.url}</a></div>{findingActionsMenu(item)}</header>
+      {localMeta?.task && <p className="finding-local-task"><b>Task:</b> {localMeta.task}</p>}
+      <div className="finding-detail-grid">
+        <div className="finding-detail-main">
+          <section className="panel finding-detail-section"><div className="eyebrow">TL;DR</div><p>{ai?.explanation || plainText(item.description) || "AI has not reviewed this finding yet. Use the review action when you are ready."}</p>{ai?.why_it_matters && <p>{ai.why_it_matters}</p>}{ai?.possible_impact && <p><b>Potential impact:</b> {ai.possible_impact}</p>}</section>
+          <section className="panel finding-detail-section"><div className="finding-detail-section-heading"><div><div className="eyebrow">HOW DO I FIX IT?</div><h3>{ai?.fix_status === "NO_FIX" ? "No fix recommended" : "Suggested remediation"}</h3></div><button type="button" className="primary" onClick={() => { setAutoFixView("autofix"); setAutoFixFindingId(item.id); }}>View AutoFix</button></div>{remediation ? <p>{remediation}</p> : <p>{ai ? "Groq did not return a fix for this finding." : "Ask Groq to review this finding for a tailored explanation and fix."}</p>}{!ai && !DEMO_MODE && <button type="button" className="secondary" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : "Ask Groq to review"}</button>}{ai?.fix_status && <small className="fix-status-note not-verified">AI suggestion · {ai.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : ai.fix_status}</small>}</section>
+          <section className="panel finding-detail-section"><div className="eyebrow">REPOSITORY CODE EVIDENCE</div><div className="repository-evidence-heading"><b>Repository: {repositoryName}</b><span className={`repository-match-status ${matched || (staticAsset && deploymentApproved) ? "matched" : "unverified"}`}>{statusLabel}</span></div>{(context?.branch || item.repository_branch || githubConnection.branch || context?.commit_sha || item.repository_commit) && <p className="repository-evidence-meta">Branch: {context?.branch || item.repository_branch || githubConnection.branch || "unknown"} · Commit: <code>{context?.commit_sha || item.repository_commit || githubConnection.commit_sha || "not pinned"}</code></p>}{staticAsset && deploymentApproved && !files.length ? <p className="repository-static-note">Static build asset served by the approved deployment. Cache and response-header behavior comes from hosting or framework configuration; there is no source file for this generated asset.</p> : context?.error && <p className="repository-evidence-error">{context.error}</p>}{files.length > 0 && <ol className="repository-numbered-evidence">{files.map((file) => <li key={file.path}><b>{file.path}:{file.line_range || `${file.start_line ?? 1}-${file.end_line ?? "?"}`}</b><pre>{file.snippet || file.lines.join("\n")}</pre></li>)}</ol>}{!files.length && !staticAsset && <p className="repository-evidence-meta">Numbered source excerpts are not loaded yet.</p>}{!files.length && githubConnection.status === "connected" && <button type="button" className="textbutton" disabled={repositoryEvidenceLoadingIds.includes(item.id)} onClick={() => void loadRepositoryEvidence(item)}>{repositoryEvidenceLoadingIds.includes(item.id) ? "Loading code evidence…" : "Load code evidence"}</button>}{repositoryEvidenceErrors[item.id] && <p className="repository-evidence-error" role="alert">{repositoryEvidenceErrors[item.id]}</p>}</section>
+        </div>
+        <aside className="finding-detail-side"><section className="panel finding-detail-section"><div className="finding-detail-section-heading"><div><div className="eyebrow">EVIDENCE</div><h3>Reported by ZAP</h3></div><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span></div><p>{item.evidence || plainText(item.description) || "The report contains no additional evidence text."}</p><small>{item.classification?.cwe ? `CWE ${String(item.classification.cwe)}` : item.category} · {item.scanner_severity} · {item.url}</small><div className="finding-evidence-actions"><button type="button" className="textbutton" onClick={() => void runFindingAction("View attack analysis", item)}>View attack analysis →</button><button type="button" className="textbutton" disabled={!item.fix_implemented_at} onClick={() => void runFindingAction("Retest", item)}>Retest</button></div></section><section className="panel finding-detail-section"><div className="eyebrow">ASSESSOR REVIEW</div><p>{item.assessor_comment || "Add a note about your verification."}</p><label className="comment-label"><span className="sr-only">Your note</span><textarea rows={3} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Is the finding real?" /></label><div className="finding-lifecycle">Lifecycle: {item.lifecycle_status || "Detected"}{item.retest_status === "passed" ? " · Retest passed" : item.retest_status === "failed" ? " · Retest failed" : ""}</div></section></aside>
+      </div>
+      <div className="decision-actions"><span className="ai-auto-status">{ai ? "AI suggestion · human decision required" : "AI review not run"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Decide later</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Not an issue</button><button className="primary" disabled={!ai} title={!ai ? "Run an AI review before confirming" : "Confirm after checking the evidence"} onClick={() => void decideFinding(item, "confirmed")}>Confirm</button></div>
     </article>;
   }
 
@@ -1528,7 +1655,7 @@ export default function Home() {
           <div className="stat-grid dashboard-stats">
             <article className="stat"><div>REPORTS <IconListDetails size={17} /></div><strong>{assessmentCounts.all}</strong></article>
             <article className="stat"><div>TO REVIEW <IconAlertTriangle size={17} /></div><strong>{findingsToReview}</strong></article>
-            <article className="stat"><div>CONFIRMED <IconCircleCheck size={17} /></div><strong>{confirmedFindings}</strong></article>
+            <article className="stat"><div>SOLVED <IconCircleCheck size={17} /></div><strong>{solvedFindings}</strong></article>
           </div>
           <div className="sectionrow assessment-toolbar"><div><h2>Recent reports</h2></div><button className="textbutton" onClick={() => setSection("Assessments")}>See all <IconChevronRight size={15} /></button></div>
           <div className="table-tools"><InputGroup className="table-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search websites or reports" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search websites or reports" /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}<span className="result-count">{filteredAssessments.length} reports</span></div>
@@ -1613,8 +1740,8 @@ export default function Home() {
         </>}
 
         {section === "Vulnerability Findings" && <>
-          <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>
-          {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
+          {!selectedFinding && <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>}
+          {!selectedFinding && (findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
           {!selectedFinding && openFindingsForFilter.length > 0 && (rankableFindings.length > 0 ? <section className="finding-priority-strip" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ~{topFindingPriority.estimated_minutes} min</p> : <p>Rank unique findings for this uploader.</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>Why this finding?</summary><p>{topFindingPriority.rationale}</p><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="secondary finding-priority-button" disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking…" : topPrioritizedFinding ? "Re-rank" : "Rank with Groq"}</button></div></section> : <div className="finding-priority-empty" role="status"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div><p>No unique findings to rank ({sharedOpenFindingsCount} shared).</p></div>)}
           {selectedFinding ? <><button className="back-link" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={16} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
             <div className="finding-table-heading"><div><h2>Findings</h2></div></div>
@@ -1624,18 +1751,18 @@ export default function Home() {
                 <thead><tr><th scope="col">Finding</th><th scope="col">Risk</th><th scope="col">Page or file</th><th scope="col">Review</th><th scope="col">Details</th></tr></thead>
                 <tbody>{paginatedFindings.map((item) => {
                   const suggestedSeverity = item.ai_analysis?.result.suggested_severity;
-                  const displaySeverity = suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : item.scanner_severity;
+                  const displaySeverity = item.severity_override || (suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : item.scanner_severity);
                   const displaySeverityText = displaySeverityLabel(displaySeverity);
                   const sourceScan = scans.find((scan) => scan.id === item.scan_id);
                   const owner = item.uploaded_by_surname || (sourceScan ? uploaderName(sourceScan) : "Unknown");
                   const ownerEmail = item.uploaded_by_email || sourceScan?.uploaded_by_email || (owner !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
                   const duplicates = workloadMatchesForFinding(item);
                   return <tr key={item.id}>
-                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small><small className="finding-owner" title={ownerEmail}>Uploaded by {owner}</small>{duplicates.length > 0 && <small className="finding-duplicate-row"><span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Shared</span><span>Also in: {duplicates.map((match) => `${match.surname} (${match.finding_count}) · ${match.state}`).join("; ")}</span></small>}</td>
+                    <td><b title={item.title}>{item.title}</b><small title={`${item.category}${Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}`}>{item.category}{Boolean(item.classification.cwe) ? ` · CWE ${String(item.classification.cwe)}` : ""}</small><small className="finding-owner" title={ownerEmail}>Uploaded by {owner}</small><small className="finding-owner">{item.repository_context?.files?.[0]?.path || item.ai_analysis?.result?.exact_file_path || "Source file not matched"}{(item.estimated_fix_minutes ?? item.ai_analysis?.result?.estimated_fix_minutes) ? ` · ~${item.estimated_fix_minutes ?? item.ai_analysis?.result?.estimated_fix_minutes} min` : ""}</small>{duplicates.length > 0 && <small className="finding-duplicate-row"><span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Shared</span><span>Also in: {duplicates.map((match) => `${match.surname} (${match.finding_count}) · ${match.state}`).join("; ")}</span></small>}</td>
                     <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td>
                     <td className="endpoint-cell" title={item.url}>{item.url}</td>
                     <td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td>
-                    <td><button className="table-action" onClick={() => setSelectedFindingId(item.id)}>Open</button></td>
+                    <td className="finding-row-actions"><button className="table-action" onClick={() => setSelectedFindingId(item.id)}>Open</button>{findingActionsMenu(item)}</td>
                   </tr>;
                 })}</tbody>
               </table>
@@ -1703,6 +1830,47 @@ export default function Home() {
         {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The report can still be imported and findings reviewed." : notice}</div>}
         <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setShowForm(false); if (setupImportOpen) setSetupImportOpen(false); }}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
       </form>
+    </div>}
+
+    {findingActionDialog && <div className="modal-backdrop finding-action-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFindingActionDialog(null); }}><form className="modal finding-action-dialog" role="dialog" aria-modal="true" aria-labelledby="finding-action-title" onSubmit={(event) => { event.preventDefault(); void submitFindingActionDialog(); }}><div className="modalhead"><div><div className="eyebrow">FINDING ACTION</div><h2 id="finding-action-title">{findingActionDialog.action}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setFindingActionDialog(null)}><IconX /></button></div><p className="formintro">{findingActionDialog.action === "Mark as solved" ? "Confirm that a person implemented the fix. The finding will still need a retest." : findingActionDialog.action === "Retest" ? "Record a human retest result. This does not run a scan." : findingActionDialog.action === "Add task" ? "This task is saved in this browser for your signed-in account." : findingActionDialog.action === "Snooze" ? "Hide the reminder temporarily on this browser." : "Change the assessor severity only; the original ZAP rating remains saved."}</p>{findingActionDialog.action === "Add task" && <label>Task<textarea autoFocus rows={3} value={findingActionDialog.value} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.value })} placeholder="What needs to be done?" /></label>}{findingActionDialog.action === "Snooze" && <label>Snooze for<select value={findingActionDialog.value} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.value })}><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option></select></label>}{findingActionDialog.action === "Adjust severity" && <label>Assessor severity<select value={findingActionDialog.value} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.value })}>{["Critical", "High", "Medium", "Low", "Informational"].map((risk) => <option key={risk}>{risk}</option>)}</select></label>}{findingActionDialog.action === "Mark as solved" && <label className="finding-action-attest"><input type="checkbox" checked={findingActionDialog.value === "confirmed"} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.checked ? "confirmed" : "" })} /> I verified that the fix has been implemented.</label>}{findingActionDialog.action === "Retest" && <><label>Retest result<select value={findingActionDialog.value} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.value })}><option value="passed">Passed</option><option value="failed">Failed</option></select></label><label>Notes (optional)<textarea rows={2} value={findingActionDialog.notes} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, notes: event.target.value })} placeholder="What did you verify?" /></label></>}<div className="modalactions"><button type="button" className="secondary" onClick={() => setFindingActionDialog(null)}>Cancel</button><button type="submit" className="primary" disabled={findingActionDialog.action === "Mark as solved" && findingActionDialog.value !== "confirmed"}>{findingActionDialog.action === "Add task" && !findingActionDialog.value.trim() ? "Save task" : findingActionDialog.action === "Snooze" ? "Snooze finding" : findingActionDialog.action === "Retest" ? "Save retest" : findingActionDialog.action === "Mark as solved" ? "Confirm fix implemented" : findingActionDialog.action === "Adjust severity" ? "Save severity" : "Save"}</button></div></form></div>}
+
+    {autoFixFinding && <div className="modal-backdrop autofix-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAutoFixFindingId(""); }}>
+      {(() => {
+        const analysis = autoFixFinding.ai_analysis?.result;
+        const context = autoFixFinding.repository_context;
+        const severity = analysis?.suggested_severity || autoFixFinding.scanner_severity;
+        const repositoryStatus = context?.repository_status || context?.status || autoFixFinding.repository_status || "UNVERIFIED repository";
+        const repositoryIsMatched = ["matched", "partial", "verified"].includes(repositoryStatus.toLowerCase());
+        const diff = analysis?.proposed_diff?.trim() || "";
+        const additions = diff.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++")).length;
+        const deletions = diff.split("\n").filter((line) => line.startsWith("-") && !line.startsWith("---")).length;
+        const filePath = analysis?.exact_file_path || analysis?.primary_recommendation?.file_path || "File not verified";
+        const copyCode = analysis?.copy_paste_code || analysis?.primary_recommendation?.code || "";
+        return <section className="modal autofix-dialog" role="dialog" aria-modal="true" aria-labelledby="autofix-title">
+          <header className="autofix-header"><div><div className="eyebrow">{autoFixView === "analysis" ? "ATTACK ANALYSIS" : "AUTOFIX PREVIEW"}</div><h2 id="autofix-title">{autoFixFinding.title}</h2><div className="autofix-meta"><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><span>{analysis?.evidence_assessment ? `Evidence: ${analysis.evidence_assessment.replaceAll("_", " ")}` : "Evidence not assessed"}</span><span className={`repository-match-status ${repositoryIsMatched ? "matched" : "unverified"}`}>{repositoryStatus}</span></div></div><button type="button" className="close" aria-label="Close" onClick={() => setAutoFixFindingId("")}><IconX /></button></header>
+          <nav className="autofix-tabs" aria-label="Finding analysis views"><button type="button" className={autoFixView === "analysis" ? "selected" : ""} onClick={() => setAutoFixView("analysis")}>Attack analysis</button><button type="button" className={autoFixView === "autofix" ? "selected" : ""} onClick={() => setAutoFixView("autofix")}>AutoFix preview</button></nav>
+          <div className="autofix-content">
+            {autoFixView === "analysis" ? <>
+              <section className="autofix-section"><h3>Summary</h3><p>{analysis?.explanation || "No AI summary is available."}</p></section>
+              <section className="autofix-section"><h3>Description</h3><p>{analysis?.root_cause?.summary || analysis?.evidence_reasoning || plainText(autoFixFinding.description) || "The supplied evidence does not establish a root cause."}</p></section>
+              <section className="autofix-section"><h3>Risk / attack path</h3><p>{analysis?.attack_path || "The supplied evidence does not establish an attack path."}</p><p className="muted">{analysis?.possible_impact || "Potential impact was not established from the available evidence."}</p></section>
+              <section className="autofix-section"><h3>Evidence</h3>
+                <article className="autofix-evidence"><b>1 · ZAP report · {autoFixFinding.url}</b><p>{autoFixFinding.evidence || "The uploaded report contains no additional evidence for this finding."}</p><small>{autoFixFinding.category} · {autoFixFinding.scanner_severity} · {analysis?.evidence_assessment || "Not assessed"}</small></article>
+                {(context?.files || []).map((file, index) => <article className="autofix-evidence" key={file.path}><b>{index + 2} · {file.path}:{file.line_range || `${file.start_line ?? 1}-${file.end_line ?? "?"}`}</b><pre>{file.snippet || file.lines.join("\n")}</pre></article>)}
+                {!context?.files?.length && <p className="muted">No numbered repository excerpts are loaded. Use “Load code evidence” on the finding to fetch them.</p>}
+                {context?.commit_sha && <small className="muted">{context.repository_identity} · {context.branch} · {context.commit_sha}</small>}
+              </section>
+              <section className="autofix-section"><h3>Remediation</h3><p>{analysis?.primary_recommendation?.summary || analysis?.remediation || autoFixFinding.remediation || "No grounded remediation is available."}</p>{analysis?.alternatives?.map((option, index) => <details key={index}><summary>{option.option}</summary><p>{option.trade_offs}</p></details>)}</section>
+              <section className="autofix-section"><h3>Verification</h3><p>{analysis?.verification?.steps?.join(" ") || analysis?.verification_step || "No verification step was returned."}</p>{analysis?.verification?.expected_result && <p><b>Expected:</b> {analysis.verification.expected_result}</p>}{analysis?.fix_status && <span className="fix-status-note not-verified">AI suggestion · {analysis.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : analysis.fix_status}</span>}</section>
+            </> : <>
+              <div className="autofix-patch-summary"><span className={`repository-match-status ${analysis ? "unverified" : "unverified"}`}>{analysis ? `AI suggestion · ${analysis.fix_status || "NOT VERIFIED"}` : "UNVERIFIED · no AI review"}</span><p>{analysis?.primary_recommendation?.summary || analysis?.explanation || "No patch summary was returned."}</p><b>{filePath}</b></div>
+              {diff ? <div className="autofix-diff"><div className="autofix-diff-head"><span>{filePath}</span><span className="diff-count"><i>+{additions}</i> <em>-{deletions}</em></span></div><UnifiedDiff text={diff} /></div> : <div className="autofix-no-diff"><b>{analysis ? "No grounded unified diff was returned." : "UNVERIFIED · AI review has not run."}</b><p>{analysis ? "Groq did not provide a source-grounded patch for this finding. The code below is only a suggestion and has not been applied." : "Run Groq review to request a finding-specific assessment. No code has been generated or applied."}</p>{copyCode ? <pre>{copyCode}</pre> : <p>{analysis?.fix_status === "NO_FIX" ? "NO_FIX · Groq returned no code fix." : "No code suggestion is available."}</p>}</div>}
+              {copyCode && <button type="button" className="secondary" onClick={() => void navigator.clipboard?.writeText(copyCode)}>Copy suggested code</button>}
+            </>}
+          </div>
+          <footer className="autofix-footer"><span>AI suggestions do not change the finding’s assessor status.</span><button type="button" className="secondary" onClick={() => setAutoFixFindingId("")}>Close</button></footer>
+        </section>;
+      })()}
     </div>}
 
     {deleteAuditTarget && <div className="modal-backdrop" role="presentation">

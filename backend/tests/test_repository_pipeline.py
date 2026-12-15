@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import httpx
 
-from app.main import groq_remediation_schema, validate_groq_remediation
+from app.main import GROQ_ESTIMATED_CHARS_PER_TOKEN, GROQ_MAX_INPUT_CHARS, build_groq_request_messages, groq_remediation_schema, validate_groq_remediation
 from app.target_repository import target_url_matches, _route_from_page, _route_matches, _resolve_import
 
 
@@ -74,6 +74,38 @@ class GroqSchemaTests(unittest.TestCase):
         self.assertEqual(parsed["template_text"], "extra model metadata")
         self.assertEqual(parsed["root_cause"], {"summary": "", "evidence": []})
         self.assertEqual(parsed["alternatives"], [])
+
+    def test_serialized_groq_request_stays_within_budget_and_keeps_only_relevant_sources(self):
+        zap = {
+            "alert_rule_name": "Missing Anti-clickjacking Header", "risk": "Medium", "confidence": "Medium",
+            "affected_url_endpoint": "https://contnental-gym.vercel.app/register", "method": "GET",
+            "parameter": "", "evidence": "", "zap_original_solution": "Use frame protection.", "cwe": "CWE-1021",
+            "description": "Missing clickjacking response protection.",
+        }
+        route_files = {f"app/register/part-{index}.tsx": (f"export const source{index} = true;\n" * 800) for index in range(5)}
+        target_context = {
+            "repository_identity": "earljonas/contnental-gym", "branch": "main", "source_commit": "a" * 40,
+            "repository_status": "Matched", "context_status": "MATCHED", "route": "/register",
+            "matching_source_files": route_files,
+            "config_deployment_files": {"vercel.json": '{"headers":[]}' * 300},
+            "middleware_and_header_files": {"middleware.ts": "export function middleware() {}\n" * 300},
+            "context_files": {**route_files, "vercel.json": '{"headers":[]}' * 300},
+            "live_response": {"status": "available", "url": zap["affected_url_endpoint"], "status_code": 200,
+                              "headers": {"x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'",
+                                          "set-cookie": "private=do-not-send", "server": "not-needed"}},
+        }
+        messages = build_groq_request_messages("Ground only the provided evidence.", zap, target_context)
+        serialized = __import__("json").dumps({"messages": messages}, ensure_ascii=False, separators=(",", ":"))
+        user = __import__("json").loads(messages[1]["content"])
+        sources = user["TARGET CONTEXT"]["source_files"]
+        matching = [item["path"] for item in sources if item["path"].startswith("app/register/")]
+        self.assertLessEqual(len(serialized), GROQ_MAX_INPUT_CHARS)
+        self.assertLessEqual((len(serialized) + GROQ_ESTIMATED_CHARS_PER_TOKEN - 1) // GROQ_ESTIMATED_CHARS_PER_TOKEN, 4_000)
+        self.assertLessEqual(len(matching), 2)
+        self.assertIn("live_response", user["TARGET CONTEXT"])
+        self.assertNotIn("set-cookie", serialized.lower())
+        self.assertNotIn("do-not-send", serialized)
+        self.assertEqual(user["ZAP FINDING JSON"]["alert_rule_name"], zap["alert_rule_name"])
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@ class SavedGroqAssessmentTests(unittest.TestCase):
 
         saved = self.session.get(Finding, self.finding.id)
         self.assertEqual(len(StubGroqClient.calls), 1)
-        self.assertEqual(StubGroqClient.calls[0][1]["json"]["max_completion_tokens"], 6000)
+        self.assertEqual(StubGroqClient.calls[0][1]["json"]["max_completion_tokens"], 4096)
         self.assertEqual(saved.ai_analysis["provider"], "Groq")
         self.assertEqual(saved.ai_analysis["result"]["explanation"], "This alert concerns the cache policy returned by the register route.")
         self.assertEqual(saved.ai_analysis["result"]["fix_status"], "NO_FIX")
