@@ -15,6 +15,8 @@ export type FindingAiReview = {
   explanation: string;
   whyItMatters?: string;
   fixStatus: string;
+  fixLayer?: string;
+  unverifiedReason?: string;
   fixSummary?: string;
   filePath?: string;
   code?: string;
@@ -63,16 +65,12 @@ export function FindingDetail({
 }) {
   // A saved assessment stays hidden until this user deliberately requests Groq review.
   const [requestedReview, setRequestedReview] = React.useState(false);
-  const [decision, setDecision] = React.useState<Decision | "">("");
   const [note, setNote] = React.useState(finding.assessorNote || "");
-  const [checked, setChecked] = React.useState<Record<number, boolean>>({});
   const reviewed = requestedReview && Boolean(finding.aiReview);
 
   React.useEffect(() => {
     setRequestedReview(false);
-    setDecision("");
     setNote(finding.assessorNote || "");
-    setChecked({});
   }, [finding.id, finding.assessorNote]);
 
   const headerFinding = /header|clickjack|frame-ancestors/i.test(`${finding.title} ${finding.summary}`);
@@ -98,17 +96,22 @@ export function FindingDetail({
     ];
 
   async function askGroq() {
-    setRequestedReview(false);
+    const alreadyReviewed = requestedReview;
     const succeeded = await onAskGroq();
-    if (succeeded) setRequestedReview(true);
+    if (succeeded || alreadyReviewed) setRequestedReview(true);
   }
 
-  function saveDecision() {
-    if (decision) onDecide?.(decision, note);
+  function saveDecision(value: Decision) {
+    onDecide?.(value, note);
   }
 
   const severity = finding.severity === "informational" ? "Informational" : finding.severity[0].toUpperCase() + finding.severity.slice(1);
   const repoMatched = /matched|partial/i.test(finding.repositoryStatus || "");
+  const fixStatusLabel = finding.aiReview?.fixStatus === "UNVERIFIED"
+    ? "AI suggestion · unverified proposal"
+    : finding.aiReview?.fixStatus === "NO_FIX"
+      ? "No fix recommended"
+      : "Evidence-supported proposal · not applied";
 
   return (
     <div className="finding-detail-component panel">
@@ -156,38 +159,33 @@ export function FindingDetail({
           </button>
           {reviewError && <p className="finding-detail-error" role="alert">{reviewError}</p>}
         </> : <>
-          <div className="finding-detail-ai-heading"><Sparkles size={17} /><div><h2>Groq review</h2><p>AI-generated assessment · review before changing anything</p></div></div>
+          <div className="finding-detail-ai-heading"><Sparkles size={17} /><div><h2>Groq review</h2><p>AI-generated assessment · review before changing anything</p></div><button type="button" className="secondary finding-review-again" disabled={isReviewing} onClick={() => void askGroq()}>{isReviewing ? "Reviewing…" : "Review again"}</button></div>
           <section><h3>What Groq found</h3><p>{finding.aiReview!.explanation}</p>{finding.aiReview!.whyItMatters && <p>{finding.aiReview!.whyItMatters}</p>}</section>
-          <section><h3>Suggested fix · {finding.aiReview!.fixStatus}</h3>
+          <section><h3>{fixStatusLabel}</h3>
             {finding.aiReview!.fixSummary && <p>{finding.aiReview!.fixSummary}</p>}
+            {finding.aiReview!.fixLayer && <p><b>Suggested area:</b> {finding.aiReview!.fixLayer}</p>}
             {finding.aiReview!.filePath && <p><b>File:</b> <code>{finding.aiReview!.filePath}</code></p>}
             {finding.aiReview!.fixInstructions.length > 0 && <ol className="finding-detail-steps">{finding.aiReview!.fixInstructions.map((step, index) => <li key={index}><span>{index + 1}</span>{step}</li>)}</ol>}
             {finding.aiReview!.code && <pre className="finding-detail-code">{finding.aiReview!.code}</pre>}
+            {finding.aiReview!.unverifiedReason && <p className="finding-detail-unverified">Still to verify: {finding.aiReview!.unverifiedReason}</p>}
           </section>
-          <section><h3>Human check before you decide</h3>
+          <section><h3>How to verify</h3>
             {finding.aiReview!.verificationSteps.length > 0
               ? <ol className="finding-detail-steps">{finding.aiReview!.verificationSteps.map((step, index) => <li key={index}><span>{index + 1}</span>{step}</li>)}</ol>
               : <p>Use the browser check above, then have a maintainer review any proposed code change before applying it.</p>}
             {finding.aiReview!.expectedResult && <p><b>Expected result:</b> {finding.aiReview!.expectedResult}</p>}
-            <ul className="finding-review-checklist">
-              {["Check that the repository and file match the finding.", "Ask a maintainer to review the change before applying it.", "Recheck the affected page after an approved change."].map((step, index) => <li key={index}>
-                <input type="checkbox" checked={Boolean(checked[index])} onChange={(event) => setChecked((current) => ({ ...current, [index]: event.target.checked }))} />{step}
-              </li>)}
-            </ul>
           </section>
         </>}
       </section>
 
       {onDecide && <aside className="finding-detail-decision">
         <h2>Your review decision</h2>
-        <label htmlFor={`finding-decision-${finding.id}`}>Decision</label>
-        <select id={`finding-decision-${finding.id}`} value={decision} onChange={(event) => setDecision(event.target.value as Decision | "")}>
-          <option value="">Choose a decision</option>
-          {(Object.keys(decisionLabels) as Decision[]).map((value) => <option key={value} value={value}>{decisionLabels[value]}</option>)}
-        </select>
         <label htmlFor={`finding-note-${finding.id}`}>What did you check?</label>
         <textarea id={`finding-note-${finding.id}`} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Write a short note about what you verified." rows={3} />
-        <button type="button" className="primary" disabled={!decision} onClick={saveDecision}><Check size={16} /> Save decision</button>
+        <div className="finding-detail-decision-actions">
+          <button type="button" className="primary" onClick={() => saveDecision("confirmed")}><Check size={16} /> Confirm</button>
+          <button type="button" className="secondary" onClick={() => saveDecision("false_positive")}>False positive</button>
+        </div>
       </aside>}
     </div>
   );

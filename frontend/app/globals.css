@@ -233,6 +233,8 @@
   :root[data-theme] .finding-detail-ai-heading { display: flex; align-items: center; gap: 10px; color: var(--accent); }
   :root[data-theme] .finding-detail-ai-heading h2 { margin: 0; }
   :root[data-theme] .finding-detail-ai-heading p { font-size: 11px; }
+  :root[data-theme] .finding-detail-ai-heading .finding-review-again { min-height: 36px; height: 36px; margin-left: auto; padding: 0 11px; font-size: 12px; }
+  :root[data-theme] .finding-detail-unverified { margin-top: 9px !important; padding: 9px 11px; border-left: 3px solid var(--warn); border-radius: var(--radius-control); background: var(--warn-soft); color: var(--warn) !important; }
   :root[data-theme] .finding-detail-ai > section + section { padding-top: 13px; border-top: 1px solid var(--border); }
   :root[data-theme] .finding-detail-ai > section h3 { margin-top: 0; }
   :root[data-theme] .finding-detail-error { color: var(--err) !important; }
@@ -241,10 +243,8 @@
   :root[data-theme] .finding-detail-decision select,
   :root[data-theme] .finding-detail-decision textarea { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface); color: var(--text); font: 13px/1.5 var(--font-sans); }
   :root[data-theme] .finding-detail-decision textarea { min-height: 75px; resize: vertical; }
-  :root[data-theme] .finding-detail-decision button { justify-self: start; min-height: 38px; display: inline-flex; align-items: center; gap: 7px; padding: 0 13px; border-radius: var(--radius-button); background: var(--btn-primary-bg); color: var(--btn-primary-text); }
-  :root[data-theme] .finding-review-checklist { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
-  :root[data-theme] .finding-review-checklist li { display: flex; align-items: flex-start; gap: 8px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
-  :root[data-theme] .finding-review-checklist input { margin-top: 3px; accent-color: var(--accent); }
+  :root[data-theme] .finding-detail-decision-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  :root[data-theme] .finding-detail-decision-actions button { min-height: 38px; display: inline-flex; align-items: center; gap: 7px; padding: 0 13px; border-radius: var(--radius-button); }
   :root[data-theme] .finding-spin { animation: finding-detail-spin 1s linear infinite; }
   @keyframes finding-detail-spin { to { transform: rotate(360deg); } }
   @media (max-width: 640px) {
@@ -253,5 +253,7 @@
     :root[data-theme] .finding-detail-section,
     :root[data-theme] .finding-detail-ai,
     :root[data-theme] .finding-detail-decision { padding: 13px; }
+    :root[data-theme] .finding-detail-ai-heading { align-items: flex-start; flex-wrap: wrap; }
+    :root[data-theme] .finding-detail-ai-heading .finding-review-again { margin-left: 0; }
   }
 }

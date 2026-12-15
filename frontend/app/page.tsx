@@ -152,6 +152,7 @@ type Finding = {
       explanation: string;
       why_it_matters: string;
       possible_impact: string;
+      target_layer?: string;
       suggested_severity: string;
       reasoning: string;
       validation_steps: string[];
@@ -1106,7 +1107,7 @@ export default function Home() {
       const data = await readApiJson(response);
       if (!response.ok) throw new Error(data.detail || "AI suggestions failed");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
-      await refreshActivity();
+      void refreshActivity();
       setNotice(`${data.ai_analysis?.provider ?? "AI suggestions"} is ready. Check the evidence and suggested fix before confirming the finding.`);
       return true;
     } catch (error) {
@@ -1635,8 +1636,14 @@ export default function Home() {
         explanation: plainText(analysis.explanation || ""),
         whyItMatters: plainText(analysis.why_it_matters || analysis.possible_impact || ""),
         fixStatus: analysis.fix_status || "UNVERIFIED",
+        fixLayer: analysis.target_layer || (analysis.fix_status === "UNVERIFIED" && !analysis.exact_file_path ? analysis.fix_steps?.[0]?.where || "" : ""),
+        unverifiedReason: analysis.fix_status === "UNVERIFIED" ? plainText(analysis.limitations?.[0] || "") : "",
         fixSummary: plainText(analysis.primary_recommendation?.summary || analysis.remediation || ""),
-        filePath: analysis.exact_file_path || analysis.primary_recommendation?.file_path || "",
+        filePath: analysis.exact_file_path && analysis.exact_file_path !== "UNVERIFIED"
+          ? analysis.exact_file_path
+          : analysis.primary_recommendation?.file_path && analysis.primary_recommendation.file_path !== "UNVERIFIED"
+            ? analysis.primary_recommendation.file_path
+            : "",
         code: analysis.copy_paste_code || analysis.primary_recommendation?.code || "",
         fixInstructions: [
           ...(analysis.primary_recommendation?.steps || []),
