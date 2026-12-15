@@ -6,24 +6,29 @@ import json
 import os
 import re
 from datetime import datetime, timezone
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "target_context", "repository.json")
 MAX_TREE_FILES = 240
-MAX_CONTEXT_FILES = 16
+MAX_CONTEXT_FILES = 32
 MAX_CONTEXT_FILE_BYTES = 32_000
 MAX_CONTEXT_TOTAL_CHARS = 72_000
 MAX_IMPORT_DEPTH = 2
 IGNORED_DIRS = {"node_modules", ".next", "dist", "build", "out", "coverage", ".git", ".turbo", "vendor"}
 SECRET_NAMES = {".env", ".env.local", ".env.production", ".npmrc", "credentials.json", "service-account.json"}
+LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "poetry.lock", "pipfile.lock", "cargo.lock", "composer.lock"}
+BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp4", ".mov", ".webm", ".mp3", ".wav", ".pdf", ".zip", ".gz", ".7z", ".tar", ".exe", ".dll", ".so", ".bin", ".wasm", ".jar", ".db", ".sqlite", ".psd", ".map"}
+MAX_TREE_DEPTH = 3
 
 def redact_repository_source(value: str) -> str:
     """Redact common secret assignments and credentials in source before it reaches Groq."""
-    value = re.sub(r"(?im)^\s*([A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|CLIENT_SECRET|PASSWORD|PRIVATE_KEY|SECRET)[A-Z0-9_]*)\s*[:=]\s*[^\r\n]+", r"\1=[REDACTED]", value)
+    value = re.sub(r"(?im)^\s*([A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|TOKEN|CLIENT_SECRET|PASSWORD|PRIVATE_KEY|SECRET)[A-Z0-9_]*)\s*[:=]\s*[^\r\n]+", r"\1=[REDACTED]", value)
     value = re.sub(r"(?i)gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}", "[REDACTED_GITHUB_TOKEN]", value)
+    value = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{16,}", r"\1[REDACTED_TOKEN]", value)
+    value = re.sub(r"(?i)\bsk-[A-Za-z0-9_-]{16,}", "[REDACTED_API_KEY]", value)
     value = re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", "[REDACTED_PRIVATE_KEY]", value)
     value = re.sub(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", "[REDACTED_EMAIL]", value, flags=re.I)
     return value
@@ -116,13 +121,16 @@ def _route_from_page(path: str) -> str | None:
     normalized = path.removeprefix("src/")
     if normalized.startswith("app/") and re.search(r"(?:^|/)(?:page|route)\.(?:tsx?|jsx?)$", normalized):
         parts = normalized.split("/")[:-1]
-        visible = [part for part in parts[1:] if not (part.startswith("(") and part.endswith(")"))]
+        visible = [re.sub(r"^\(\.{1,3}\)", "", part) for part in parts[1:]
+                   if not (part.startswith("(") and part.endswith(")")) and not part.startswith("@")]
         route = "/" + "/".join(visible)
         return route.rstrip("/") or "/"
     if normalized.startswith("pages/") and re.search(r"\.(?:tsx?|jsx?)$", normalized):
         relative = re.sub(r"\.(?:tsx?|jsx?)$", "", normalized[len("pages/"):])
-        if relative == "_app" or relative == "_document" or relative.startswith("api/"):
+        if relative in {"_app", "_document", "_error"}:
             return None
+        if relative.startswith("api/"):
+            return "/api/" + "/".join(part for part in relative[len("api/"):].split("/") if part != "index")
         visible = [part for part in relative.split("/") if part != "index"]
         return "/" + "/".join(visible)
     return None
@@ -131,9 +139,50 @@ def _route_from_page(path: str) -> str | None:
 def _route_matches(template: str, endpoint: str) -> bool:
     left = [part for part in template.strip("/").split("/") if part]
     right = [part for part in endpoint.strip("/").split("/") if part]
-    if len(left) != len(right):
+    index = 0
+    for part in left:
+        if part.startswith("[[...") and part.endswith("]]" ):
+            return True
+        if part.startswith("[...") and part.endswith("]"):
+            return index < len(right)
+        if index >= len(right) or (not (part.startswith("[") and part.endswith("]")) and part != right[index]):
+            return False
+        index += 1
+    return index == len(right)
+
+
+def _is_lockfile(path: str) -> bool:
+    return os.path.basename(path).casefold() in LOCKFILES
+
+
+def _is_context_text_file(path: str) -> bool:
+    if _ignored_repo_path(path) or _is_lockfile(path):
         return False
-    return all((a.startswith("[") and a.endswith("]")) or a == b for a, b in zip(left, right))
+    suffix = os.path.splitext(path)[1].casefold()
+    return suffix not in BINARY_SUFFIXES
+
+
+def _is_static_artifact(path: str) -> bool:
+    normalized = path.casefold()
+    suffix = os.path.splitext(normalized)[1]
+    return "/_next/static/" in normalized or suffix in {".js", ".mjs", ".cjs", ".css", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".png", ".jpg", ".jpeg", ".svg", ".ico", ".map"}
+
+
+def _number_source(source: str) -> str:
+    return "\n".join(f"{number}: {line}" for number, line in enumerate(source.splitlines(), 1))
+
+
+def _candidate_priority(path: str, route_paths: set[str], config_paths: set[str], middleware_paths: set[str]) -> tuple[int, int, str]:
+    if path in route_paths:
+        return (0, path.count("/"), path)
+    if path in middleware_paths:
+        return (1, path.count("/"), path)
+    if path in config_paths:
+        return (2, path.count("/"), path)
+    normalized = path.casefold()
+    if any(token in normalized for token in ("layout.", "_app.", "_document.", "auth", "session", "server", "api/", "routing", "route-config", "global.css")):
+        return (3, path.count("/"), path)
+    return (4, path.count("/"), path)
 
 
 def _resolve_import(import_name: str, importer: str, paths: set[str]) -> str | None:
@@ -183,13 +232,13 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
     expected_identity = f"{owner}/{name}".casefold()
     metadata["repository_identity"] = expected_identity
     if not github_token:
-        return {**metadata, "context_status": "UNVERIFIED", "matching_source_found": False,
+        return {**metadata, "repository_status": "UNVERIFIED repository", "context_status": "UNVERIFIED", "matching_source_found": False,
                 "context_error": "Connect a GitHub account with access to the configured repository before requesting source evidence."}
     if branch and branch != configured_branch:
-        return {**metadata, "context_status": "UNVERIFIED", "matching_source_found": False,
+        return {**metadata, "repository_status": "UNVERIFIED repository", "context_status": "UNVERIFIED", "matching_source_found": False,
                 "context_error": "The connected GitHub branch does not match the configured Contnental branch."}
     if pinned_commit_sha and (len(pinned_commit_sha) != 40 or any(char not in "0123456789abcdefABCDEF" for char in pinned_commit_sha)):
-        return {**metadata, "context_status": "UNVERIFIED", "matching_source_found": False,
+        return {**metadata, "repository_status": "UNVERIFIED repository", "context_status": "UNVERIFIED", "matching_source_found": False,
                 "context_error": "The saved GitHub commit SHA is invalid; reconnect GitHub to refresh the repository binding."}
     from .github_oauth import github_headers
     headers = github_headers(github_token)
@@ -217,34 +266,41 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
             tree_response = await client.get(f"{api_base}/git/trees/{commit}", params={"recursive": "1"})
             tree_response.raise_for_status()
             tree_data = tree_response.json()
-            entries = [item for item in tree_data.get("tree", []) if item.get("type") == "blob" and isinstance(item.get("path"), str)
-                       and not _ignored_repo_path(item["path"])]
-            if tree_data.get("truncated") or len(entries) > 20_000:
+            all_entries = [item for item in tree_data.get("tree", []) if item.get("type") == "blob" and isinstance(item.get("path"), str)
+                           and _is_context_text_file(item["path"])]
+            if tree_data.get("truncated") or len(all_entries) > 20_000:
                 raise ValueError("The repository tree exceeds the supported context limit.")
+            entries = all_entries
             paths = {item["path"] for item in entries}
-            endpoint_path = host_and_path[1]
-            pages = [(route, path) for path in paths if (route := _route_from_page(path)) is not None and _route_matches(route, endpoint_path)]
-            pages.sort(key=lambda item: (sum(not (p.startswith("[") and p.endswith("]")) for p in item[0].split("/")), len(item[1])), reverse=True)
-            if not pages:
-                return {**metadata, "source_commit": commit, "context_status": "PARTIAL", "route": endpoint_path,
-                        "matching_source_found": False, "context_error": "No route source in the bound repository matches this endpoint."}
-            selected_route, page_file = pages[0]
-            route_dir = os.path.dirname(page_file)
-            route_files = {page_file}
-            for path in paths:
-                if os.path.dirname(path) == route_dir and path.endswith((".ts", ".tsx", ".js", ".jsx")) and os.path.basename(path) not in {"page.tsx", "page.ts", "route.ts", "route.tsx"}:
-                    route_files.add(path)
-            fixed_candidates = {
-                "package.json", "vercel.json", "next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs",
-                "vite.config.js", "vite.config.ts", "vite.config.mjs", "vite.config.cjs", "middleware.ts", "middleware.js",
-                "README.md", "AGENTS.md", "ARCHITECTURE.md", "SECURITY.md",
-            }
-            root_files = fixed_candidates & paths
-            middlewares = {path for path in paths if os.path.basename(path) in {"middleware.ts", "middleware.js", "middleware.mjs", "middleware.tsx"}}
-            important = route_files | root_files | middlewares
-            if len(important) > MAX_CONTEXT_FILES:
-                ordered = [page_file, *sorted(route_files - {page_file}), *sorted(middlewares), *sorted(root_files)]
-                important = set(ordered[:MAX_CONTEXT_FILES])
+            endpoint_path = unquote(host_and_path[1]).split("?", 1)[0]
+            endpoint_path = "/" + endpoint_path.strip("/") if endpoint_path.strip("/") else "/"
+            static_artifact = _is_static_artifact(endpoint_path)
+            route_candidates = [] if static_artifact else [
+                (route, path) for path in paths
+                if (route := _route_from_page(path)) is not None and _route_matches(route, endpoint_path)
+            ]
+            route_candidates.sort(key=lambda item: (
+                sum(part.startswith("[") for part in item[0].split("/")),
+                -len(item[0]), item[1],
+            ))
+            selected_route = route_candidates[0][0] if route_candidates else ""
+            route_files = {path for route, path in route_candidates if route == selected_route}
+            fixed_names = {"package.json", "tsconfig.json", "vercel.json", "README.md", "AGENTS.md", "ARCHITECTURE.md", "SECURITY.md"}
+            config_paths = {path for path in paths if os.path.basename(path) in fixed_names or
+                            re.fullmatch(r"(?:next|vite)\.config\.[^/]+", os.path.basename(path))}
+            middleware_paths = {path for path in paths if os.path.basename(path).startswith(("middleware.", "proxy."))}
+            global_sources = {path for path in paths if
+                              os.path.basename(path) in {"layout.tsx", "layout.ts", "layout.jsx", "layout.js", "_app.tsx", "_app.js", "_document.tsx", "_document.js", "globals.css", "global.css"}
+                              or any(part.casefold() in {"auth", "authentication", "session", "server", "api"} for part in path.split("/"))}
+            # Co-located route modules often implement the actual request handling.
+            for route, path in route_candidates:
+                if route == selected_route:
+                    route_dir = os.path.dirname(path)
+                    route_files.update(candidate for candidate in paths if os.path.dirname(candidate) == route_dir
+                                       and os.path.splitext(candidate)[1].casefold() in {".ts", ".tsx", ".js", ".jsx"})
+            important = set(route_files | config_paths | middleware_paths | global_sources)
+            priority = sorted(important, key=lambda path: _candidate_priority(path, route_files, config_paths, middleware_paths))
+            important = set(priority[:MAX_CONTEXT_FILES])
 
             file_entries = {item["path"]: item for item in entries}
             sources: dict[str, str] = {}
@@ -291,37 +347,62 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
                 if not frontier:
                     break
 
+            priority.extend(sorted(set(sources) - set(priority)))
+
             total_chars = 0
             bounded_sources = {}
-            for path, source in sources.items():
+            for path in priority:
+                if path not in sources:
+                    continue
+                source = sources[path]
                 remaining = MAX_CONTEXT_TOTAL_CHARS - total_chars
                 if remaining <= 0:
                     break
                 bounded_sources[path] = source[:remaining]
                 total_chars += len(bounded_sources[path])
 
-            tree_top = sorted(path + ("/" if any(p.startswith(path + "/") for p in paths) else "")
-                              for path in paths if path.count("/") <= 3 and not _ignored_repo_path(path))
-            def section(prefixes: tuple[str, ...], exact: set[str] | None = None) -> dict:
-                return {path: content for path, content in bounded_sources.items()
-                        if (exact is not None and path in exact) or path.startswith(prefixes)}
-            config_files = {path: bounded_sources[path] for path in fixed_candidates if path in bounded_sources and path in root_files}
-            guides = {path: bounded_sources[path] for path in ("README.md", "AGENTS.md", "ARCHITECTURE.md", "SECURITY.md") if path in bounded_sources}
-            header_files = {path: content for path, content in bounded_sources.items() if os.path.basename(path).startswith("middleware.") or path in {"next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs", "vercel.json"}}
-            numbered_route_files = {
-                path: "\n".join(f"{line_number}: {line}" for line_number, line in enumerate(content.splitlines(), 1))
-                for path, content in bounded_sources.items() if path in route_files
-            }
+            tree_set = set()
+            for path in paths:
+                parts = path.split("/")
+                if len(parts) <= MAX_TREE_DEPTH:
+                    tree_set.add(path)
+                else:
+                    tree_set.add("/".join(parts[:MAX_TREE_DEPTH]) + "/")
+            tree_candidates = sorted(tree_set)
+            tree_top = tree_candidates[:MAX_TREE_FILES]
+            tree_top_truncated = len(tree_candidates) > len(tree_top)
+            numbered_sources = {path: _number_source(content) for path, content in bounded_sources.items()}
+            config_files = {path: numbered_sources[path] for path in config_paths if path in numbered_sources}
+            guides = {path: numbered_sources[path] for path in config_paths if os.path.basename(path) in {"README.md", "AGENTS.md", "ARCHITECTURE.md", "SECURITY.md"} and path in numbered_sources}
+            header_files = {path: numbered_sources[path] for path in middleware_paths | {path for path in config_paths if os.path.basename(path).startswith(("next.config.", "vite.config.")) or os.path.basename(path) == "vercel.json"} if path in numbered_sources}
+            numbered_route_files = {path: numbered_sources[path] for path in route_files if path in numbered_sources}
+            shared_source_files = {path: numbered_sources[path] for path in global_sources if path in numbered_sources and path not in route_files}
+            context_supports_fix = bool(route_files & bounded_sources.keys()) or bool(header_files) or bool(config_files)
+            route_source_found = bool(route_files & bounded_sources.keys())
+            status = "MATCHED" if route_source_found else "PARTIAL"
+            context_error = "" if route_source_found else (
+                "Static artifact URL mapped to project configuration and shared sources; no source file has the emitted asset filename."
+                if static_artifact else "No direct route source matched this path; project-wide configuration and shared source context were collected."
+            )
             return {
-                **metadata, "source_commit": commit, "context_status": "MATCHED", "repository_status": "Matched",
-                "matching_source_found": True, "route": selected_route, "tree_top_levels": tree_top,
+                **metadata, "source_commit": commit, "context_status": status, "repository_status": "Matched",
+                "context_supports_fix": context_supports_fix, "matching_source_found": route_source_found,
+                "static_artifact": static_artifact, "route": selected_route or endpoint_path,
+                "tree_top_levels": tree_top, "tree_truncated": tree_top_truncated,
                 "config_deployment_files": config_files, "repo_guides": guides,
                 "matching_source_files": numbered_route_files,
-                "related_import_files": {path: content for path, content in bounded_sources.items() if path not in route_files and path not in root_files and path not in middlewares},
+                "shared_source_files": shared_source_files,
+                "related_import_files": {path: numbered_sources[path] for path in numbered_sources if path not in route_files and path not in global_sources and path not in config_paths and path not in middleware_paths},
                 "middleware_and_header_files": header_files,
+                "context_files": numbered_sources,
+                "context_budget": {"max_files": MAX_CONTEXT_FILES, "files_included": len(numbered_sources),
+                                   "max_file_bytes": MAX_CONTEXT_FILE_BYTES, "max_total_chars": MAX_CONTEXT_TOTAL_CHARS,
+                                   "chars_included": total_chars, "import_depth": MAX_IMPORT_DEPTH,
+                                   "context_truncated": len(priority) > len(numbered_sources) or total_chars >= MAX_CONTEXT_TOTAL_CHARS},
+                "context_error": context_error,
             }
     except (httpx.HTTPError, KeyError, TypeError, ValueError, json.JSONDecodeError, PermissionError) as exc:
-        return {**metadata, "context_status": "UNVERIFIED", "matching_source_found": False,
+        return {**metadata, "repository_status": "UNVERIFIED repository", "context_status": "UNVERIFIED", "matching_source_found": False,
                 "context_error": f"GitHub source context could not be retrieved ({type(exc).__name__})."}
 
 

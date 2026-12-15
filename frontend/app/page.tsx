@@ -91,14 +91,16 @@ type RegisteredTarget = {
 };
 type RepositoryContext = {
   status: string;
-  repository_status: string;
-  repository_identity: string;
-  branch: string;
-  commit_sha: string;
-  route: string;
-  files: { path: string; lines: string[]; truncated: boolean }[];
-  error: string;
-  scan_timestamp: string;
+  repository_status?: string;
+  repository_identity?: string;
+  branch?: string;
+  commit_sha?: string;
+  route?: string;
+  files?: { path: string; start_line?: number; end_line?: number; line_range?: string; snippet?: string; lines: string[]; truncated: boolean }[];
+  static_artifact?: boolean;
+  context_budget?: Record<string, number | boolean>;
+  error?: string;
+  scan_timestamp?: string;
 };
 type Finding = {
   id: string;
@@ -1480,8 +1482,9 @@ export default function Home() {
     const findingUploaderEmail = item.uploaded_by_email || findingScan?.uploaded_by_email || (findingUploader !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
     const duplicateUploaders = workloadMatchesForFinding(item);
     const repositoryEvidence = item.repository_context;
-    const repositoryStatus = repositoryEvidence?.status || item.repository_context_status || "UNVERIFIED";
-    const repositoryMatched = repositoryStatus === "MATCHED";
+    const repositoryStatus = repositoryEvidence?.repository_status || item.repository_status || "UNVERIFIED repository";
+    const repositoryMatched = repositoryStatus === "Matched";
+    const repositoryStatusLabel = repositoryMatched ? repositoryEvidence?.status === "PARTIAL" ? "Matched · partial context" : "Matched" : "UNVERIFIED repository";
     const repositoryName = repositoryEvidence?.repository_identity || item.repository_identity || "earljonas/contnental-gym";
     return <article className="panel finding-card" key={item.id}>
       <div className="finding-head"><div><span className="eyebrow">ISSUE FROM REPORT · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></div>
@@ -1489,11 +1492,11 @@ export default function Home() {
       {duplicateUploaders.length > 0 && <p className="finding-duplicate-detail"><span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Shared</span> Same ZAP finding also in: {duplicateUploaders.map((match) => `${match.surname} (${match.finding_count} findings) · ${match.state}`).join("; ")}</p>}
       <p className="finding-url">{item.url}</p>
       <section className="repository-evidence-card" aria-label="Repository code evidence">
-        <div className="repository-evidence-heading"><div><span className="eyebrow">REPOSITORY CODE EVIDENCE</span><b>Repository: {repositoryName}</b></div><span className={`repository-match-status ${repositoryMatched ? "matched" : "unverified"}`}>{repositoryMatched ? "Matched" : "UNVERIFIED repository"}</span></div>
+        <div className="repository-evidence-heading"><div><span className="eyebrow">REPOSITORY CODE EVIDENCE</span><b>Repository: {repositoryName}</b></div><span className={`repository-match-status ${repositoryMatched ? "matched" : "unverified"}`}>{repositoryStatusLabel}</span></div>
         {(repositoryEvidence?.branch || item.repository_branch || repositoryEvidence?.commit_sha || item.repository_commit) && <p className="repository-evidence-meta">Branch: {repositoryEvidence?.branch || item.repository_branch || "unknown"} · Commit: <code>{repositoryEvidence?.commit_sha || item.repository_commit || "not pinned"}</code></p>}
-        {repositoryEvidence?.route && <p className="repository-evidence-meta">Matched route: <code>{repositoryEvidence.route}</code></p>}
-        {repositoryEvidence?.files?.length ? <div className="repository-source-files">{repositoryEvidence.files.map((file) => <details key={file.path}><summary>{file.path}{file.truncated ? " · excerpt" : ""}</summary><pre>{file.lines.join("\n")}</pre></details>)}</div> : repositoryEvidence?.error ? <p className="repository-evidence-error" role="status">{repositoryEvidence.error}</p> : <p className="repository-evidence-meta">Numbered source excerpts are not loaded for this finding yet.</p>}
-        {(!repositoryMatched || !repositoryEvidence?.files?.length) && githubConnection.status === "connected" && <button type="button" className="textbutton" disabled={repositoryEvidenceLoadingIds.includes(item.id)} onClick={() => void loadRepositoryEvidence(item)}>{repositoryEvidenceLoadingIds.includes(item.id) ? "Loading source…" : "Load code evidence"}</button>}
+        {repositoryEvidence?.static_artifact ? <p className="repository-evidence-meta">Static or compiled URL · context mapped to project and hosting configuration.</p> : repositoryEvidence?.route && <p className="repository-evidence-meta">Matched path: <code>{repositoryEvidence.route}</code></p>}
+        {repositoryEvidence?.files?.length ? <div className="repository-source-files">{repositoryEvidence.files.map((file) => <details key={file.path}><summary>{file.path} · lines {file.line_range}{file.truncated ? " · excerpt" : ""}</summary><pre>{file.snippet || file.lines.join("\n")}</pre></details>)}</div> : repositoryEvidence?.error ? <p className="repository-evidence-error" role="status">{repositoryEvidence.error}</p> : <p className="repository-evidence-meta">Numbered source excerpts are not loaded for this finding yet.</p>}
+        {!repositoryEvidence?.files?.length && githubConnection.status === "connected" && <button type="button" className="textbutton" disabled={repositoryEvidenceLoadingIds.includes(item.id)} onClick={() => void loadRepositoryEvidence(item)}>{repositoryEvidenceLoadingIds.includes(item.id) ? "Loading source…" : "Load code evidence"}</button>}
         {!repositoryEvidence && githubConnection.status !== "connected" && <p className="repository-evidence-error">Connect GitHub with access to the configured repository to load numbered source excerpts.</p>}
         {repositoryEvidenceErrors[item.id] && <p className="repository-evidence-error" role="alert">{repositoryEvidenceErrors[item.id]}</p>}
       </section>
