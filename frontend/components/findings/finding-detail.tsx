@@ -48,6 +48,7 @@ export type Finding = {
   branch?: string;
   commit?: string;
   repositoryStatus?: string;
+  repositoryNote?: string;
   excerpts: FindingExcerpt[];
   aiReview?: FindingAiReview;
   reviewSections?: Partial<Record<"explain" | "check" | "fix", FindingReviewSection>>;
@@ -136,6 +137,7 @@ export function FindingDetail({
           <pre>{excerpt.snippet}</pre>
         </li>)}</ol>
       </details>}
+      {finding.excerpts.length === 0 && finding.repositoryNote && <p className="finding-detail-repo-note">{finding.repositoryNote}</p>}
 
       <section className="finding-detail-ai" aria-live="polite">
         <div className="finding-detail-ai-heading"><Sparkles size={17} /><div><h2>Groq review</h2><p>Choose a focused review. Each request uses only the evidence that section needs.</p></div></div>
@@ -149,6 +151,7 @@ export function FindingDetail({
               </button>
             </div>
             {active && <div className="finding-groq-result"><p>{active.summary}</p>
+              <p className="finding-detail-ai-disclaimer">AI-generated guidance · review against the evidence before acting.</p>
               {active.steps.length > 0 && <ol className="finding-detail-steps">{active.steps.map((step, index) => <li key={index}><span>{index + 1}</span>{step}</li>)}</ol>}
               {active.expectedResult && <p><b>What to look for:</b> {active.expectedResult}</p>}
               {active.proposalStatus && action.key === "fix" && <p><b>Proposal:</b> {active.proposalStatus === "supported" ? "Evidence supported; still requires human review" : active.proposalStatus === "no_fix" ? "No change recommended" : "AI suggestion · unverified proposal"}</p>}

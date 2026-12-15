@@ -402,9 +402,14 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
             route_source_found = bool(route_files & bounded_sources.keys())
             status = "MATCHED" if route_source_found else "PARTIAL"
             context_error = "" if route_source_found else (
-                "Static artifact URL mapped to project configuration and shared sources; no source file has the emitted asset filename."
-                if static_artifact else "No direct route source matched this path; project-wide configuration and shared source context were collected."
+                "This URL is a generated static asset, so there is no application source file with this asset filename."
+                if static_artifact else "No direct route/page source matched this URL."
             )
+            if not route_source_found:
+                if numbered_sources:
+                    context_error += " Related repository configuration/shared files were fetched and are listed in the context."
+                else:
+                    context_error += " No relevant text configuration or source files could be fetched from the pinned repository tree; the behavior may be controlled outside the application repository."
             return {
                 **metadata, "source_commit": commit, "context_status": status, "repository_status": "Matched",
                 "context_supports_fix": context_supports_fix, "matching_source_found": route_source_found,

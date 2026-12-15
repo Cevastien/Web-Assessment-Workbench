@@ -1615,6 +1615,7 @@ export default function Home() {
       branch: repositoryBranch,
       commit: repositoryCommit,
       repositoryStatus,
+      repositoryNote: context?.error || (context?.status === "PARTIAL" ? "No matching application source excerpt was found. Related repository configuration may still be available; the behavior may also be controlled outside the application repository." : ""),
       excerpts: (context?.files || []).slice(0, 3).map((file) => {
         const startLine = file.start_line ?? 1;
         const lines = (file.snippet?.split("\n") || file.lines || []).slice(0, 8);
