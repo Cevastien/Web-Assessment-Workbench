@@ -1484,7 +1484,7 @@ def scrub_vercel_dashboard_headers_claims(value):
 def groq_remediation_schema() -> dict:
     """Compact response contract; Groq supplies finding-specific content."""
     string = {"type": "string"}
-    string_list = {"type": "array", "items": string}
+    string_list = {"anyOf": [{"type": "array", "items": string}, string]}
     properties = {
         "explanation": string, "why_it_matters": string, "possible_impact": string,
         "evidence_assessment": string, "evidence_reasoning": string, "suggested_severity": string,
@@ -1633,6 +1633,11 @@ def validate_groq_remediation(value: object) -> dict:
         if not result[key].strip():
             raise ValueError(f"Groq returned an empty core assessment field: {key}")
     for key in list_fields:
+        # Groq sometimes serializes a single generated instruction as text rather
+        # than a one-item JSON array. Preserve its wording and normalize the shape;
+        # do not replace it with canned guidance.
+        if isinstance(result.get(key), str):
+            result[key] = [result[key]] if result[key].strip() else []
         if key in result and (not isinstance(result[key], list) or not all(isinstance(item, str) for item in result[key])):
             raise ValueError(f"The AI response field {key} must be a list of text")
         result.setdefault(key, [])
@@ -2073,7 +2078,11 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
     except HTTPException:
         raise
     except (KeyError, ValueError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=502, detail="The model returned an unreadable response. No analysis was saved.") from exc
+        reason = redact_sensitive_text(str(exc), limit=400).strip() or type(exc).__name__
+        raise HTTPException(
+            status_code=502,
+            detail=f"Groq response processing failed ({type(exc).__name__}): {reason}. No analysis was saved.",
+        ) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Could not reach the AI model ({type(exc).__name__}).") from exc
 
