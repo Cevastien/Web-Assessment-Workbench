@@ -127,7 +127,7 @@ export function FindingDetail({
       <section className="finding-detail-section">
         <h2>Finding summary</h2>
         <p>{finding.summary || "The uploaded ZAP report did not include a description for this finding."}</p>
-        <p>Generate a finding-specific check or explanation below. Groq will use this ZAP report, current response headers, and matched repository evidence.</p>
+        <p>Ask Groq for a finding-specific explanation, browser check, or fix proposal. Each action uses only the report evidence it needs; repository context is included for fix guidance when available.</p>
       </section>
 
       {finding.excerpts.length > 0 && <details className="finding-detail-evidence">
