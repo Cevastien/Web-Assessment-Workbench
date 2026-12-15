@@ -5,8 +5,8 @@
     "repository": "contnental-gym",
     "branch": "main"
   },
-  "production_domain": "contnental-gym.vercel.app",
-  "approved_domains": ["contnental-gym.vercel.app"],
+  "production_domain": "contnental-fitness-gym-iota.vercel.app",
+  "approved_domains": ["contnental-fitness-gym-iota.vercel.app"],
   "deployment_environment": "production",
   "testing_boundaries": [
     "Only HTTPS routes on the explicitly approved Contnental deployment domains.",

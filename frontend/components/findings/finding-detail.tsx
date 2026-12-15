@@ -25,6 +25,18 @@ export type FindingAiReview = {
   expectedResult?: string;
 };
 
+export type FindingReviewSection = {
+  summary: string;
+  steps: string[];
+  citations: string[];
+  expectedResult?: string;
+  unverifiedReason?: string;
+  proposalStatus?: string;
+  filePath?: string;
+  code?: string;
+  diff?: string;
+};
+
 export type Finding = {
   id: string;
   title: string;
@@ -38,6 +50,7 @@ export type Finding = {
   repositoryStatus?: string;
   excerpts: FindingExcerpt[];
   aiReview?: FindingAiReview;
+  reviewSections?: Partial<Record<"explain" | "check" | "fix", FindingReviewSection>>;
   assessorNote?: string;
 };
 
@@ -50,55 +63,31 @@ const decisionLabels: Record<Decision, string> = {
 
 export function FindingDetail({
   finding,
-  isReviewing = false,
-  reviewError = "",
-  onAskGroq,
+  onReviewSection,
+  sectionLoading = "",
+  sectionError = "",
   onDecide,
   onBack,
 }: {
   finding: Finding;
-  isReviewing?: boolean;
-  reviewError?: string;
-  onAskGroq: () => Promise<boolean>;
+  onReviewSection: (section: "explain" | "check" | "fix", refresh: boolean) => Promise<boolean>;
+  sectionLoading?: string;
+  sectionError?: string;
   onDecide?: (decision: Decision, note: string) => void;
   onBack?: () => void;
 }) {
   // A saved assessment stays hidden until this user deliberately requests Groq review.
-  const [requestedReview, setRequestedReview] = React.useState(false);
+  const [requestedSections, setRequestedSections] = React.useState<Record<string, boolean>>({});
   const [note, setNote] = React.useState(finding.assessorNote || "");
-  const reviewed = requestedReview && Boolean(finding.aiReview);
-
   React.useEffect(() => {
-    setRequestedReview(false);
+    setRequestedSections({});
     setNote(finding.assessorNote || "");
   }, [finding.id, finding.assessorNote]);
 
-  const headerFinding = /header|clickjack|frame-ancestors/i.test(`${finding.title} ${finding.summary}`);
-  let endpoint = finding.url;
-  try {
-    const parsed = new URL(finding.url);
-    endpoint = `${parsed.pathname}${parsed.search}` || "/";
-  } catch {
-    endpoint = finding.url || "/";
-  }
-  const selfCheckSteps = headerFinding
-    ? [
-      `Open ${finding.url} in Chrome.`,
-      "Press F12, then select Network.",
-      `Reload the page and select the document request for ${endpoint}.`,
-      "Open Response Headers. Check for X-Frame-Options (DENY or SAMEORIGIN), or Content-Security-Policy containing frame-ancestors.",
-    ]
-    : [
-      `Open ${finding.url} in Chrome.`,
-      "Press F12, then select Network.",
-      `Reload the page and select the request for ${endpoint}.`,
-      "Review the request, response, and Console message against the finding summary below. If the behavior is not reproducible, record that before deciding.",
-    ];
-
-  async function askGroq() {
-    const alreadyReviewed = requestedReview;
-    const succeeded = await onAskGroq();
-    if (succeeded || alreadyReviewed) setRequestedReview(true);
+  async function reviewSection(section: "explain" | "check" | "fix", refresh = false) {
+    if (await onReviewSection(section, refresh)) {
+      setRequestedSections((current) => ({ ...current, [section]: true }));
+    }
   }
 
   function saveDecision(value: Decision) {
@@ -107,11 +96,11 @@ export function FindingDetail({
 
   const severity = finding.severity === "informational" ? "Informational" : finding.severity[0].toUpperCase() + finding.severity.slice(1);
   const repoMatched = /matched|partial/i.test(finding.repositoryStatus || "");
-  const fixStatusLabel = finding.aiReview?.fixStatus === "UNVERIFIED"
-    ? "AI suggestion · unverified proposal"
-    : finding.aiReview?.fixStatus === "NO_FIX"
-      ? "No fix recommended"
-      : "Evidence-supported proposal · not applied";
+  const reviewActions = [
+    { key: "explain" as const, label: "Explain finding" },
+    { key: "check" as const, label: "How to check" },
+    { key: "fix" as const, label: "How to fix" },
+  ];
 
   return (
     <div className="finding-detail-component panel">
@@ -137,10 +126,7 @@ export function FindingDetail({
       <section className="finding-detail-section">
         <h2>Finding summary</h2>
         <p>{finding.summary || "The uploaded ZAP report did not include a description for this finding."}</p>
-        <h3>How to check this yourself</h3>
-        <ol className="finding-detail-steps">
-          {selfCheckSteps.map((step, index) => <li key={index}><span>{index + 1}</span>{step}</li>)}
-        </ol>
+        <p>Generate a finding-specific check or explanation below. Groq will use this ZAP report, current response headers, and matched repository evidence.</p>
       </section>
 
       {finding.excerpts.length > 0 && <details className="finding-detail-evidence">
@@ -152,30 +138,29 @@ export function FindingDetail({
       </details>}
 
       <section className="finding-detail-ai" aria-live="polite">
-        {!reviewed ? <>
-          <div><h2>AI review</h2><p>Groq has not reviewed this finding in this view. Ask for a report-specific explanation and proposed fix.</p></div>
-          <button type="button" className="primary" disabled={isReviewing} onClick={() => void askGroq()}>
-            {isReviewing ? <><LoaderCircle className="finding-spin" size={16} /> Asking Groq…</> : <><Sparkles size={16} /> Ask Groq to review</>}
-          </button>
-          {reviewError && <p className="finding-detail-error" role="alert">{reviewError}</p>}
-        </> : <>
-          <div className="finding-detail-ai-heading"><Sparkles size={17} /><div><h2>Groq review</h2><p>AI-generated assessment · review before changing anything</p></div><button type="button" className="secondary finding-review-again" disabled={isReviewing} onClick={() => void askGroq()}>{isReviewing ? "Reviewing…" : "Review again"}</button></div>
-          <section><h3>What Groq found</h3><p>{finding.aiReview!.explanation}</p>{finding.aiReview!.whyItMatters && <p>{finding.aiReview!.whyItMatters}</p>}</section>
-          <section><h3>{fixStatusLabel}</h3>
-            {finding.aiReview!.fixSummary && <p>{finding.aiReview!.fixSummary}</p>}
-            {finding.aiReview!.fixLayer && <p><b>Suggested area:</b> {finding.aiReview!.fixLayer}</p>}
-            {finding.aiReview!.filePath && <p><b>File:</b> <code>{finding.aiReview!.filePath}</code></p>}
-            {finding.aiReview!.fixInstructions.length > 0 && <ol className="finding-detail-steps">{finding.aiReview!.fixInstructions.map((step, index) => <li key={index}><span>{index + 1}</span>{step}</li>)}</ol>}
-            {finding.aiReview!.code && <pre className="finding-detail-code">{finding.aiReview!.code}</pre>}
-            {finding.aiReview!.unverifiedReason && <p className="finding-detail-unverified">Still to verify: {finding.aiReview!.unverifiedReason}</p>}
-          </section>
-          <section><h3>How to verify</h3>
-            {finding.aiReview!.verificationSteps.length > 0
-              ? <ol className="finding-detail-steps">{finding.aiReview!.verificationSteps.map((step, index) => <li key={index}><span>{index + 1}</span>{step}</li>)}</ol>
-              : <p>Use the browser check above, then have a maintainer review any proposed code change before applying it.</p>}
-            {finding.aiReview!.expectedResult && <p><b>Expected result:</b> {finding.aiReview!.expectedResult}</p>}
-          </section>
-        </>}
+        <div className="finding-detail-ai-heading"><Sparkles size={17} /><div><h2>Groq review</h2><p>Choose a focused review. Each request uses only the evidence that section needs.</p></div></div>
+        <div className="finding-groq-actions">{reviewActions.map((action) => {
+          const active = requestedSections[action.key] ? finding.reviewSections?.[action.key] : undefined;
+          const busy = sectionLoading === action.key;
+          return <section className="finding-groq-section" key={action.key}>
+            <div className="finding-groq-section-head"><h3>{action.label}</h3>
+              <button type="button" className={active ? "secondary finding-review-again" : "primary"} disabled={busy} onClick={() => void reviewSection(action.key, Boolean(active))}>
+                {busy ? <><LoaderCircle className="finding-spin" size={15} /> Asking Groq…</> : active ? "Review again" : action.label}
+              </button>
+            </div>
+            {active && <div className="finding-groq-result"><p>{active.summary}</p>
+              {active.steps.length > 0 && <ol className="finding-detail-steps">{active.steps.map((step, index) => <li key={index}><span>{index + 1}</span>{step}</li>)}</ol>}
+              {active.expectedResult && <p><b>What to look for:</b> {active.expectedResult}</p>}
+              {active.proposalStatus && action.key === "fix" && <p><b>Proposal:</b> {active.proposalStatus === "supported" ? "Evidence supported; still requires human review" : active.proposalStatus === "no_fix" ? "No change recommended" : "AI suggestion · unverified proposal"}</p>}
+              {active.filePath && <p><b>Repository file:</b> <code>{active.filePath}</code></p>}
+              {active.diff && <pre className="finding-detail-code">{active.diff}</pre>}
+              {!active.diff && active.code && <pre className="finding-detail-code">{active.code}</pre>}
+              {active.unverifiedReason && <p className="finding-detail-unverified">Still unverified: {active.unverifiedReason}</p>}
+              {active.citations.length > 0 && <details className="finding-groq-citations"><summary>Evidence Groq used</summary><ul>{active.citations.map((citation, index) => <li key={index}>{citation}</li>)}</ul></details>}
+            </div>}
+          </section>;
+        })}</div>
+        {sectionError && <p className="finding-detail-error" role="alert">{sectionError}</p>}
       </section>
 
       {onDecide && <aside className="finding-detail-decision">

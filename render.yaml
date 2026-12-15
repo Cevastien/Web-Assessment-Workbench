@@ -19,6 +19,8 @@ services:
         value: groq
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
+      - key: TARGET_APPROVED_DOMAINS
+        value: contnental-fitness-gym-iota.vercel.app
       - key: FRONTEND_ORIGINS
         value: https://web-assessment-workbench.vercel.app
       - key: AUTH_SESSION_SECRET

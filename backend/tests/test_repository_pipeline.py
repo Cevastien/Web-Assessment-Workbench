@@ -10,14 +10,14 @@ from app.target_repository import target_url_matches, _route_from_page, _route_m
 
 class RepositoryBindingTests(unittest.TestCase):
     def test_matching_host_and_path_are_bound_to_contnental(self):
-        target = {"url": "https://contnental-gym.vercel.app/", "in_scope": ["https://contnental-gym.vercel.app/"], "out_of_scope": []}
+        target = {"url": "https://contnental-fitness-gym-iota.vercel.app/", "in_scope": ["https://contnental-fitness-gym-iota.vercel.app/"], "out_of_scope": []}
         self.assertEqual(target_url_matches("https://CONTNENTAL-GYM.VERCEL.APP/register#x", target), (True, "Matched"))
 
     def test_unapproved_domain_and_explicit_out_of_scope_are_unverified(self):
-        target = {"url": "https://contnental-gym.vercel.app/", "in_scope": ["https://contnental-gym.vercel.app/"],
-                  "out_of_scope": ["https://contnental-gym.vercel.app/admin"]}
+        target = {"url": "https://contnental-fitness-gym-iota.vercel.app/", "in_scope": ["https://contnental-fitness-gym-iota.vercel.app/"],
+                  "out_of_scope": ["https://contnental-fitness-gym-iota.vercel.app/admin"]}
         self.assertFalse(target_url_matches("https://example.com/register", target)[0])
-        self.assertEqual(target_url_matches("https://contnental-gym.vercel.app/admin/settings", target)[1], "UNVERIFIED repository")
+        self.assertEqual(target_url_matches("https://contnental-fitness-gym-iota.vercel.app/admin/settings", target)[1], "UNVERIFIED repository")
 
     def test_context_route_selection_and_import_resolution(self):
         self.assertEqual(_route_from_page("app/(auth)/register/page.tsx"), "/register")
@@ -29,7 +29,7 @@ class RepositoryBindingTests(unittest.TestCase):
         with patch("app.target_repository.httpx.AsyncClient", side_effect=httpx.ConnectError("offline")):
             import asyncio
             from app.target_repository import build_repository_context
-            result = asyncio.run(build_repository_context("https://contnental-gym.vercel.app/register"))
+            result = asyncio.run(build_repository_context("https://contnental-fitness-gym-iota.vercel.app/register"))
         self.assertEqual(result["context_status"], "UNVERIFIED")
         self.assertFalse(result.get("matching_source_found", False))
 
@@ -79,7 +79,7 @@ class GroqSchemaTests(unittest.TestCase):
     def test_serialized_groq_request_stays_within_budget_and_keeps_only_relevant_sources(self):
         zap = {
             "alert_rule_name": "Missing Anti-clickjacking Header", "risk": "Medium", "confidence": "Medium",
-            "affected_url_endpoint": "https://contnental-gym.vercel.app/register", "method": "GET",
+            "affected_url_endpoint": "https://contnental-fitness-gym-iota.vercel.app/register", "method": "GET",
             "parameter": "", "evidence": "", "zap_original_solution": "Use frame protection.", "cwe": "CWE-1021",
             "description": "Missing clickjacking response protection.",
         }

@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Logo } from "./components/Logo";
 import { GridBackground } from "./components/GridBackground";
 import { Button } from "./components/ui/button";
-import { FindingDetail, type Decision as FindingDecision, type Finding as FindingDetailModel } from "@/components/findings/finding-detail";
+import { FindingDetail, type Decision as FindingDecision, type Finding as FindingDetailModel, type FindingReviewSection } from "@/components/findings/finding-detail";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./components/ui/input-group";
 import { Kbd } from "./components/ui/kbd";
 import {
@@ -58,10 +58,6 @@ async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const response = await fetch(input, { ...init, credentials: "same-origin" });
   if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("assessment-session-expired"));
   return response;
-}
-
-function aiAnalysisRequestOptions(): RequestInit {
-  return { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
 }
 
 const nav = [
@@ -138,6 +134,7 @@ type Finding = {
   human_difficulty?: string;
   estimated_fix_minutes?: number | null;
   lifecycle_status?: string;
+  ai_review_sections?: Partial<Record<GroqReviewSectionKey, GroqReviewSection>>;
   verified_by_surname?: string | null;
   retest_status?: string;
   retested_at?: string | null;
@@ -185,8 +182,24 @@ type Finding = {
       root_cause_confidence?: string;
       remediation_confidence?: string;
     };
+    sections?: Partial<Record<GroqReviewSectionKey, GroqReviewSection>>;
     notice: string;
   } | null;
+};
+type GroqReviewSectionKey = "explain" | "check" | "fix";
+type GroqReviewSection = {
+  provider: "Groq";
+  generated_at: string;
+  summary: string;
+  steps: string[];
+  citations: string[];
+  expected_result: string;
+  unverified_reason: string;
+  proposal_status: string;
+  finish_reason: string;
+  file_path?: string;
+  code?: string;
+  diff?: string;
 };
 type FindingActionMeta = { task?: string; snoozed_until?: string };
 type FindingActionDialog = { findingId: string; action: string; value: string; notes: string };
@@ -473,8 +486,9 @@ export default function Home() {
   const [autoFixView, setAutoFixView] = useState<"analysis" | "autofix">("analysis");
   const [deleteAuditTarget, setDeleteAuditTarget] = useState<Scan | null>(null);
   const [clearAuditConfirmText, setClearAuditConfirmText] = useState("");
-  const [aiRunningIds, setAiRunningIds] = useState<string[]>([]);
   const [aiError, setAiError] = useState("");
+  const [groqSectionRunning, setGroqSectionRunning] = useState<string[]>([]);
+  const [groqSectionError, setGroqSectionError] = useState("");
   const [repositoryEvidenceLoadingIds, setRepositoryEvidenceLoadingIds] = useState<string[]>([]);
   const [repositoryEvidenceErrors, setRepositoryEvidenceErrors] = useState<Record<string, string>>({});
   const [repositoryEvidenceModalId, setRepositoryEvidenceModalId] = useState("");
@@ -740,12 +754,12 @@ export default function Home() {
     setFormMode("target");
     setTarget({
       name: "Contnental Fitness Gym",
-      url: "https://contnental-gym.vercel.app/",
+      url: "https://contnental-fitness-gym-iota.vercel.app/",
       application_description: "Fitness and strength-conditioning gym website in Davao City.",
       owner_contact: "Earl",
       authorized: false,
-      in_scope: "https://contnental-gym.vercel.app/",
-      out_of_scope: "https://contnental-gym.vercel.app/login\nhttps://contnental-gym.vercel.app/register",
+      in_scope: "https://contnental-fitness-gym-iota.vercel.app/",
+      out_of_scope: "",
     });
     setNotice("");
     setSection("Settings");
@@ -773,12 +787,12 @@ export default function Home() {
       setAssessmentTargetId("new");
       setTarget({
         name: "Contnental Fitness Gym",
-        url: "https://contnental-gym.vercel.app/",
+        url: "https://contnental-fitness-gym-iota.vercel.app/",
         application_description: "Fitness and strength-conditioning gym website in Davao City.",
         owner_contact: "Earl",
         authorized: false,
-        in_scope: "https://contnental-gym.vercel.app/",
-        out_of_scope: "https://contnental-gym.vercel.app/login\nhttps://contnental-gym.vercel.app/register",
+        in_scope: "https://contnental-fitness-gym-iota.vercel.app/",
+        out_of_scope: "",
       });
     }
     setAssessmentFile(null);
@@ -1070,27 +1084,25 @@ export default function Home() {
     }
   }
 
-  async function analyzeFinding(item: Finding): Promise<boolean> {
-    setAiError("");
-    setNotice("");
-    setNoticeError(false);
-    setAiRunningIds((ids) => ids.includes(item.id) ? ids : [...ids, item.id]);
+  async function reviewFindingSection(item: Finding, section: GroqReviewSectionKey, refresh = false): Promise<boolean> {
+    const key = `${item.id}:${section}`;
+    setGroqSectionError("");
+    setGroqSectionRunning((items) => items.includes(key) ? items : [...items, key]);
     try {
-      const response = await apiFetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions());
+      const response = await apiFetch(`${API}/findings/${item.id}/review/${section}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh }),
+      });
       const data = await readApiJson(response);
-      if (!response.ok) throw new Error(data.detail || "AI suggestions failed");
+      if (!response.ok) throw new Error(data.detail || "Groq could not complete this section.");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
-      void refreshActivity();
-      setNotice(`${data.ai_analysis?.provider ?? "AI suggestions"} is ready. Check the evidence and suggested fix before confirming the finding.`);
       return true;
     } catch (error) {
-      const message = error instanceof TypeError ? "Could not reach the AI. Check the backend connection and retry." : error instanceof Error ? error.message : "AI suggestions failed.";
-      setAiError(message);
-      setNotice("Groq review failed. No analysis was saved. See the details in this finding.");
-      setNoticeError(true);
+      setGroqSectionError(error instanceof Error ? error.message : "Groq could not complete this section.");
       return false;
     } finally {
-      setAiRunningIds((ids) => ids.filter((id) => id !== item.id));
+      setGroqSectionRunning((items) => items.filter((value) => value !== key));
     }
   }
 
@@ -1136,9 +1148,9 @@ export default function Home() {
       return;
     }
     try {
-      if (action === "View AutoFix") { setAutoFixView("autofix"); setAutoFixFindingId(item.id); if (!item.ai_analysis && !DEMO_MODE) await analyzeFinding(item); return; }
-      if (action === "View attack analysis") { setAutoFixView("analysis"); setAutoFixFindingId(item.id); return; }
-      if (action === "Regenerate AutoFix" || action === "Review again") { setAutoFixView("autofix"); setAutoFixFindingId(item.id); await analyzeFinding(item); return; }
+      if (action === "View AutoFix") { setAutoFixView("autofix"); setAutoFixFindingId(item.id); if (!item.ai_review_sections?.fix && !DEMO_MODE) await reviewFindingSection(item, "fix"); return; }
+      if (action === "View attack analysis") { setAutoFixView("analysis"); setAutoFixFindingId(item.id); if (!item.ai_review_sections?.explain && !DEMO_MODE) await reviewFindingSection(item, "explain"); return; }
+      if (action === "Regenerate AutoFix" || action === "Review again") { setAutoFixView("autofix"); setAutoFixFindingId(item.id); await reviewFindingSection(item, "fix", true); return; }
       if (action === "Add task") {
         updateMetadata({ task: (value || "").trim() }); setNotice("Task saved in this browser for this signed-in user."); setNoticeError(false);
         return;
@@ -1320,9 +1332,7 @@ export default function Home() {
           ? `${analyzed} / ${rows.length} analyzed`
           : aiError
             ? "Unavailable"
-            : aiRunningIds.some((id) => rows.some((item) => item.id === id))
-              ? "Analyzing"
-              : "Pending";
+            : "Pending";
     return { rows, needsReview, analyzed, criticalHigh, status, aiStatus };
   };
 
@@ -1500,9 +1510,10 @@ export default function Home() {
   }).length])) as Record<string, number>;
   const reportMaxSeverityCount = Math.max(1, ...Object.values(reportSeverityCounts));
   const aiReviewedReportFindings = processingFindings.filter((item) => Boolean(item.ai_analysis?.result));
-  const aiAnalyzedFindings = findings.filter((item) => Boolean(item.ai_analysis?.result));
-  const aiPendingFindings = findings.filter((item) => !item.ai_analysis?.result);
-  const aiReviewQueue = [...findings].sort((a, b) => Number(Boolean(b.ai_analysis?.result)) - Number(Boolean(a.ai_analysis?.result)));
+  const hasAnyGroqReview = (item: Finding) => Boolean(item.ai_analysis?.result || Object.values(item.ai_review_sections || {}).some((result) => result?.summary));
+  const aiAnalyzedFindings = findings.filter(hasAnyGroqReview);
+  const aiPendingFindings = findings.filter((item) => !hasAnyGroqReview(item));
+  const aiReviewQueue = [...findings].sort((a, b) => Number(hasAnyGroqReview(b)) - Number(hasAnyGroqReview(a)));
   const aiReviewQuery = aiReviewSearch.trim().toLowerCase();
   const filteredAiReviewQueue = aiReviewQueue.filter((item) => {
     const scan = scans.find((row) => row.id === item.scan_id);
@@ -1626,12 +1637,31 @@ export default function Home() {
         verificationSteps: (analysis.verification_steps || []).flatMap((step) => step.steps || []).map((step) => plainText(step)).filter(Boolean).slice(0, 5),
         expectedResult: plainText(analysis.verification?.expected_result || ""),
       } : undefined,
+      reviewSections: Object.fromEntries(Object.entries(item.ai_review_sections || {}).map(([key, value]) => [key, {
+        summary: plainText(value.summary),
+        steps: (value.steps || []).map((step) => plainText(step)).filter(Boolean).slice(0, 6),
+        citations: (value.citations || []).map((citation) => plainText(citation)).filter(Boolean).slice(0, 6),
+        expectedResult: plainText(value.expected_result || ""),
+        unverifiedReason: plainText(value.unverified_reason || ""),
+        proposalStatus: value.proposal_status || "unverified",
+        filePath: value.file_path || "",
+        code: value.code || "",
+        diff: value.diff || "",
+      } satisfies FindingReviewSection])) as FindingDetailModel["reviewSections"],
       assessorNote: item.assessor_comment || undefined,
     };
   }
 
   function findingTargetForFinding(scan: Scan | undefined) {
     return scan ? targetFor(scan) : null;
+  }
+
+  function openFindingReview(item: Finding) {
+    setFindingPage(1);
+    setFindingScanFilter(item.scan_id);
+    setFindingPathFilter("");
+    setSelectedFindingId(item.id);
+    setSection("Vulnerability Findings");
   }
 
   function renderFindingCard(item: Finding) {
@@ -1644,9 +1674,9 @@ export default function Home() {
           : decision === 'needs_info' ? `More information needed. ${note}`.trim() : note;
         void decideFinding(item, verification, comment);
       }}
-      isReviewing={aiRunningIds.includes(item.id)}
-      reviewError={aiError}
-      onAskGroq={() => analyzeFinding(item)}
+      sectionLoading={groqSectionRunning.find((key) => key.startsWith(`${item.id}:`))?.split(":").at(-1)}
+      sectionError={groqSectionError}
+      onReviewSection={(section: GroqReviewSectionKey, refresh: boolean) => reviewFindingSection(item, section, refresh)}
       onBack={() => setSelectedFindingId("")}
     />;
   }
@@ -1822,7 +1852,7 @@ export default function Home() {
           <div className="stat-grid dashboard-stats ai-review-stats"><article className="stat"><div>REVIEWED BY AI <IconBrain size={17} /></div><strong>{aiAnalyzedFindings.length}</strong></article><article className="stat"><div>WAITING FOR AI <IconBrain size={17} /></div><strong>{aiPendingFindings.length}</strong></article><article className="stat"><div>NEEDS YOUR DECISION <IconAlertTriangle size={17} /></div><strong>{findings.filter((item) => item.ai_analysis?.result && item.verification === "needs_review").length}</strong></article></div>
           {!DEMO_MODE && health?.services?.ai?.status !== "configured" && <div className="ai-review-key-note"><p>Groq is not configured on the backend yet.</p><button className="textbutton" onClick={() => { setSettingsView("AI provider"); setSection("Settings"); }}>View Groq service status</button></div>}
           <div className="ai-review-controls"><InputGroup className="ai-review-search-field"><InputGroupInput type="search" aria-label="Search AI findings" value={aiReviewSearch} onChange={(event) => { setAiReviewPage(1); setAiReviewSearch(event.target.value); }} placeholder="Search findings..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon></InputGroup>{uploaderFilterControl(aiReviewUploaderFilter, (value) => { setAiReviewPage(1); setAiReviewUploaderFilter(value); }, "Uploaded by")}<span className="result-count">{filteredAiReviewQueue.length} findings</span></div>
-          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scans.find((row) => row.id === item.scan_id); const analysis = item.ai_analysis?.result; const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = analysis?.suggested_severity ?? item.scanner_severity; const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">Not reviewed by AI</span>}</td><td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => { setFindingPage(1); setFindingScanFilter(item.scan_id); setFindingPathFilter(""); setSelectedFindingId(item.id); setSection("Vulnerability Findings"); }}>Review</button> : <button className="table-action" disabled={health?.services?.ai?.status !== "configured" || aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : "Ask AI"}</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Upload ZAP report</button>}</section>}
+          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scans.find((row) => row.id === item.scan_id); const analysis = item.ai_analysis?.result; const focusedReview = Object.values(item.ai_review_sections || {}).some((result) => result?.summary); const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = analysis?.suggested_severity ?? item.scanner_severity; const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">{focusedReview ? "Focused Groq guidance available" : "Not reviewed by AI"}</span>}</td><td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => openFindingReview(item)}>Review</button> : <button className="table-action" onClick={() => openFindingReview(item)}>Review</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Upload ZAP report</button>}</section>}
         </>}
 
         {section === "Settings" && <>
@@ -1880,6 +1910,8 @@ export default function Home() {
     {autoFixFinding && <div className="modal-backdrop autofix-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAutoFixFindingId(""); }}>
       {(() => {
         const analysis = autoFixFinding.ai_analysis?.result;
+        const fixSection = autoFixFinding.ai_review_sections?.fix;
+        const explainSection = autoFixFinding.ai_review_sections?.explain;
         const context = autoFixFinding.repository_context;
         const severity = analysis?.suggested_severity || autoFixFinding.scanner_severity;
         const findingScan = scans.find((candidate) => candidate.id === autoFixFinding.scan_id);
@@ -1895,18 +1927,18 @@ export default function Home() {
         const approvedStaticAsset = isStaticAsset && (["production", "preview"].includes(context?.deployment_environment || "") || Boolean(findingHost && targetHosts.includes(findingHost)));
         const repositoryStatus = approvedStaticAsset ? "Approved static asset" : context?.repository_status || context?.status || autoFixFinding.repository_status || "UNVERIFIED repository";
         const repositoryIsMatched = approvedStaticAsset || ["matched", "partial", "verified"].includes(repositoryStatus.toLowerCase());
-        const fixIsReviewable = analysis?.fix_status === "NOT_VERIFIED";
-        const diff = fixIsReviewable ? analysis?.proposed_diff?.trim() || "" : "";
+        const fixIsReviewable = analysis?.fix_status === "NOT_VERIFIED" || Boolean(fixSection && fixSection.proposal_status !== "no_fix");
+        const diff = fixIsReviewable ? analysis?.proposed_diff?.trim() || fixSection?.diff?.trim() || "" : "";
         const additions = diff.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++")).length;
         const deletions = diff.split("\n").filter((line) => line.startsWith("-") && !line.startsWith("---")).length;
-        const filePath = analysis?.exact_file_path || analysis?.primary_recommendation?.file_path || "File not verified";
-        const copyCode = fixIsReviewable ? analysis?.copy_paste_code || analysis?.primary_recommendation?.code || "" : "";
+        const filePath = analysis?.exact_file_path || analysis?.primary_recommendation?.file_path || fixSection?.file_path || "File not verified";
+        const copyCode = fixIsReviewable ? analysis?.copy_paste_code || analysis?.primary_recommendation?.code || fixSection?.code || "" : "";
         return <section className="modal autofix-dialog" role="dialog" aria-modal="true" aria-labelledby="autofix-title">
           <header className="autofix-header"><div><div className="eyebrow">{autoFixView === "analysis" ? "ATTACK ANALYSIS" : "HUMAN REVIEW · FIX SUGGESTION"}</div><h2 id="autofix-title">{autoFixFinding.title}</h2><div className="autofix-meta"><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><span>{analysis?.evidence_assessment ? `Evidence: ${analysis.evidence_assessment.replaceAll("_", " ")}` : "Evidence not assessed"}</span><span className={`repository-match-status ${repositoryIsMatched ? "matched" : "unverified"}`}>{repositoryStatus}</span></div></div><button type="button" className="close" aria-label="Close" onClick={() => setAutoFixFindingId("")}><IconX /></button></header>
           <nav className="autofix-tabs" aria-label="Finding analysis views"><button type="button" className={autoFixView === "analysis" ? "selected" : ""} onClick={() => setAutoFixView("analysis")}>Attack analysis</button><button type="button" className={autoFixView === "autofix" ? "selected" : ""} onClick={() => setAutoFixView("autofix")}>Fix preview &amp; human review</button></nav>
           <div className="autofix-content">
             {autoFixView === "analysis" ? <>
-              <section className="autofix-section"><h3>Summary</h3><p>{plainText(analysis?.explanation || "") || "No AI summary is available."}</p></section>
+              <section className="autofix-section"><h3>Summary</h3><p>{plainText(analysis?.explanation || explainSection?.summary || "") || "Ask Groq to explain this finding first."}</p>{explainSection?.citations?.length ? <ul>{explainSection.citations.map((citation, index) => <li key={index}>{citation}</li>)}</ul> : null}</section>
               <section className="autofix-section"><h3>Code assessment</h3>{analysis?.exact_file_path && <p><b>Relevant location:</b> <code>{analysis.exact_file_path}</code></p>}<p>{plainText(analysis?.reasoning || analysis?.root_cause?.summary || analysis?.evidence_reasoning || "") || "Groq has not returned a code-grounded assessment. Run its review to see what the supplied source does or does not establish."}</p></section>
               <section className="autofix-section"><h3>Risk / attack path</h3><p>{plainText(analysis?.attack_path || "") || "The supplied evidence does not establish an attack path."}</p><p className="muted">{plainText(analysis?.possible_impact || "") || "Potential impact was not established from the available evidence."}</p></section>
               <section className="autofix-section"><h3>Evidence</h3>
@@ -1915,13 +1947,13 @@ export default function Home() {
                 {!context?.files?.length && <p className="muted">No numbered repository excerpts are loaded. Use “Load code evidence” on the finding to fetch them.</p>}
                 {context?.commit_sha && <small className="muted">{context.repository_identity} · {context.branch} · {context.commit_sha}</small>}
               </section>
-              <section className="autofix-section"><h3>Remediation</h3><p>{plainText(analysis?.primary_recommendation?.summary || analysis?.remediation || autoFixFinding.remediation || "") || "No grounded remediation is available."}</p>{analysis?.alternatives?.map((option, index) => <details key={index}><summary>{option.option}</summary><p>{plainText(option.trade_offs)}</p></details>)}</section>
+              <section className="autofix-section"><h3>Remediation</h3><p>{plainText(analysis?.primary_recommendation?.summary || analysis?.remediation || "") || "Groq has not generated a recommendation for this finding yet."}</p>{analysis?.alternatives?.map((option, index) => <details key={index}><summary>{option.option}</summary><p>{plainText(option.trade_offs)}</p></details>)}</section>
               <section className="autofix-section"><h3>AI verification suggestion</h3>{analysis?.verification_steps?.length ? analysis.verification_steps.map((step, index) => <article className="human-verification-step" key={`${step.tool}-${index}`}><b>{step.tool}{step.where ? ` · ${step.where}` : ""}</b><ol>{step.steps.map((line, lineIndex) => <li key={lineIndex}>{plainText(line)}</li>)}</ol>{step.expected_result && <p><b>Expected result:</b> {plainText(step.expected_result)}</p>}</article>) : <p>{plainText(analysis?.verification_step || "Groq did not return a verification procedure. Do not treat this fix as verified.")}</p>}{analysis?.fix_status && <span className="fix-status-note not-verified">AI suggestion · {analysis.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : analysis.fix_status}</span>}</section>
             </> : <>
               <section className="human-review-guide"><div><div className="eyebrow">HUMAN REVIEW REQUIRED</div><h3>Check the proposal before changing anything</h3><p>Groq creates a review proposal only. It does not edit GitHub, create a pull request, or deploy to Vercel or Render.</p></div><ol><li>Confirm the repository, branch, commit, and file path match the target you intend to change.</li><li>Compare the proposed change with Groq’s cited code and the original ZAP evidence. Stop if the connection is unclear.</li><li>Ask a reviewer to approve it, then apply it on a separate branch.</li><li>Run the project checks and verify the behavior in staging or another authorized test environment.</li><li>Use the normal release process, then retest the finding and record the result.</li></ol></section>
-              <div className="autofix-patch-summary"><span className={`repository-match-status ${analysis && repositoryIsMatched ? "matched" : "unverified"}`}>{analysis ? `AI suggestion · ${analysis.fix_status || "NOT VERIFIED"}` : "UNVERIFIED · no AI review"}</span><p>{plainText(analysis?.primary_recommendation?.summary || analysis?.explanation || "") || "Groq has not produced a fix proposal. Run its review before assessing a suggested change."}</p><b>{filePath}</b></div>
+              <div className="autofix-patch-summary"><span className={`repository-match-status ${(analysis || fixSection) && repositoryIsMatched ? "matched" : "unverified"}`}>{fixSection ? `AI suggestion · ${fixSection.proposal_status || "unverified"}` : analysis ? `AI suggestion · ${analysis.fix_status || "NOT VERIFIED"}` : "UNVERIFIED · no fix suggestion"}</span><p>{plainText(analysis?.primary_recommendation?.summary || analysis?.explanation || fixSection?.summary || "") || "Ask Groq for a focused fix suggestion before assessing a change."}</p>{fixSection?.steps?.length ? <ol>{fixSection.steps.map((step, index) => <li key={index}>{plainText(step)}</li>)}</ol> : null}{fixSection?.unverified_reason && <p>{plainText(fixSection.unverified_reason)}</p>}<b>{filePath}</b></div>
               {analysis?.fix_status === "NOT_VERIFIED" && Boolean(analysis.fix_steps?.length) && <section className="autofix-section"><h3>Where Groq recommends making the change</h3>{analysis.fix_steps?.map((step, index) => <article className="human-verification-step" key={`${step.where}-${index}`}><b>{plainText(step.fix_area?.replaceAll("_", " ") || step.tool)} · {step.where}</b><ol>{step.steps.map((line, lineIndex) => <li key={lineIndex}>{plainText(line)}</li>)}</ol>{step.expected_result && <p><b>Expected result:</b> {plainText(step.expected_result)}</p>}</article>)}</section>}
-              {diff ? <div className="autofix-diff"><div className="autofix-diff-head"><span>{filePath}</span><span className="diff-count"><i>+{additions}</i> <em>-{deletions}</em></span></div><UnifiedDiff text={diff} /></div> : <div className="autofix-no-diff"><b>{analysis?.fix_status === "UNVERIFIED" ? "UNVERIFIED · proposal withheld" : analysis?.fix_status === "NO_FIX" ? "NO_FIX · no change recommended" : analysis ? "No code patch returned" : "UNVERIFIED · AI review has not run"}</b><p>{analysis?.fix_status === "UNVERIFIED" ? plainText(analysis.remediation || "Groq could not ground a safe code change in the supplied evidence. Review its explanation and verification steps before proceeding.") : analysis?.fix_status === "NO_FIX" ? "Groq did not recommend a change for this finding." : analysis ? "Groq did not provide a source-grounded patch for this finding." : "Generate a Groq review to request a finding-specific assessment."}</p>{copyCode && <pre>{copyCode}</pre>}{!analysis && <button type="button" className="primary" disabled={aiRunningIds.includes(autoFixFinding.id)} onClick={() => void analyzeFinding(autoFixFinding)}>{aiRunningIds.includes(autoFixFinding.id) ? "Generating…" : "Generate AI fix"}</button>}</div>}
+              {diff ? <div className="autofix-diff"><div className="autofix-diff-head"><span>{filePath}</span><span className="diff-count"><i>+{additions}</i> <em>-{deletions}</em></span></div><UnifiedDiff text={diff} /></div> : <div className="autofix-no-diff"><b>{fixSection?.proposal_status === "unverified" || analysis?.fix_status === "UNVERIFIED" ? "AI suggestion · unverified proposal" : fixSection?.proposal_status === "no_fix" || analysis?.fix_status === "NO_FIX" ? "NO_FIX · no change recommended" : fixSection || analysis ? "No code patch returned" : "Groq has not generated a fix suggestion"}</b><p>{fixSection?.summary || (analysis?.fix_status === "UNVERIFIED" ? plainText(analysis.remediation || "Review the available evidence before proceeding.") : analysis?.fix_status === "NO_FIX" || fixSection?.proposal_status === "no_fix" ? "Groq did not recommend a change for this finding." : analysis ? "Groq did not provide a source-grounded patch for this finding." : "Generate a focused Groq fix suggestion to review here.")}</p>{copyCode && <pre>{copyCode}</pre>}{!analysis && !fixSection && <button type="button" className="primary" disabled={groqSectionRunning.includes(`${autoFixFinding.id}:fix`)} onClick={() => void reviewFindingSection(autoFixFinding, "fix")}>{groqSectionRunning.includes(`${autoFixFinding.id}:fix`) ? "Asking Groq…" : "Ask Groq how to fix"}</button>}</div>}
               {copyCode && <button type="button" className="secondary" title="Copies the suggestion only; it does not edit or deploy the repository." onClick={() => void navigator.clipboard?.writeText(copyCode)}>Copy suggestion for review</button>}
               <section className="autofix-section"><h3>AI-generated verification steps</h3>{analysis?.verification_steps?.length ? analysis.verification_steps.map((step, index) => <article className="human-verification-step" key={`${step.tool}-${index}`}><b>{step.tool}{step.where ? ` · ${step.where}` : ""}</b><ol>{step.steps.map((line, lineIndex) => <li key={lineIndex}>{plainText(line)}</li>)}</ol>{step.expected_result && <p><b>Expected result:</b> {plainText(step.expected_result)}</p>}</article>) : <p>{plainText(analysis?.verification_step || "No AI-generated verification steps are available. Do not mark the fix solved until it has been checked by a person.")}</p>}</section>
             </>}

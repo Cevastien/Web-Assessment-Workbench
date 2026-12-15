@@ -395,6 +395,15 @@
   :root[data-theme] .finding-detail-ai-heading h2 { margin: 0; }
   :root[data-theme] .finding-detail-ai-heading p { font-size: 11px; }
   :root[data-theme] .finding-detail-ai-heading .finding-review-again { min-height: 36px; height: 36px; margin-left: auto; padding: 0 11px; font-size: 12px; }
+  :root[data-theme] .finding-groq-actions { display: grid; gap: 12px; }
+  :root[data-theme] .finding-groq-section { min-width: 0; padding-top: 12px; border-top: 1px solid var(--border); }
+  :root[data-theme] .finding-groq-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  :root[data-theme] .finding-groq-section-head h3 { margin: 0; }
+  :root[data-theme] .finding-groq-section-head button { min-height: 36px; height: 36px; display: inline-flex; align-items: center; gap: 7px; padding: 0 12px; border-radius: var(--radius-button); }
+  :root[data-theme] .finding-groq-result { display: grid; gap: 9px; margin-top: 10px; }
+  :root[data-theme] .finding-groq-citations { border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
+  :root[data-theme] .finding-groq-citations summary { padding: 8px 10px; color: var(--text); font-size: 12px; cursor: pointer; }
+  :root[data-theme] .finding-groq-citations ul { display: grid; gap: 5px; margin: 0; padding: 0 12px 10px 28px; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
   :root[data-theme] .finding-detail-unverified { margin-top: 9px !important; padding: 9px 11px; border-left: 3px solid var(--warn); border-radius: var(--radius-control); background: var(--warn-soft); color: var(--warn) !important; }
   :root[data-theme] .finding-detail-ai > section + section { padding-top: 13px; border-top: 1px solid var(--border); }
   :root[data-theme] .finding-detail-ai > section h3 { margin-top: 0; }
@@ -416,6 +425,7 @@
     :root[data-theme] .finding-detail-decision { padding: 13px; }
     :root[data-theme] .finding-detail-ai-heading { align-items: flex-start; flex-wrap: wrap; }
     :root[data-theme] .finding-detail-ai-heading .finding-review-again { margin-left: 0; }
+    :root[data-theme] .finding-groq-section-head { align-items: flex-start; flex-wrap: wrap; }
   }
 }
 

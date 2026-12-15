@@ -61,6 +61,7 @@ class Finding(Base):
     classification: Mapped[dict] = mapped_column(JSON, nullable=False)
     scanner_observation: Mapped[dict] = mapped_column(JSON, nullable=False)
     ai_analysis: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    ai_review_sections: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     verification: Mapped[str] = mapped_column(String(30), default="needs_review", nullable=False)
     assessor_severity: Mapped[str | None] = mapped_column(String(30), nullable=True)
     assessor_comment: Mapped[str] = mapped_column(Text, default="", nullable=False)

@@ -48,17 +48,17 @@ class SavedGroqAssessmentTests(unittest.TestCase):
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(self.engine)
         self.session = sessionmaker(bind=self.engine, expire_on_commit=False)()
-        self.target = Target(id=str(uuid.uuid4()), name="Contnental", url="https://contnental-gym.vercel.app/register",
-                             owner_contact="owner", in_scope=["https://contnental-gym.vercel.app/"], out_of_scope=[])
+        self.target = Target(id=str(uuid.uuid4()), name="Contnental", url="https://contnental-fitness-gym-iota.vercel.app/register",
+                             owner_contact="owner", in_scope=["https://contnental-fitness-gym-iota.vercel.app/"], out_of_scope=[])
         self.scan = Scan(id=str(uuid.uuid4()), target_id=self.target.id, source="OWASP ZAP JSON import", status="complete",
                          configuration={"repository_identity": "earljonas/contnental-gym", "repository_branch": "main"}, raw_output={})
         self.finding = Finding(
             id=str(uuid.uuid4()), scan_id=self.scan.id, title="Re-examine Cache-control Directives",
-            url="https://contnental-gym.vercel.app/register", target_url="https://contnental-gym.vercel.app/register",
+            url="https://contnental-fitness-gym-iota.vercel.app/register", target_url="https://contnental-fitness-gym-iota.vercel.app/register",
             category="Cache Management", scanner_severity="informational", risk_level="Informational",
             description="The report identifies a Cache-Control directive.", remediation="Review cache policy.", evidence="",
             classification={}, scanner_observation={"alert": "Re-examine Cache-control Directives", "risk": "Informational",
-                                                    "confidence": "Medium", "url": "https://contnental-gym.vercel.app/register",
+                                                    "confidence": "Medium", "url": "https://contnental-fitness-gym-iota.vercel.app/register",
                                                     "solution": "Review the Cache-Control policy."},
         )
         self.session.add_all([self.target, self.scan, self.finding])
