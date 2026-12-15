@@ -872,8 +872,13 @@ button:disabled, [aria-disabled="true"] { background: var(--disabled-bg); color:
 
 /* Keep finding details on one calm surface instead of stacking nested cards. */
 :root[data-theme] .finding-detail-grid { gap: 0 clamp(22px, 3vw, 38px); margin-top: 20px; }
+:root[data-theme] .finding-detail-clean { min-width: 0; }
+:root[data-theme] .finding-detail-grid { grid-template-columns: minmax(0, 1.35fr) minmax(280px, .75fr); align-items: start; }
 :root[data-theme] .finding-detail-main,
 :root[data-theme] .finding-detail-side { gap: 0; }
+:root[data-theme] .finding-detail-main,
+:root[data-theme] .finding-detail-side,
+:root[data-theme] .finding-detail-section { min-width: 0; overflow-wrap: anywhere; }
 :root[data-theme] .finding-detail-side { padding-left: clamp(18px, 2.5vw, 30px); border-left: 1px solid var(--border); }
 :root[data-theme] .panel.finding-detail-section,
 :root[data-theme] .finding-detail-section { padding: 19px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
@@ -882,6 +887,22 @@ button:disabled, [aria-disabled="true"] { background: var(--disabled-bg); color:
 :root[data-theme] .finding-detail-section > p { color: var(--text-muted); font-size: 14px; line-height: 1.65; }
 :root[data-theme] .finding-detail-section h3 { font-size: 16px; }
 :root[data-theme] .finding-detail-section .finding-detail-section-heading { align-items: center; }
+:root[data-theme] .finding-detail-section-heading > div { min-width: 0; }
+:root[data-theme] .finding-detail-section h3 { margin-top: 3px; }
+:root[data-theme] .finding-detail-title h2 { overflow-wrap: anywhere; }
+:root[data-theme] .finding-source-chips { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; max-width: 55%; }
+:root[data-theme] .finding-source-chips span { max-width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--text-muted); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+:root[data-theme] .finding-more-context { margin-top: 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); }
+:root[data-theme] .finding-more-context summary { padding: 10px 12px; color: var(--text); font-size: 13px; cursor: pointer; }
+:root[data-theme] .finding-more-context > p { margin: 0; padding: 0 12px 10px; color: var(--text-muted); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+:root[data-theme] .finding-evidence-brief { font-size: 12px !important; }
+:root[data-theme] .finding-unverified-note { padding: 10px 12px; border-left: 2px solid var(--warn); border-radius: var(--radius-control); background: var(--warn-soft); color: var(--text); }
+:root[data-theme] .human-check-section > h3 { margin: 5px 0 10px; }
+:root[data-theme] .human-check-section .human-verification-step { margin-top: 8px; }
+:root[data-theme] .human-check-section .human-verification-step:first-of-type { margin-top: 10px; }
+:root[data-theme] .repository-numbered-evidence details { min-width: 0; }
+:root[data-theme] .repository-numbered-evidence details > summary { display: block; color: var(--text); font: 12px/1.5 var(--font-mono, monospace); overflow-wrap: anywhere; cursor: pointer; }
+:root[data-theme] .repository-numbered-evidence details > pre { margin-top: 8px; }
 :root[data-theme] .decision-actions { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 :root[data-theme] .notice { align-items: flex-start; }
 :root[data-theme] .notice > span { min-width: 0; flex: 1 1 auto; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
@@ -892,7 +913,9 @@ button:disabled, [aria-disabled="true"] { background: var(--disabled-bg); color:
 :root[data-theme] .autofix-content { padding: 22px clamp(18px, 3vw, 30px); }
 
 @media (max-width: 760px) {
+  :root[data-theme] .finding-detail-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
   :root[data-theme] .finding-detail-side { padding-left: 0; border-left: 0; }
+  :root[data-theme] .finding-source-chips { max-width: 100%; justify-content: flex-start; }
   :root[data-theme] .finding-detail-main > .finding-detail-section:first-child { padding-top: 19px; }
 }
 
