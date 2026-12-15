@@ -2165,15 +2165,47 @@ async def review_finding_section(finding_id: str, section: str, body: GroqSectio
         raise HTTPException(status_code=500, detail="The focused Groq request could not be reduced to its safe input budget. No AI result was saved.")
 
     model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    request_body = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_completion_tokens": GROQ_SECTION_MAX_COMPLETION_TOKENS,
+        "response_format": {"type": "json_object"},
+    }
     try:
         async with httpx.AsyncClient(timeout=90) as client:
             response = await client.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={"model": model, "messages": messages, "temperature": 0.2,
-                      "max_completion_tokens": GROQ_SECTION_MAX_COMPLETION_TOKENS,
-                      "response_format": {"type": "json_object"}},
+                json=request_body,
             )
+            # Groq's JSON mode can occasionally reject a generation before it
+            # returns a completion (notably gpt-oss `failed_generation`). Retry
+            # once without server-side JSON mode; the system prompt still asks
+            # for the same compact JSON object and the normal parser/validation
+            # below remains in force. This avoids turning a transient format
+            # failure into a dead Groq action without accepting unvalidated text.
+            if not response.is_success and response.status_code in {400, 422}:
+                try:
+                    error_payload = response.json()
+                    groq_error = error_payload.get("error", {}) if isinstance(error_payload, dict) else {}
+                    groq_error_text = " ".join(str(groq_error.get(key) or "") for key in ("message", "code", "type")).casefold() if isinstance(groq_error, dict) else ""
+                except (ValueError, AttributeError):
+                    groq_error_text = ""
+                is_json_generation_failure = (
+                    "failed_generation" in groq_error_text
+                    or "failed to generate json" in groq_error_text
+                    or "failed to generate valid json" in groq_error_text
+                    or "json_validate_failed" in groq_error_text
+                )
+                if is_json_generation_failure:
+                    retry_body = dict(request_body)
+                    retry_body.pop("response_format", None)
+                    response = await client.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                        json=retry_body,
+                    )
         if not response.is_success:
             detail = "Groq request failed."
             try:
