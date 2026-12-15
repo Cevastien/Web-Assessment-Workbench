@@ -263,9 +263,10 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .findings-table { min-width: 900px; }
 .findings-table th:nth-child(1), .findings-table td:nth-child(1) { width: 28%; }
 .findings-table th:nth-child(2), .findings-table td:nth-child(2) { width: 14%; }
-.findings-table th:nth-child(3), .findings-table td:nth-child(3) { width: 34%; }
+.findings-table th:nth-child(3), .findings-table td:nth-child(3) { width: 32%; }
 .findings-table th:nth-child(4), .findings-table td:nth-child(4) { width: 14%; }
-.findings-table th:nth-child(5), .findings-table td:nth-child(5) { width: 10%; }
+.findings-table th:nth-child(5), .findings-table td:nth-child(5) { width: 12%; }
+.findings-table th:nth-child(5) { text-align: right; }
 .findings-table td:nth-child(1) small { display: block; line-height: 1.35; }
 .findings-table .endpoint-cell { overflow-wrap: anywhere; }
 .finding-priority-strip { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin: var(--space-3) 0 var(--space-4); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
@@ -688,11 +689,12 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .finding-detail-section .comment-label textarea { width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text); resize: vertical; }
 .finding-lifecycle { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 12px; }
 .finding-local-task { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-muted); font-size: 12px; }
-.finding-row-actions { display: flex; align-items: center; gap: 9px; }
+.finding-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; white-space: nowrap; }
+.finding-open-action { display: inline-flex; min-width: 58px; min-height: 34px; height: 34px; align-items: center; justify-content: center; padding: 0 11px; font-size: 12px; line-height: 1; text-decoration: none; }
 .finding-actions-menu { position: relative; display: inline-block; flex: 0 0 auto; }
-.finding-actions-menu > summary { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--text-muted); cursor: pointer; list-style: none; }
+.finding-actions-menu > summary { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); cursor: pointer; list-style: none; transition: background-color .16s ease, border-color .16s ease, color .16s ease; }
 .finding-actions-menu > summary::-webkit-details-marker { display: none; }
-.finding-actions-menu > summary:hover, .finding-actions-menu[open] > summary { border-color: var(--accent); color: var(--link); }
+.finding-actions-menu > summary:hover, .finding-actions-menu[open] > summary { border-color: var(--orange); background: var(--surface-2); color: var(--ink); }
 .finding-actions-popover { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; display: grid; width: 220px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); box-shadow: var(--shadow); }
 .finding-actions-popover > span { padding: 7px 9px; color: var(--text-muted); font-size: 11px; }
 .finding-actions-popover button { min-height: 35px; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; font: inherit; font-size: 12px; cursor: pointer; }

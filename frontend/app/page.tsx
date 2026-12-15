@@ -1772,7 +1772,7 @@ export default function Home() {
                     <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td>
                     <td className="endpoint-cell" title={item.url}>{item.url}</td>
                     <td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td>
-                    <td className="finding-row-actions"><button className="table-action" onClick={() => setSelectedFindingId(item.id)}>Open</button>{findingActionsMenu(item)}</td>
+                    <td><div className="finding-row-actions"><button type="button" className="secondary finding-open-action" onClick={() => setSelectedFindingId(item.id)}>Open</button>{findingActionsMenu(item)}</div></td>
                   </tr>;
                 })}</tbody>
               </table>
