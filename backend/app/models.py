@@ -70,6 +70,7 @@ class Finding(Base):
     repository_context_status: Mapped[str] = mapped_column(String(40), default="UNVERIFIED", nullable=False)
     repository_commit: Mapped[str] = mapped_column(String(80), default="", nullable=False)
     repository_branch: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    repository_context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     security_category: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     human_difficulty: Mapped[str] = mapped_column(String(30), default="UNVERIFIED", nullable=False)
     estimated_fix_minutes: Mapped[int | None] = mapped_column(nullable=True)

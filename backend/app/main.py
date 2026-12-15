@@ -197,6 +197,25 @@ async def get_session(request: Request):
     return {"authenticated": bool(identity), "configured": True, "email": identity["email"] if identity else None,
             "surname": surname_from_email(identity["email"]) if identity else None}
 
+def repository_context_for_ui(context: dict) -> dict:
+    """Keep verified repo metadata and a bounded, line-numbered route excerpt for the finding UI."""
+    source_files = context.get("matching_source_files") if isinstance(context.get("matching_source_files"), dict) else {}
+    files = []
+    for path, numbered_source in sorted(source_files.items())[:5]:
+        lines = str(numbered_source).splitlines()
+        files.append({"path": str(path), "lines": lines[:120], "truncated": len(lines) > 120})
+    return {
+        "status": str(context.get("context_status") or "UNVERIFIED"),
+        "repository_status": str(context.get("repository_status") or "UNVERIFIED repository"),
+        "repository_identity": str(context.get("repository_identity") or ""),
+        "branch": str(context.get("branch") or ""),
+        "commit_sha": str(context.get("source_commit") or ""),
+        "route": str(context.get("route") or ""),
+        "files": files,
+        "error": str(context.get("context_error") or ""),
+        "scan_timestamp": str(context.get("scan_timestamp") or ""),
+    }
+
 @app.post("/auth/github/connect")
 async def github_connect(body: GithubConnectionRequest, request: Request, db: Session = Depends(get_db)):
     config = auth_configuration()
@@ -287,6 +306,37 @@ async def github_disconnect(request: Request, db: Session = Depends(get_db)):
         db.commit()
     return {"status": "not_connected", "revoked": revoked}
 
+@app.post("/findings/{finding_id}/repository-context")
+async def refresh_finding_repository_context(finding_id: str, request: Request, db: Session = Depends(get_db)):
+    finding = db.get(Finding, finding_id)
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found.")
+    scan = db.get(Scan, finding.scan_id)
+    target = db.get(Target, scan.target_id) if scan else None
+    target_data = {"url": target.url, "in_scope": target.in_scope, "out_of_scope": target.out_of_scope} if target else None
+    identity = request_identity(request)
+    connection = db.get(GithubConnection, identity["email"])
+    token = None
+    if connection:
+        try:
+            token = decrypt_github_token(connection.encrypted_access_token)
+        except RuntimeError:
+            connection.connection_status = "unverified"
+    context = await build_repository_context(
+        finding.url, target_data, github_token=token,
+        branch=connection.branch if token and connection else None,
+        pinned_commit_sha=connection.commit_sha if token and connection else None,
+    )
+    finding.repository_status = str(context.get("repository_status") or "UNVERIFIED repository")
+    finding.repository_context_status = str(context.get("context_status") or "UNVERIFIED")
+    finding.repository_commit = str(context.get("source_commit") or "")
+    finding.repository_branch = str(context.get("branch") or "")
+    finding.repository_context = repository_context_for_ui(context)
+    if connection and finding.repository_context_status == "UNVERIFIED":
+        connection.connection_status = "unverified"
+    db.commit()
+    return finding_payload(finding, db)
+
 @app.post("/auth/logout")
 async def logout(request: Request, response: Response):
     check_same_origin(request)
@@ -325,6 +375,7 @@ def initialize_database():
             "repository_context_status": "VARCHAR(40) NOT NULL DEFAULT 'UNVERIFIED'",
             "repository_commit": "VARCHAR(80) NOT NULL DEFAULT ''",
             "repository_branch": "VARCHAR(100) NOT NULL DEFAULT ''",
+            "repository_context": "JSON",
             "security_category": "VARCHAR(120) NOT NULL DEFAULT ''",
             "human_difficulty": "VARCHAR(30) NOT NULL DEFAULT 'UNVERIFIED'",
             "estimated_fix_minutes": "INTEGER",
@@ -633,6 +684,7 @@ def target_payload(target: Target) -> dict:
 
 def finding_payload(finding: Finding, db: Session | None = None) -> dict:
     ai_result = (finding.ai_analysis or {}).get("result", {})
+    repository_context = finding.repository_context if isinstance(finding.repository_context, dict) else {}
     uploader = {}
     repository_identity = ""
     repository_snapshot = {}
@@ -640,7 +692,7 @@ def finding_payload(finding: Finding, db: Session | None = None) -> dict:
         scan = db.get(Scan, finding.scan_id)
         if scan:
             repository_snapshot = scan.configuration or {}
-            repository_identity = str(repository_snapshot.get("repository_identity") or "")
+            repository_identity = str(repository_snapshot.get("repository_identity") or repository_context.get("repository_identity") or "")
             uploaded_by_email = scan.uploaded_by_email
             uploaded_by_surname = scan.uploaded_by_surname
             if not uploaded_by_email:
@@ -690,10 +742,11 @@ def finding_payload(finding: Finding, db: Session | None = None) -> dict:
             "duplicate_fingerprint": finding.duplicate_fingerprint,
             "duplicate_uploaders": duplicate_uploaders, "duplicate_count": len(duplicate_uploaders),
             "repository_status": finding.repository_status, "repository_context_status": finding.repository_context_status,
-            "repository_commit": finding.repository_commit or str(repository_snapshot.get("repository_commit") or ""),
-            "repository_branch": finding.repository_branch or str(repository_snapshot.get("repository_branch") or ""),
+            "repository_commit": finding.repository_commit or str(repository_snapshot.get("repository_commit") or repository_context.get("commit_sha") or ""),
+            "repository_branch": finding.repository_branch or str(repository_snapshot.get("repository_branch") or repository_context.get("branch") or ""),
             "repository_identity": repository_identity,
-            "repository_access_status": str(repository_snapshot.get("repository_access_status", "UNVERIFIED repository")),
+            "repository_access_status": str(repository_snapshot.get("repository_access_status") or repository_context.get("repository_status") or "UNVERIFIED repository"),
+            "repository_context": repository_context or None,
             "security_category": finding.security_category or finding.category,
             "human_difficulty": finding.human_difficulty, "estimated_fix_minutes": finding.estimated_fix_minutes,
             "lifecycle_status": lifecycle, "verified_by_email": finding.verified_by_email,
@@ -1503,6 +1556,7 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
     finding.repository_context_status = str(target_context.get("context_status") or "UNVERIFIED")
     finding.repository_commit = str(target_context.get("source_commit") or "")
     finding.repository_branch = str(target_context.get("branch") or "")
+    finding.repository_context = repository_context_for_ui(target_context)
     if target_context.get("context_status") == "MATCHED":
         target_context["live_response"] = await live_response_headers_for_url(zap_finding["affected_url_endpoint"])
     else:

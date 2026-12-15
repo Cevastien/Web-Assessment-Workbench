@@ -89,6 +89,17 @@ type RegisteredTarget = {
   approved_domains?: string[];
   testing_boundaries?: string[];
 };
+type RepositoryContext = {
+  status: string;
+  repository_status: string;
+  repository_identity: string;
+  branch: string;
+  commit_sha: string;
+  route: string;
+  files: { path: string; lines: string[]; truncated: boolean }[];
+  error: string;
+  scan_timestamp: string;
+};
 type Finding = {
   id: string;
   scan_id: string;
@@ -115,6 +126,7 @@ type Finding = {
   repository_commit?: string;
   repository_branch?: string;
   repository_identity?: string;
+  repository_context?: RepositoryContext | null;
   security_category?: string;
   human_difficulty?: string;
   estimated_fix_minutes?: number | null;
@@ -427,6 +439,8 @@ export default function Home() {
   const [clearAuditConfirmText, setClearAuditConfirmText] = useState("");
   const [aiRunningIds, setAiRunningIds] = useState<string[]>([]);
   const [aiError, setAiError] = useState("");
+  const [repositoryEvidenceLoadingIds, setRepositoryEvidenceLoadingIds] = useState<string[]>([]);
+  const [repositoryEvidenceErrors, setRepositoryEvidenceErrors] = useState<Record<string, string>>({});
   const [githubConnection, setGithubConnection] = useState<GithubConnection>({ status: "not_connected" });
   const [githubOAuthReady, setGithubOAuthReady] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
@@ -1067,6 +1081,21 @@ export default function Home() {
     }
   }
 
+  async function loadRepositoryEvidence(item: Finding) {
+    setRepositoryEvidenceErrors((errors) => ({ ...errors, [item.id]: "" }));
+    setRepositoryEvidenceLoadingIds((ids) => ids.includes(item.id) ? ids : [...ids, item.id]);
+    try {
+      const response = await apiFetch(`${API}/findings/${item.id}/repository-context`, { method: "POST" });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(data.detail || "Could not load repository source evidence.");
+      setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
+    } catch (error) {
+      setRepositoryEvidenceErrors((errors) => ({ ...errors, [item.id]: error instanceof Error ? error.message : "Could not load repository source evidence." }));
+    } finally {
+      setRepositoryEvidenceLoadingIds((ids) => ids.filter((id) => id !== item.id));
+    }
+  }
+
   async function prioritizeFindingsWithGroq() {
     const candidates = filteredFindings.filter((item) => item.verification === "needs_review" && workloadMatchesForFinding(item).length === 0).slice(0, 50);
     if (!candidates.length) return;
@@ -1450,13 +1479,24 @@ export default function Home() {
     const findingUploader = item.uploaded_by_surname || (findingScan ? uploaderName(findingScan) : "Unknown");
     const findingUploaderEmail = item.uploaded_by_email || findingScan?.uploaded_by_email || (findingUploader !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
     const duplicateUploaders = workloadMatchesForFinding(item);
+    const repositoryEvidence = item.repository_context;
+    const repositoryStatus = repositoryEvidence?.status || item.repository_context_status || "UNVERIFIED";
+    const repositoryMatched = repositoryStatus === "MATCHED";
+    const repositoryName = repositoryEvidence?.repository_identity || item.repository_identity || "earljonas/contnental-gym";
     return <article className="panel finding-card" key={item.id}>
       <div className="finding-head"><div><span className="eyebrow">ISSUE FROM REPORT · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></div>
       <p className="finding-uploader" title={findingUploaderEmail}><b>Uploaded by:</b> {findingUploader}</p>
       {duplicateUploaders.length > 0 && <p className="finding-duplicate-detail"><span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Shared</span> Same ZAP finding also in: {duplicateUploaders.map((match) => `${match.surname} (${match.finding_count} findings) · ${match.state}`).join("; ")}</p>}
       <p className="finding-url">{item.url}</p>
-      {item.repository_identity && <p className="finding-repository-context" role="status">Repository: {item.repository_identity} · {item.repository_branch || "branch unavailable"} · {item.repository_commit || item.repository_context_status || "UNVERIFIED"}</p>}
-      {item.repository_status === "UNVERIFIED repository" && <p className="repository-unverified-note" role="status">UNVERIFIED repository · {githubConnection.status === "connected" ? "This URL is outside the configured Contnental project scope." : "Connect GitHub with access to the configured repository to collect source evidence."}</p>}
+      <section className="repository-evidence-card" aria-label="Repository code evidence">
+        <div className="repository-evidence-heading"><div><span className="eyebrow">REPOSITORY CODE EVIDENCE</span><b>Repository: {repositoryName}</b></div><span className={`repository-match-status ${repositoryMatched ? "matched" : "unverified"}`}>{repositoryMatched ? "Matched" : "UNVERIFIED repository"}</span></div>
+        {(repositoryEvidence?.branch || item.repository_branch || repositoryEvidence?.commit_sha || item.repository_commit) && <p className="repository-evidence-meta">Branch: {repositoryEvidence?.branch || item.repository_branch || "unknown"} · Commit: <code>{repositoryEvidence?.commit_sha || item.repository_commit || "not pinned"}</code></p>}
+        {repositoryEvidence?.route && <p className="repository-evidence-meta">Matched route: <code>{repositoryEvidence.route}</code></p>}
+        {repositoryEvidence?.files?.length ? <div className="repository-source-files">{repositoryEvidence.files.map((file) => <details key={file.path}><summary>{file.path}{file.truncated ? " · excerpt" : ""}</summary><pre>{file.lines.join("\n")}</pre></details>)}</div> : repositoryEvidence?.error ? <p className="repository-evidence-error" role="status">{repositoryEvidence.error}</p> : <p className="repository-evidence-meta">Numbered source excerpts are not loaded for this finding yet.</p>}
+        {(!repositoryMatched || !repositoryEvidence?.files?.length) && githubConnection.status === "connected" && <button type="button" className="textbutton" disabled={repositoryEvidenceLoadingIds.includes(item.id)} onClick={() => void loadRepositoryEvidence(item)}>{repositoryEvidenceLoadingIds.includes(item.id) ? "Loading source…" : "Load code evidence"}</button>}
+        {!repositoryEvidence && githubConnection.status !== "connected" && <p className="repository-evidence-error">Connect GitHub with access to the configured repository to load numbered source excerpts.</p>}
+        {repositoryEvidenceErrors[item.id] && <p className="repository-evidence-error" role="alert">{repositoryEvidenceErrors[item.id]}</p>}
+      </section>
       {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-summary-head"><div className="eyebrow">AI EXPLANATION · {item.ai_analysis.provider}</div><div className="ai-summary-badges"><span className={severityChipClass(aiRiskLabel)}>{aiRiskLabel} risk</span><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>Evidence: {(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div></div><p className="ai-summary-copy">{ai?.explanation}</p><div className="ai-summary-impact"><b>Why this matters</b><p>{ai?.why_it_matters}</p></div>{ai?.root_cause?.summary && <p className="ai-root-cause"><b>Root cause:</b> {ai.root_cause.summary}</p>}{ai?.primary_recommendation && <div className="ai-primary-recommendation"><b>Groq’s primary recommendation</b><p>{ai.primary_recommendation.summary}</p>{ai.primary_recommendation.file_path && <code>{ai.primary_recommendation.file_path}</code>}{ai.primary_recommendation.code && <pre>{ai.primary_recommendation.code}</pre>}</div>}{Boolean(ai?.alternatives?.length) && <CompactDisclosure title="Other options and trade-offs">{ai?.alternatives?.map((alternative, index) => <div className="ai-alternative" key={index}><b>{alternative.option}</b><p>{alternative.trade_offs}</p>{alternative.steps.length > 0 && <ol>{alternative.steps.map((step, stepIndex) => <li key={stepIndex}>{step}</li>)}</ol>}</div>)}</CompactDisclosure>}{Boolean(ai?.limitations?.length) && <p className="repository-unverified-note"><b>Limitations:</b> {ai?.limitations?.join(" · ")}</p>}<CompactDisclosure title="Check and fix steps" hint="Step-by-step instructions and how to confirm the fix">{ai?.fix_status && <p className={`fix-status-note ${ai.fix_status === "NOT_VERIFIED" ? "not-verified" : ai.fix_status.toLowerCase()}`}><b>Fix status:</b> {ai.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : ai.fix_status}{ai.exact_file_path && ai.exact_file_path !== "UNVERIFIED" ? ` · ${ai.exact_file_path}` : ""}</p>}<div className="ai-detail-grid">{actionSection("How to check", ai?.investigation_steps)}{actionSection("Fix steps", ai?.fix_steps)}{actionSection("Check the fix", ai?.verification_steps)}</div>{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}</CompactDisclosure><CompactDisclosure title="More about this result" hint="Evidence and original ZAP report text"><div className="technical-copy"><p><b>Possible harm:</b> {ai?.possible_impact}</p><p><b>Why this risk level:</b> {ai?.reasoning}</p><p><b>What ZAP reported:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Affected details:</b> {ai?.affected_parameters?.join(", ")}</p>}<div className="evidence-section"><div className="eyebrow">ORIGINAL ZAP DESCRIPTION</div><p>{plainText(item.description) || "No description in the report."}</p><div className="eyebrow">ZAP'S SUGGESTED FIX</div><p>{plainText(item.remediation) || "No fix suggestion in the report."}</p><div className="eyebrow">EVIDENCE RECORDED</div><p>{item.evidence || "The report did not include extra evidence."}</p></div></div></CompactDisclosure><div className="ai-review-time">AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()} <button className="textbutton" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : `Review again with ${selectedAiProvider}`}</button></div></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI EXPLANATION</div><p>{aiRunningIds.includes(item.id) ? "AI is reviewing this issue…" : "No AI review yet. Choose when to spend a request."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Ask {selectedAiProvider} to review</button>}{Boolean(aiError) && <CompactDisclosure title="Why the AI could not answer"><p>{aiError}</p></CompactDisclosure>}</section>}
       <CompactDisclosure title="Your note" hint="Optional"><label className="comment-label"><span className="sr-only">Your note</span><textarea rows={2} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Is the suggested fix correct?" /></label></CompactDisclosure>
       <div className="decision-actions"><span className="ai-auto-status">{item.ai_analysis ? "Check the steps, then choose an answer." : aiRunningIds.includes(item.id) ? "AI is checking…" : "AI review not run"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Decide later</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Not an issue</button><button className="primary" disabled={!item.ai_analysis} title={!item.ai_analysis ? "Review with AI before confirming" : "Confirm after checking that the issue is real and the fix works"} onClick={() => void decideFinding(item, "confirmed")}>Confirm</button></div>
