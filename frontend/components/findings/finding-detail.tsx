@@ -60,11 +60,11 @@ const DECISION_LABEL: Record<Decision, string> = {
 };
 
 const SEVERITY_STYLE: Record<Finding["severity"], string> = {
-  informational: "border-sky-500/30 bg-sky-500/10 text-sky-300",
-  low: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  medium: "border-amber-500/30 bg-amber-500/10 text-amber-300",
-  high: "border-red-500/30 bg-red-500/10 text-red-300",
-  critical: "border-red-500/40 bg-red-500/15 text-red-300",
+  informational: "finding-severity-info",
+  low: "finding-severity-low",
+  medium: "finding-severity-medium",
+  high: "finding-severity-high",
+  critical: "finding-severity-critical",
 };
 
 export function FindingDetail({
@@ -97,15 +97,15 @@ export function FindingDetail({
   const hasRepoDetails = Boolean(finding.repo?.name || finding.repo?.branch || finding.repo?.commit || finding.repo?.note);
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5 p-6">
+    <div className="finding-detail-component panel">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-2">
           <h1 className="text-2xl font-semibold tracking-tight">{finding.title}</h1>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className={cn("capitalize", SEVERITY_STYLE[finding.severity])}>{finding.severity}</Badge>
-            <Badge variant="secondary">{finding.status === "to_review" ? "To review" : DECISION_LABEL[finding.status]}</Badge>
-            {finding.fix.kind === "NO_FIX" && <Badge variant="outline" className="text-muted-foreground">No fix needed</Badge>}
-            {finding.fix.kind === "UNVERIFIED" && <Badge variant="outline" className="text-amber-400">Fix unverified</Badge>}
+            <Badge variant="outline" className={cn("finding-detail-badge", SEVERITY_STYLE[finding.severity])}>{finding.severity}</Badge>
+            <Badge variant="secondary" className={`finding-detail-badge ${finding.status === "to_review" ? "finding-status-review" : "finding-status-closed"}`}>{finding.status === "to_review" ? "To review" : DECISION_LABEL[finding.status]}</Badge>
+            {finding.fix.kind === "NO_FIX" && <Badge variant="outline" className="finding-detail-badge finding-status-neutral">No fix needed</Badge>}
+            {finding.fix.kind === "UNVERIFIED" && <Badge variant="outline" className="finding-detail-badge finding-status-review">Fix unverified</Badge>}
           </div>
         </div>
         <div className="flex gap-2">
@@ -135,7 +135,7 @@ export function FindingDetail({
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <Tabs defaultValue="summary" className="min-w-0">
+        <Tabs defaultValue="summary" className="min-w-0 flex-col finding-detail-tabs">
           <TabsList>
             <TabsTrigger value="summary">Summary</TabsTrigger>
             <TabsTrigger value="evidence">Evidence</TabsTrigger>
@@ -188,7 +188,7 @@ export function FindingDetail({
           </TabsContent>
         </Tabs>
 
-        <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
+        <aside className="space-y-4 finding-detail-sidebar">
           <div className="space-y-3 rounded-md border p-4">
             <h2 className="text-sm font-medium">Your decision</h2>
             <Select value={decision || undefined} onValueChange={(value) => setDecision(value as Decision)}>
