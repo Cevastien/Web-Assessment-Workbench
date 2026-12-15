@@ -1,0 +1,15 @@
+{
+  "display_name": "Contnental Fitness Gym",
+  "github": {
+    "owner": "earljonas",
+    "repository": "contnental-gym",
+    "branch": "main"
+  },
+  "production_domain": "contnental-gym.vercel.app",
+  "approved_domains": ["contnental-gym.vercel.app"],
+  "deployment_environment": "production",
+  "testing_boundaries": [
+    "Only HTTPS routes on the explicitly approved Contnental deployment domains.",
+    "Do not run active scans or destructive checks without separate explicit authorization."
+  ]
+}

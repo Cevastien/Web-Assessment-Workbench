@@ -69,21 +69,10 @@ export async function POST(request: Request) {
     return Response.json({ detail: "Use the Groq test from this website's Settings page." }, { status: 403 });
   }
 
-  const length = Number(request.headers.get("content-length") ?? 0);
-  if (length > 2048) return Response.json({ detail: "Invalid test request." }, { status: 413 });
-
-  let apiKey: unknown;
-  try {
-    const body = await request.json();
-    apiKey = body?.api_key;
-  } catch {
-    return Response.json({ detail: "Invalid test request." }, { status: 400 });
+  const key = process.env.GROQ_API_KEY?.trim();
+  if (!key || key.length < 10) {
+    return Response.json({ detail: "Groq is not configured on the server. The site maintainer must set GROQ_API_KEY in the backend environment." }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
-  if (typeof apiKey !== "string" || apiKey.trim().length < 10 || apiKey.length > 512) {
-    return Response.json({ detail: "Enter a valid Groq API key in first-time setup or AI settings." }, { status: 400 });
-  }
-
-  const key = apiKey.trim();
   try {
     let model = PRIMARY_MODEL;
     let response = await askGroq(key, model);

@@ -31,7 +31,7 @@ class ZapImportTests(unittest.TestCase):
         Base.metadata.drop_all(self.engine)
         self.engine.dispose()
 
-    def test_import_filters_scope_and_report_uses_confirmed_only(self):
+    def test_import_preserves_out_of_scope_findings_as_unverified_and_report_uses_confirmed_only(self):
         report = {"site":[{"alerts":[
             {"alert":"Missing security header","name":"Configuration","risk":"Low","description":"Header is missing.",
              "solution":"Add the header.","cweid":"693","instances":[{"uri":"https://93.184.216.34/app/home","evidence":"Header absent"}]},
@@ -42,12 +42,13 @@ class ZapImportTests(unittest.TestCase):
         ]}]}
         file = UploadFile(filename="zap.json", file=io.BytesIO(json.dumps(report).encode()))
         imported = import_zap(self.target.id, file, self.session)
-        self.assertEqual(imported["findings_imported"], 2)
-        self.assertEqual(imported["instances_skipped_outside_scope"], 2)
+        self.assertEqual(imported["findings_imported"], 4)
+        self.assertEqual(imported["findings_unverified_repository"], 4)
         findings = self.session.scalars(select(Finding).order_by(Finding.title)).all()
         finding = next(item for item in findings if item.title == "Missing security header")
         self.assertEqual(finding.verification, "needs_review")
         self.assertEqual(finding.scanner_observation["risk"], "Low")
+        self.assertEqual(finding.repository_status, "UNVERIFIED repository")
         self.assertEqual(imported["confirmed_findings"], 0)
 
         with self.assertRaises(Exception):
@@ -62,6 +63,14 @@ class ZapImportTests(unittest.TestCase):
         self.assertIn(b"Missing security header", response.body)
         self.assertIn(b"confirmed vulnerabilities", response.body.lower())
         self.assertNotIn(b"Cookie observation", response.body)
+
+    def test_normalized_fingerprint_keeps_parameters_and_removes_fragment(self):
+        from app.main import normalized_finding_url
+        first = normalized_finding_url("https://EXAMPLE.com/register/?b=2&a=1#form")
+        second = normalized_finding_url("https://example.com/register?a=1&b=2#other")
+        third = normalized_finding_url("https://example.com/register?a=2&b=2")
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, third)
 
     def test_import_normalizes_risk_and_redacts_sensitive_values_before_storage(self):
         report = {"site":[{"alerts":[

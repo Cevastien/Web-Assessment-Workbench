@@ -73,14 +73,14 @@ export async function POST(request: Request) {
 
   const raw = await request.text();
   if (raw.length > 72_000) return errorResponse("Filter to fewer findings, then run the AI ranking again.", 413);
-  let body: { api_key?: unknown; findings?: unknown };
+  let body: { findings?: unknown };
   try {
     body = JSON.parse(raw);
   } catch {
     return errorResponse("The ranking request was invalid.", 400);
   }
-  const apiKey = typeof body.api_key === "string" ? body.api_key.trim() : "";
-  if (apiKey.length < 10 || apiKey.length > 512) return errorResponse("Add your Groq API key in Settings before ranking findings.", 400);
+  const apiKey = process.env.GROQ_API_KEY?.trim() ?? "";
+  if (apiKey.length < 10 || apiKey.length > 512) return errorResponse("The server-side GROQ_API_KEY is not configured.", 503);
   if (!Array.isArray(body.findings) || body.findings.length < 1) return errorResponse("There are no open findings in the current filter to rank.", 400);
   if (body.findings.length > MAX_FINDINGS) return errorResponse(`This request can rank up to ${MAX_FINDINGS} open findings. Narrow the uploader, risk, or search filters first.`, 400);
 
@@ -155,7 +155,7 @@ export async function POST(request: Request) {
       const message = status === 429
         ? "Groq's request limit was reached. Wait a bit and retry."
         : status === 401 || status === 403
-          ? "Groq did not accept this key. Check the key in Settings."
+          ? "Groq did not accept the server-configured API key. Check the backend environment configuration."
           : `Groq could not rank the findings (HTTP ${status}).`;
       return errorResponse(message, 502);
     }

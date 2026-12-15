@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import DateTime, ForeignKey, JSON, String, Text
+from sqlalchemy import DateTime, ForeignKey, JSON, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from .database import Base
 
@@ -65,6 +65,25 @@ class Finding(Base):
     assessor_severity: Mapped[str | None] = mapped_column(String(30), nullable=True)
     assessor_comment: Mapped[str] = mapped_column(Text, default="", nullable=False)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duplicate_fingerprint: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    repository_status: Mapped[str] = mapped_column(String(40), default="UNVERIFIED", nullable=False)
+    repository_context_status: Mapped[str] = mapped_column(String(40), default="UNVERIFIED", nullable=False)
+    repository_commit: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    repository_branch: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    security_category: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    human_difficulty: Mapped[str] = mapped_column(String(30), default="UNVERIFIED", nullable=False)
+    estimated_fix_minutes: Mapped[int | None] = mapped_column(nullable=True)
+    lifecycle_status: Mapped[str] = mapped_column(String(40), default="Detected", nullable=False)
+    verified_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    verified_by_surname: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    fix_implemented_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fix_implemented_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    fix_implemented_by_surname: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    retested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retested_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    retested_by_surname: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    retest_status: Mapped[str] = mapped_column(String(30), default="not_retested", nullable=False)
+    retest_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     # Stable report/import fields retained alongside the richer assessment fields above.
     target_url: Mapped[str] = mapped_column(String(2048), default="", nullable=False)
@@ -76,3 +95,15 @@ class Finding(Base):
     ai_remediation: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="Needs Review", nullable=False)
     severity_override: Mapped[str | None] = mapped_column(String(30), nullable=True)
+
+class EvidenceArtifact(Base):
+    __tablename__ = "evidence_artifacts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id", ondelete="CASCADE"), nullable=False, index=True)
+    uploader_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    uploader_surname: Mapped[str] = mapped_column(String(100), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)

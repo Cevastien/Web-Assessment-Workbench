@@ -50,7 +50,6 @@ const severityChipClass = (severity: string) => {
 const displaySeverityLabel = (severity: string) => severity.toLowerCase() === "info" ? "Informational" : severity.charAt(0).toUpperCase() + severity.slice(1);
 
 const THEME_STORAGE_KEY = "web-assessment-theme";
-const GROQ_KEY_SESSION_KEY = "web-assessment-groq-key-v1";
 const SETUP_DONE_SESSION_KEY = "web-assessment-first-run-complete-v1";
 const SETUP_STEP_SESSION_KEY = "web-assessment-first-run-step-v1";
 type ThemePreference = "light" | "dark" | "system";
@@ -61,10 +60,8 @@ async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   return response;
 }
 
-function aiAnalysisRequestOptions(currentKey = ""): RequestInit {
-  const apiKey = currentKey.trim() || window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY)?.trim();
-  if (!apiKey) throw new Error("Add your Groq API key in first-time setup or AI settings before requesting a review.");
-  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_key: apiKey }) };
+function aiAnalysisRequestOptions(): RequestInit {
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
 }
 
 const nav = [
@@ -86,6 +83,10 @@ type RegisteredTarget = {
   owner_contact: string;
   in_scope: string[];
   out_of_scope: string[];
+  repository_identity?: string;
+  repository_branch?: string;
+  approved_domains?: string[];
+  testing_boundaries?: string[];
 };
 type Finding = {
   id: string;
@@ -96,6 +97,7 @@ type Finding = {
   url: string;
   category: string;
   scanner_severity: string;
+  risk_level?: string;
   description: string;
   remediation: string;
   evidence: string;
@@ -104,6 +106,21 @@ type Finding = {
   assessor_severity: string | null;
   assessor_comment: string;
   verified_at?: string | null;
+  duplicate_fingerprint?: string;
+  duplicate_uploaders?: string[];
+  duplicate_count?: number;
+  repository_status?: string;
+  repository_context_status?: string;
+  repository_commit?: string;
+  repository_branch?: string;
+  security_category?: string;
+  human_difficulty?: string;
+  estimated_fix_minutes?: number | null;
+  lifecycle_status?: string;
+  verified_by_surname?: string | null;
+  retest_status?: string;
+  retested_at?: string | null;
+  retest_notes?: string;
   ai_analysis?: {
     provider: string;
     model: string;
@@ -129,6 +146,18 @@ type Finding = {
       verification_steps?: AiActionStep[];
       requires_active_test?: boolean;
       active_test_note?: string;
+      root_cause?: { summary: string; evidence: string[] };
+      primary_recommendation?: { summary: string; file_path: string; code: string; steps: string[] };
+      alternatives?: { option: string; trade_offs: string; steps: string[] }[];
+      verification?: { steps: string[]; expected_result: string; status: string };
+      limitations?: string[];
+      human_difficulty?: string;
+      estimated_fix_minutes?: number;
+      security_category?: string;
+      repository_confidence?: string;
+      detection_confidence?: string;
+      root_cause_confidence?: string;
+      remediation_confidence?: string;
     };
     notice: string;
   } | null;
@@ -225,11 +254,7 @@ function vulnerabilityKey(value: string) {
 }
 
 function estimatedDifficulty(finding: Finding) {
-  const type = `${finding.title} ${finding.category}`.toLowerCase();
-  if (/sql injection|command injection|cross.?site scripting|\bxss\b|ssrf|path traversal|authentication bypass|deserializ|remote code/.test(type)) return "High";
-  if (/access control|authorization|authentication|session|csrf|cors|content security|cookie|cache|configuration|https|transport security/.test(type)) return "Moderate";
-  if (["critical", "high", "medium"].includes(finding.scanner_severity.toLowerCase())) return "Moderate";
-  return "Low";
+  return finding.human_difficulty ?? finding.ai_analysis?.result?.human_difficulty ?? "UNVERIFIED";
 }
 
 function formatEffort(seconds: number) {
@@ -385,7 +410,6 @@ export default function Home() {
   const visitLoggedRef = useRef(false);
   const [settingsView, setSettingsView] = useState("Target & scope");
   const [themePreference, setThemePreference] = useState<ThemePreference>("dark");
-  const [groqApiKey, setGroqApiKey] = useState("");
   const [groqSetupComplete, setGroqSetupComplete] = useState(false);
   const [setupStep, setSetupStep] = useState(1);
   const [setupZapInstalled, setSetupZapInstalled] = useState(false);
@@ -417,8 +441,6 @@ export default function Home() {
 
   useEffect(() => {
     try {
-      const savedKey = window.sessionStorage.getItem(GROQ_KEY_SESSION_KEY) ?? "";
-      setGroqApiKey(savedKey);
       const completed = window.sessionStorage.getItem(SETUP_DONE_SESSION_KEY) === "true";
       const savedStep = Number(window.sessionStorage.getItem(SETUP_STEP_SESSION_KEY) || "1");
       setGroqSetupComplete(completed);
@@ -512,9 +534,8 @@ export default function Home() {
     }).finally(() => { if (active) setAuthLoading(false); });
     const expired = () => {
       setAuthenticated(false); setLoginError("Your sign-in expired. Please sign in again.");
-      try { window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY); } catch { /* Continue clearing the signed-in workspace. */ }
       try { [SETUP_DONE_SESSION_KEY, SETUP_STEP_SESSION_KEY, "web-assessment-zap-installed", "web-assessment-test-authorized", "web-assessment-zap-json-ready"].forEach((key) => window.sessionStorage.removeItem(key)); } catch { /* The setup gate will reset on the next sign-in. */ }
-      setGroqApiKey(""); setGroqSetupComplete(false);
+      setGroqSetupComplete(false);
       setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setUserSurname("");
       setTargets([]); setScans([]); setFindings([]); setRegistered(null); setHealth(null);
     };
@@ -524,9 +545,8 @@ export default function Home() {
 
   async function signOut() {
     try { await fetch(`${API}/auth/logout`, { method: "POST", credentials: "same-origin" }); } catch { /* Clear the local view even if the server is unavailable. */ }
-    try { window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY); } catch { /* The key remains tab-scoped if browser storage is unavailable. */ }
     try { [SETUP_DONE_SESSION_KEY, SETUP_STEP_SESSION_KEY, "web-assessment-zap-installed", "web-assessment-test-authorized", "web-assessment-zap-json-ready"].forEach((key) => window.sessionStorage.removeItem(key)); } catch { /* Clear setup state on the next sign-in. */ }
-    setGroqApiKey(""); setGroqSetupComplete(false);
+    setGroqSetupComplete(false);
     setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setUserSurname("");
     setAuthenticated(false);
     setTargets([]); setScans([]); setFindings([]);
@@ -905,54 +925,39 @@ export default function Home() {
   }
 
   function saveAiProviderSettings(): boolean {
-    const apiKey = groqApiKey.trim();
-    if (!apiKey) {
+    if (health?.services?.ai?.status !== "configured") {
       setNoticeError(true);
-      setNotice("Enter your Groq API key before saving.");
+      setNotice("The server-side GROQ_API_KEY is not configured yet. Add it to the backend environment, then refresh service status.");
       return false;
     }
     try {
-      window.sessionStorage.setItem(GROQ_KEY_SESSION_KEY, apiKey);
+      window.sessionStorage.setItem(SETUP_DONE_SESSION_KEY, "true");
       setAiError("");
       setNoticeError(false);
-      setNotice("Groq is ready in this browser session. New AI reviews will use Groq.");
+      setNotice("The server-side Groq connection is ready. AI reviews run through the backend.");
       return true;
     } catch {
       setNoticeError(true);
-      setNotice("This browser could not save the Groq key for this session.");
+      setNotice("This browser could not save the setup state.");
       return false;
     }
   }
 
   function updateGroqApiKey(value: string) {
-    setGroqApiKey(value);
-    try {
-      if (value.trim()) window.sessionStorage.setItem(GROQ_KEY_SESSION_KEY, value.trim());
-      else window.sessionStorage.removeItem(GROQ_KEY_SESSION_KEY);
-    } catch { /* The review request can still use the current key held in state. */ }
-    setGroqTestResult("");
-    setGroqTestError("");
+    void value;
   }
 
   async function testGroqConnection(): Promise<boolean> {
-    const apiKey = groqApiKey.trim();
-    if (!apiKey) {
-      setGroqTestError("Enter your Groq API key above first.");
-      setGroqTestResult("");
-      return false;
-    }
     setGroqTestBusy(true);
     setGroqTestError("");
     setGroqTestResult("");
     try {
-      const response = await fetch("/api/groq-test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_key: apiKey }),
-      });
+      const response = await apiFetch(`${API}/health`);
       const data = await readApiJson(response);
-      if (!response.ok) throw new Error(String(data.detail || "Groq connection test failed."));
-      setGroqTestResult(`Groq replied using ${data.model}: ${data.reply}`);
+      const service = data.services?.ai;
+      if (!response.ok || service?.status !== "configured") throw new Error(String(service?.detail || "Server-side Groq is not configured."));
+      setHealth(data as Health);
+      setGroqTestResult(String(service.detail || "Server-side Groq is ready."));
       return true;
     } catch (error) {
       setGroqTestError(error instanceof Error ? error.message : "Groq connection test failed.");
@@ -999,7 +1004,7 @@ export default function Home() {
     setNoticeError(false);
     setAiRunningIds((ids) => ids.includes(item.id) ? ids : [...ids, item.id]);
     try {
-      const response = await apiFetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions(groqApiKey));
+      const response = await apiFetch(`${API}/findings/${item.id}/analyze`, aiAnalysisRequestOptions());
       const data = await readApiJson(response);
       if (!response.ok) throw new Error(data.detail || "AI suggestions failed");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
@@ -1018,7 +1023,7 @@ export default function Home() {
   async function prioritizeFindingsWithGroq() {
     const candidates = filteredFindings.filter((item) => item.verification === "needs_review" && workloadMatchesForFinding(item).length === 0).slice(0, 50);
     if (!candidates.length) return;
-    if (!groqApiKey.trim()) {
+    if (health?.services?.ai?.status !== "configured") {
       setSettingsView("AI provider");
       setSection("Settings");
       return;
@@ -1031,7 +1036,6 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          api_key: groqApiKey,
           findings: candidates.map((item) => ({
             id: item.id,
             title: item.title,
@@ -1157,16 +1161,16 @@ export default function Home() {
   };
   const findingsToReview = findings.filter((item) => item.verification === "needs_review").length;
   const confirmedFindings = findings.filter((item) => item.verification === "confirmed").length;
-  const candidateGroups = new Map<string, { key: string; ownerKey: string; ownerEmail: string; ownerSurname: string; title: string; instances: { finding: Finding; scan: Scan }[] }>();
+  const candidateGroups = new Map<string, { key: string; ownerKey: string; ownerEmail: string; ownerSurname: string; title: string; fingerprint: string; instances: { finding: Finding; scan: Scan }[] }>();
   findings.forEach((finding) => {
     const scan = scans.find((row) => row.id === finding.scan_id);
     if (!scan) return;
     const ownerEmail = (scan.uploaded_by_email || finding.uploaded_by_email || "").toLowerCase();
     const ownerSurname = scan.uploaded_by_surname || finding.uploaded_by_surname || "Unknown";
     const ownerKey = ownerEmail || (ownerSurname !== "Unknown" ? `legacy:${ownerSurname.toLowerCase()}` : `unknown:${scan.id}`);
-    const typeKey = vulnerabilityKey(finding.title);
+    const typeKey = finding.duplicate_fingerprint || `${vulnerabilityKey(finding.title)}::${finding.url.split("#")[0].replace(/\/+$/, "").toLowerCase()}`;
     const key = `${ownerKey}::${typeKey}`;
-    const existing = candidateGroups.get(key) ?? { key, ownerKey, ownerEmail, ownerSurname, title: finding.title, instances: [] };
+    const existing = candidateGroups.get(key) ?? { key, ownerKey, ownerEmail, ownerSurname, title: finding.title, fingerprint: typeKey, instances: [] };
     existing.instances.push({ finding, scan });
     candidateGroups.set(key, existing);
   });
@@ -1206,11 +1210,10 @@ export default function Home() {
   const workloadMatchesForFinding = (finding: Finding) => {
     const currentCandidate = candidateByFindingId.get(finding.id);
     if (!currentCandidate || currentCandidate.ownerKey.startsWith("unknown:")) return [];
-    const typeKey = vulnerabilityKey(finding.title);
     const targetIds = new Set(currentCandidate.instances.map(({ scan }) => scan.target_id));
     return presentationCandidates.filter((candidate) => candidate.ownerKey !== currentCandidate.ownerKey
       && !candidate.ownerKey.startsWith("unknown:")
-      && vulnerabilityKey(candidate.title) === typeKey
+      && candidate.fingerprint === currentCandidate.fingerprint
       && candidate.instances.some(({ scan }) => targetIds.has(scan.target_id)))
       .map((candidate) => {
         const selectedForPresentation = Boolean(latestPresentationSelection.get(candidate.key) && candidate.confirmedInstances.length > 0);
@@ -1405,7 +1408,8 @@ export default function Home() {
       <p className="finding-uploader" title={findingUploaderEmail}><b>Uploaded by:</b> {findingUploader}</p>
       {duplicateUploaders.length > 0 && <p className="finding-duplicate-detail"><span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Shared</span> Same ZAP finding also in: {duplicateUploaders.map((match) => `${match.surname} (${match.finding_count} findings) · ${match.state}`).join("; ")}</p>}
       <p className="finding-url">{item.url}</p>
-      {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-summary-head"><div className="eyebrow">AI EXPLANATION · {item.ai_analysis.provider}</div><div className="ai-summary-badges"><span className={severityChipClass(aiRiskLabel)}>{aiRiskLabel} risk</span><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>Evidence: {(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div></div><p className="ai-summary-copy">{ai?.explanation}</p><div className="ai-summary-impact"><b>Why this matters</b><p>{ai?.why_it_matters}</p></div><CompactDisclosure title="Check and fix steps" hint="Step-by-step instructions and how to confirm the fix">{ai?.fix_status && <p className={`fix-status-note ${ai.fix_status === "NOT_VERIFIED" ? "not-verified" : ai.fix_status.toLowerCase()}`}><b>Fix status:</b> {ai.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : ai.fix_status}{ai.exact_file_path && ai.exact_file_path !== "UNVERIFIED" ? ` · ${ai.exact_file_path}` : ""}</p>}<div className="ai-detail-grid">{actionSection("How to check", ai?.investigation_steps)}{actionSection("Fix steps", ai?.fix_steps)}{actionSection("Check the fix", ai?.verification_steps)}</div>{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}</CompactDisclosure><CompactDisclosure title="More about this result" hint="Evidence and original ZAP report text"><div className="technical-copy"><p><b>Possible harm:</b> {ai?.possible_impact}</p><p><b>Why this risk level:</b> {ai?.reasoning}</p><p><b>What ZAP reported:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Affected details:</b> {ai?.affected_parameters?.join(", ")}</p>}<div className="evidence-section"><div className="eyebrow">ORIGINAL ZAP DESCRIPTION</div><p>{plainText(item.description) || "No description in the report."}</p><div className="eyebrow">ZAP'S SUGGESTED FIX</div><p>{plainText(item.remediation) || "No fix suggestion in the report."}</p><div className="eyebrow">EVIDENCE RECORDED</div><p>{item.evidence || "The report did not include extra evidence."}</p></div></div></CompactDisclosure><div className="ai-review-time">AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()} <button className="textbutton" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : `Review again with ${selectedAiProvider}`}</button></div></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI EXPLANATION</div><p>{aiRunningIds.includes(item.id) ? "AI is reviewing this issue…" : "No AI review yet. Choose when to spend a request."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Ask {selectedAiProvider} to review</button>}{Boolean(aiError) && <CompactDisclosure title="Why the AI could not answer"><p>{aiError}</p></CompactDisclosure>}</section>}
+      {item.repository_status === "UNVERIFIED repository" && <p className="repository-unverified-note" role="status">UNVERIFIED repository · this report URL is outside the configured Contnental project scope.</p>}
+      {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-summary-head"><div className="eyebrow">AI EXPLANATION · {item.ai_analysis.provider}</div><div className="ai-summary-badges"><span className={severityChipClass(aiRiskLabel)}>{aiRiskLabel} risk</span><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>Evidence: {(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div></div><p className="ai-summary-copy">{ai?.explanation}</p><div className="ai-summary-impact"><b>Why this matters</b><p>{ai?.why_it_matters}</p></div>{ai?.root_cause?.summary && <p className="ai-root-cause"><b>Root cause:</b> {ai.root_cause.summary}</p>}{ai?.primary_recommendation && <div className="ai-primary-recommendation"><b>Groq’s primary recommendation</b><p>{ai.primary_recommendation.summary}</p>{ai.primary_recommendation.file_path && <code>{ai.primary_recommendation.file_path}</code>}{ai.primary_recommendation.code && <pre>{ai.primary_recommendation.code}</pre>}</div>}{Boolean(ai?.alternatives?.length) && <CompactDisclosure title="Other options and trade-offs">{ai?.alternatives?.map((alternative, index) => <div className="ai-alternative" key={index}><b>{alternative.option}</b><p>{alternative.trade_offs}</p>{alternative.steps.length > 0 && <ol>{alternative.steps.map((step, stepIndex) => <li key={stepIndex}>{step}</li>)}</ol>}</div>)}</CompactDisclosure>}{Boolean(ai?.limitations?.length) && <p className="repository-unverified-note"><b>Limitations:</b> {ai?.limitations?.join(" · ")}</p>}<CompactDisclosure title="Check and fix steps" hint="Step-by-step instructions and how to confirm the fix">{ai?.fix_status && <p className={`fix-status-note ${ai.fix_status === "NOT_VERIFIED" ? "not-verified" : ai.fix_status.toLowerCase()}`}><b>Fix status:</b> {ai.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : ai.fix_status}{ai.exact_file_path && ai.exact_file_path !== "UNVERIFIED" ? ` · ${ai.exact_file_path}` : ""}</p>}<div className="ai-detail-grid">{actionSection("How to check", ai?.investigation_steps)}{actionSection("Fix steps", ai?.fix_steps)}{actionSection("Check the fix", ai?.verification_steps)}</div>{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}</CompactDisclosure><CompactDisclosure title="More about this result" hint="Evidence and original ZAP report text"><div className="technical-copy"><p><b>Possible harm:</b> {ai?.possible_impact}</p><p><b>Why this risk level:</b> {ai?.reasoning}</p><p><b>What ZAP reported:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Affected details:</b> {ai?.affected_parameters?.join(", ")}</p>}<div className="evidence-section"><div className="eyebrow">ORIGINAL ZAP DESCRIPTION</div><p>{plainText(item.description) || "No description in the report."}</p><div className="eyebrow">ZAP'S SUGGESTED FIX</div><p>{plainText(item.remediation) || "No fix suggestion in the report."}</p><div className="eyebrow">EVIDENCE RECORDED</div><p>{item.evidence || "The report did not include extra evidence."}</p></div></div></CompactDisclosure><div className="ai-review-time">AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()} <button className="textbutton" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : `Review again with ${selectedAiProvider}`}</button></div></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI EXPLANATION</div><p>{aiRunningIds.includes(item.id) ? "AI is reviewing this issue…" : "No AI review yet. Choose when to spend a request."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Ask {selectedAiProvider} to review</button>}{Boolean(aiError) && <CompactDisclosure title="Why the AI could not answer"><p>{aiError}</p></CompactDisclosure>}</section>}
       <CompactDisclosure title="Your note" hint="Optional"><label className="comment-label"><span className="sr-only">Your note</span><textarea rows={2} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Is the suggested fix correct?" /></label></CompactDisclosure>
       <div className="decision-actions"><span className="ai-auto-status">{item.ai_analysis ? "Check the steps, then choose an answer." : aiRunningIds.includes(item.id) ? "AI is checking…" : "AI review not run"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Decide later</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Not an issue</button><button className="primary" disabled={!item.ai_analysis} title={!item.ai_analysis ? "Review with AI before confirming" : "Confirm after checking that the issue is real and the fix works"} onClick={() => void decideFinding(item, "confirmed")}>Confirm</button></div>
     </article>;
@@ -1454,17 +1458,17 @@ export default function Home() {
 
         {section === "Pentest activity" && <>
           <div className="stat-grid dashboard-stats activity-stats">
-            <article className="stat"><div>UPLOADERS <IconUsers size={17} /></div><strong>{trackedMembers}</strong></article>
-            <article className="stat"><div>ZAP REPORTS <IconListDetails size={17} /></div><strong>{scans.length}</strong></article>
-            <article className="stat"><div>FIX TIME LOGGED <IconActivity size={17} /></div><strong className="activity-time-stat">{formatEffort(totalAssessmentEffort)}</strong></article>
-            <article className="stat"><div>FINAL PRESENTATION PICKS <IconCircleCheck size={17} /></div><strong>{finalPresentationPool.length}<small> / {trackedMembers * 2}</small></strong></article>
+            <article className="stat"><div>SEVERITY MIX <IconAlertTriangle size={17} /></div><strong className="severity-mix-stat">{["Critical", "High", "Medium", "Low"].map((severity) => <span key={severity} className={`severity-mix-item ${severity.toLowerCase()}`}>{severity[0]} {findings.filter((item) => (item.ai_analysis?.result?.suggested_severity ?? item.risk_level ?? item.scanner_severity).toLowerCase() === severity.toLowerCase()).length}</span>)}</strong></article>
+            <article className="stat"><div>NEW <IconListDetails size={17} /></div><strong>{findings.filter((item) => !item.ai_analysis && item.verification === "needs_review").length}</strong></article>
+            <article className="stat"><div>NEEDS REVIEW <IconUsers size={17} /></div><strong>{findings.filter((item) => item.verification === "needs_review").length}</strong></article>
+            <article className="stat"><div>VERIFIED / SOLVED <IconCircleCheck size={17} /></div><strong>{findings.filter((item) => item.verification === "confirmed" || item.retest_status === "passed").length}</strong></article>
           </div>
           <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Compare, track, and choose</h2><p>Start the work timer when you begin assessing a finding; stop it when you pause. Confirm findings in Findings, then select up to two types per uploader for the presentation.</p></section>
           {currentEffortTimer && <div className="active-effort-banner"><span><b>Work timer running:</b> {currentEffortTimer.finding_title}</span><button className="secondary" disabled={activityActionBusy !== ""} onClick={() => currentEffortTimer.finding_id && void setEffortTimer(currentEffortTimer.finding_id, "stop")}>Stop work timer</button></div>}
           <div className="sectionrow activity-toolbar"><div><h2>Vulnerability assessment</h2><p>Use Findings to compare duplicates and Groq workload priorities.</p></div><div className="activity-filter-tools">{uploaderFilterControl(uploaderFilter, (value) => { setActivityPage(1); setUploaderFilter(value); })}<span className="result-count">{visiblePresentationCandidates.length} types</span></div></div>
           <div className="sectionrow activity-history-heading"><div><h2>Final presentation pool</h2><p>Choose two confirmed vulnerability types per uploader.</p></div><span className="result-count">{finalPresentationPool.length} selected</span></div>
           {finalPresentationPool.length ? <div className="final-pool-grid">{finalPresentationPool.map((candidate) => <article className="panel final-pool-card" key={candidate.key}><div className="final-pool-card-head"><IconCircleCheck size={18} /><div><b>{candidate.title}</b><span>{candidate.ownerSurname} · {candidate.instances.length} report finding{candidate.instances.length === 1 ? "" : "s"}</span></div></div><span className="final-pick-count">{selectionCountByOwner.get(candidate.ownerKey) ?? 0} / 2</span></article>)}</div> : <p className="activity-empty-note">No vulnerabilities selected yet. Choose from the confirmed findings below.</p>}
-          <div className="sectionrow activity-history-heading"><div><h2>Review and choose</h2><p>Difficulty is a system estimate from the ZAP alert type and risk. Fix time counts only while a tester’s timer is running.</p></div></div>
+          <div className="sectionrow activity-history-heading"><div><h2>Review and choose</h2><p>Compare repository evidence, risk, duplicates, and the team’s work before choosing the final presentation findings.</p></div></div>
           {visiblePresentationCandidates.length ? <div className="evidence-list">{visiblePresentationCandidates.map((candidate) => {
             const firstInstance = candidate.instances[0];
             const confirmed = candidate.confirmedInstances.length > 0;
@@ -1473,13 +1477,21 @@ export default function Home() {
             const knownUploader = !candidate.ownerKey.startsWith("unknown:");
             const timerActive = Boolean(currentEffortTimer && candidate.instances.some(({ finding }) => finding.id === currentEffortTimer?.finding_id));
             const effortSeconds = candidate.instances.reduce((total, { finding }) => total + (effortByFinding.get(finding.id) ?? 0), 0);
-            const difficulty = candidate.instances.some(({ finding }) => estimatedDifficulty(finding) === "High") ? "High" : candidate.instances.some(({ finding }) => estimatedDifficulty(finding) === "Moderate") ? "Moderate" : "Low";
+            const difficulty = estimatedDifficulty(firstInstance.finding);
             const reportCount = new Set(candidate.instances.map(({ scan }) => scan.id)).size;
             const selectionFinding = candidate.confirmedInstances[0]?.finding ?? firstInstance.finding;
             const target = targetFor(firstInstance.scan);
+            const aiResult = firstInstance.finding.ai_analysis?.result;
+            const duplicateUploaders = workloadMatchesForFinding(firstInstance.finding);
+            const estimateMinutes = firstInstance.finding.estimated_fix_minutes ?? aiResult?.estimated_fix_minutes;
+            const repositoryEvidence = firstInstance.finding.repository_context_status === "MATCHED" ? "Found" : firstInstance.finding.repository_context_status === "PARTIAL" ? "Partial" : "UNVERIFIED";
             return <article className="panel evidence-row vulnerability-activity-card" key={candidate.key}>
-              <div className="evidence-main"><div><h3>{candidate.title}</h3><p>{candidate.ownerSurname} · {target?.name === "Contnental" ? "Contnental Fitness Gym" : target?.name ?? "Assessment"} · {reportCount} report{reportCount === 1 ? "" : "s"}</p></div><span className={`decision ${confirmed ? "confirmed" : candidate.openInstances.length ? "needs_review" : "rejected"}`}>{confirmed ? "Confirmed finding" : candidate.openInstances.length ? "Needs review" : "Not an issue"}</span></div>
-              <div className="vulnerability-activity-metrics"><div><b>UPLOADED BY</b><span>{candidate.ownerSurname}</span></div><div><b>ASSESSMENT DIFFICULTY</b><span className={`difficulty-tag difficulty-${difficulty.toLowerCase()}`}>{difficulty}</span></div><div><b>WORK TIME</b><span>{formatEffort(effortSeconds)}{timerActive && <i className="timer-live"> · running</i>}</span></div><div><b>ZAP FINDINGS</b><span>{candidate.instances.length}</span></div></div>
+              <div className="evidence-main"><div><h3>{candidate.title}</h3><p>{target?.name === "Contnental" ? "Contnental Fitness Gym" : target?.name ?? "Assessment"} · {reportCount} report{reportCount === 1 ? "" : "s"}</p></div><span className={`decision ${confirmed ? "confirmed" : candidate.openInstances.length ? "needs_review" : "rejected"}`}>{firstInstance.finding.lifecycle_status ?? (confirmed ? "Human reviewed" : "Detected")}</span></div>
+              <div className="activity-vulnerability-tags"><span className={severityChipClass(aiResult?.suggested_severity ?? firstInstance.finding.risk_level ?? firstInstance.finding.scanner_severity)}>{displaySeverityLabel(aiResult?.suggested_severity ?? firstInstance.finding.risk_level ?? firstInstance.finding.scanner_severity)}</span><span className="activity-type">{firstInstance.finding.security_category ?? firstInstance.finding.category}</span><span className={`decision ${firstInstance.finding.repository_status === "Matched" ? "confirmed" : "needs_review"}`}>{firstInstance.finding.repository_status ?? "UNVERIFIED repository"}</span><span className={`decision ${repositoryEvidence === "Found" ? "confirmed" : "needs_review"}`}>Repo evidence: {repositoryEvidence}</span>{duplicateUploaders.length > 0 && <span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Also in {duplicateUploaders.map((uploader) => uploader.surname).join(", ")}</span>}</div>
+              {aiResult?.reasoning && <p className="activity-risk-context">{aiResult.reasoning}</p>}
+              <div className="vulnerability-activity-metrics"><div><b>UPLOADED BY</b><span>{candidate.ownerSurname}</span></div><div><b>HUMAN DIFFICULTY</b><span className={`difficulty-tag ${difficulty === "UNVERIFIED" ? "" : `difficulty-${difficulty.toLowerCase()}`}`}>{difficulty}</span></div><div><b>ESTIMATED / LOGGED</b><span>{estimateMinutes == null ? "UNVERIFIED" : `${estimateMinutes} min`} / {formatEffort(effortSeconds)}{timerActive && <i className="timer-live"> · running</i>}</span></div><div><b>FINDINGS / WORKFLOW</b><span>{candidate.instances.length} · {firstInstance.finding.lifecycle_status ?? "Detected"}</span></div></div>
+              {firstInstance.finding.repository_commit && <p className="activity-repo-commit">contnental-gym · {firstInstance.finding.repository_branch || "main"} · {firstInstance.finding.repository_commit.slice(0, 12)}</p>}
+              {aiResult?.primary_recommendation && <div className="activity-groq-recommendation"><b>Groq recommendation</b><p>{aiResult.primary_recommendation.summary}</p>{aiResult.primary_recommendation.file_path && <small>{aiResult.primary_recommendation.file_path}</small>}{aiResult.primary_recommendation.code && <pre>{aiResult.primary_recommendation.code}</pre>}{Boolean(aiResult.alternatives?.length) && <details><summary>Alternatives and trade-offs</summary>{aiResult.alternatives?.map((alternative, index) => <p key={index}><b>{alternative.option}:</b> {alternative.trade_offs}</p>)}</details>}{aiResult.verification?.steps?.length ? <p><b>Verify:</b> {aiResult.verification.steps.join(" · ")}</p> : null}{aiResult.limitations?.length ? <p><b>Limitations:</b> {aiResult.limitations.join(" · ")}</p> : null}</div>}
               <div className="vulnerability-activity-actions"><button className="secondary" disabled={activityActionBusy !== "" || (!timerActive && Boolean(currentEffortTimer))} onClick={() => void setEffortTimer(timerActive ? currentEffortTimer?.finding_id ?? firstInstance.finding.id : firstInstance.finding.id, timerActive ? "stop" : "start")}>{timerActive ? "Stop work timer" : activityActionBusy === `${firstInstance.finding.id}:start` ? "Starting…" : "Start work timer"}</button><button className={selected ? "secondary" : "primary"} disabled={activityActionBusy !== "" || (!selected && (!confirmed || !knownUploader || selectedCount >= 2))} onClick={() => void setFinalPresentationSelection(selectionFinding.id, !selected)}>{activityActionBusy === `${selectionFinding.id}:presentation` ? "Saving…" : selected ? "Remove from final pool" : !confirmed ? "Confirm before selecting" : !knownUploader ? "Uploader unknown" : selectedCount >= 2 ? "2 picks selected" : "Select for final"}</button></div>
             </article>;
           })}</div> : <section className="panel empty-state"><div className="empty-icon"><IconClipboardList /></div><h2>No vulnerability findings</h2><p>Import a ZAP JSON report to compare the team’s findings.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Import a report</button></section>}
@@ -1524,7 +1536,7 @@ export default function Home() {
         {section === "Vulnerability Findings" && <>
           <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>
           {(findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
-          {!selectedFinding && openFindingsForFilter.length > 0 && (rankableFindings.length > 0 ? <section className="finding-priority-strip" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ~{topFindingPriority.estimated_minutes} min</p> : <p>Rank unique findings for this uploader.</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>Why this finding?</summary><p>{topFindingPriority.rationale}</p><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="secondary finding-priority-button" disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking…" : topPrioritizedFinding ? "Re-rank" : groqApiKey.trim() ? "Rank with Groq" : "Add Groq key"}</button></div></section> : <div className="finding-priority-empty" role="status"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div><p>No unique findings to rank ({sharedOpenFindingsCount} shared).</p></div>)}
+          {!selectedFinding && openFindingsForFilter.length > 0 && (rankableFindings.length > 0 ? <section className="finding-priority-strip" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ~{topFindingPriority.estimated_minutes} min</p> : <p>Rank unique findings for this uploader.</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>Why this finding?</summary><p>{topFindingPriority.rationale}</p><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="secondary finding-priority-button" disabled={findingPriorityBusy} onClick={() => void prioritizeFindingsWithGroq()}>{findingPriorityBusy ? "Ranking…" : topPrioritizedFinding ? "Re-rank" : "Rank with Groq"}</button></div></section> : <div className="finding-priority-empty" role="status"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div><p>No unique findings to rank ({sharedOpenFindingsCount} shared).</p></div>)}
           {selectedFinding ? <><button className="back-link" onClick={() => setSelectedFindingId("")}><IconArrowLeft size={16} /> Back to findings</button>{renderFindingCard(selectedFinding)}</> : filteredFindings.length ? <>
             <div className="finding-table-heading"><div><h2>Findings</h2></div></div>
             <div className="table-scroll">
@@ -1569,9 +1581,9 @@ export default function Home() {
 
         {section === "AI Review" && <>
           <div className="stat-grid dashboard-stats ai-review-stats"><article className="stat"><div>REVIEWED BY AI <IconBrain size={17} /></div><strong>{aiAnalyzedFindings.length}</strong></article><article className="stat"><div>WAITING FOR AI <IconBrain size={17} /></div><strong>{aiPendingFindings.length}</strong></article><article className="stat"><div>NEEDS YOUR DECISION <IconAlertTriangle size={17} /></div><strong>{findings.filter((item) => item.ai_analysis?.result && item.verification === "needs_review").length}</strong></article></div>
-          {!DEMO_MODE && !groqApiKey.trim() && <div className="ai-review-key-note"><p>Add your personal Groq key in Settings to request AI reviews.</p><button className="textbutton" onClick={() => { setSettingsView("AI provider"); setSection("Settings"); }}>Open AI key settings</button></div>}
+          {!DEMO_MODE && health?.services?.ai?.status !== "configured" && <div className="ai-review-key-note"><p>Groq is not configured on the backend yet.</p><button className="textbutton" onClick={() => { setSettingsView("AI provider"); setSection("Settings"); }}>View Groq service status</button></div>}
           <div className="ai-review-controls"><InputGroup className="ai-review-search-field"><InputGroupInput type="search" aria-label="Search AI findings" value={aiReviewSearch} onChange={(event) => { setAiReviewPage(1); setAiReviewSearch(event.target.value); }} placeholder="Search findings..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon></InputGroup>{uploaderFilterControl(aiReviewUploaderFilter, (value) => { setAiReviewPage(1); setAiReviewUploaderFilter(value); }, "Uploaded by")}<span className="result-count">{filteredAiReviewQueue.length} findings</span></div>
-          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scans.find((row) => row.id === item.scan_id); const analysis = item.ai_analysis?.result; const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = analysis?.suggested_severity ?? item.scanner_severity; const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">Not reviewed by AI</span>}</td><td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => { setFindingPage(1); setFindingScanFilter(item.scan_id); setFindingPathFilter(""); setSelectedFindingId(item.id); setSection("Vulnerability Findings"); }}>Review</button> : <button className="table-action" disabled={!groqApiKey.trim() || aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : "Ask AI"}</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Upload ZAP report</button>}</section>}
+          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scans.find((row) => row.id === item.scan_id); const analysis = item.ai_analysis?.result; const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = analysis?.suggested_severity ?? item.scanner_severity; const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">Not reviewed by AI</span>}</td><td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => { setFindingPage(1); setFindingScanFilter(item.scan_id); setFindingPathFilter(""); setSelectedFindingId(item.id); setSection("Vulnerability Findings"); }}>Review</button> : <button className="table-action" disabled={health?.services?.ai?.status !== "configured" || aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : "Ask AI"}</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Upload ZAP report</button>}</section>}
         </>}
 
         {section === "Settings" && <>
@@ -1579,11 +1591,11 @@ export default function Home() {
           {settingsView === "Appearance" && <section className="panel appearance-settings"><div className="eyebrow">DISPLAY</div><h2>Theme</h2><p>Choose light, dark, or match your device.</p><div className="theme-toggle" role="group" aria-label="Color theme">{(["light", "dark", "system"] as const).map((preference) => <button key={preference} type="button" className={themePreference === preference ? "selected" : ""} aria-pressed={themePreference === preference} onClick={() => chooseTheme(preference)}>{preference[0].toUpperCase() + preference.slice(1)}</button>)}</div></section>}
           {settingsView === "Target & scope" && <>
             {targets.length > 1 && <label className="target-selector">Selected target<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
-            {registered ? <><section className="panel target-card"><div className="target-card-head"><div className="target-symbol"><img className="logo-avatar" src="/brand/continental-avatar.svg" alt="" /></div><div><h2>{registered.name}</h2><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><span className="status connected"><i />Authorization recorded</span></div><div className="target-details">{!DEMO_MODE && <div><b>CONTACT</b><span>{registered.owner_contact}</span></div>}{registered.application_description && <div><b>WEBSITE</b><span>{registered.application_description}</span></div>}<div><b>PAGES TO CHECK</b><span>{registered.in_scope.join(", ")}</span></div>{registered.out_of_scope.length > 0 && <div><b>PAGES TO SKIP</b><span>{registered.out_of_scope.join(", ")}</span></div>}</div><div className="target-callout"><IconLock size={15} />Only the pages listed above are included.</div></section>
+            {registered ? <><section className="panel target-card"><div className="target-card-head"><div className="target-symbol"><img className="logo-avatar" src="/brand/continental-avatar.svg" alt="" /></div><div><h2>{registered.name}</h2><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><span className="status connected"><i />Authorization recorded</span></div><div className="target-details">{!DEMO_MODE && <div><b>CONTACT</b><span>{registered.owner_contact}</span></div>}{registered.application_description && <div><b>WEBSITE</b><span>{registered.application_description}</span></div>}{registered.repository_identity && <div><b>BOUND REPOSITORY</b><span>{registered.repository_identity} · {registered.repository_branch ?? "main"}</span></div>}{registered.approved_domains?.length ? <div><b>APPROVED DOMAINS</b><span>{registered.approved_domains.join(", ")}</span></div> : null}<div><b>PAGES TO CHECK</b><span>{registered.in_scope.join(", ")}</span></div>{registered.out_of_scope.length > 0 && <div><b>PAGES TO SKIP</b><span>{registered.out_of_scope.join(", ")}</span></div>}</div><div className="target-callout"><IconLock size={15} />Only the pages listed above are included. ZAP findings outside approved domains or registered scope are retained as UNVERIFIED.</div>{registered.testing_boundaries?.length ? <ul className="target-boundaries">{registered.testing_boundaries.map((boundary) => <li key={boundary}>{boundary}</li>)}</ul> : null}</section>
               </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconGlobe /></div><h2>No websites added</h2><p>Add your website before uploading a report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Add website</button></section>}
           </>}
           {settingsView === "Connected services" && <><div className="service-toolbar"><p>Status updates every 15 seconds.</p><button className="secondary" onClick={() => void refreshHealth()}><IconRefresh size={15} /> Refresh</button></div><div className="service-grid">{services.map((service) => { const value = health?.services[service.key]; return <article className="service" key={service.key}><service.icon size={18} /><div className="servicetext"><b>{service.name}</b><small>{value?.detail ?? "Checking connection…"}</small></div><span className={`status ${value?.status ?? "starting"}`}><i />{value?.status === "ready" ? "Ready for JSON Import" : value?.status ?? "starting"}</span></article>; })}</div><div className="footnote"><IconLock size={16} /><span>A green status means the service responded recently.</span></div></>}
-          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Groq</h2><p>AI uses Groq only when you request a finding review.</p><label>Groq API key<input type="password" autoComplete="off" spellCheck={false} value={groqApiKey} onChange={(event) => updateGroqApiKey(event.target.value)} placeholder="Paste your Groq API key" /><small><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Get your personal Groq API key</a></small></label><div className="btn-row"><button type="button" className="secondary" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Testing Groq…" : "Test Groq connection"}</button><button type="button" className="primary" disabled={!aiSettingsReady || !groqApiKey.trim()} onClick={saveAiProviderSettings}>Save</button></div>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<div className="footnote groq-key-guide"><IconLock size={16} /><span><strong>For each tester:</strong> Sign in to Groq Console, create your own API key, paste it here, then select <b>Test Groq connection</b> and <b>Save</b>. Never share or commit your key. It stays in this browser tab’s session and is sent over HTTPS only for a connection test or AI review.</span></div></section>}
+          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Groq</h2><p>Groq runs on the backend with the server-side GROQ_API_KEY. This browser does not store the key.</p><div className="service"><div><b>Server connection</b><small>{health?.services?.ai?.detail ?? "Checking connection…"}</small></div><span className="status">{health?.services?.ai?.status ?? "starting"}</span></div><div className="btn-row"><button type="button" className="secondary" disabled={groqTestBusy} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Checking Groq…" : "Check server connection"}</button><button type="button" className="primary" disabled={!aiSettingsReady || health?.services?.ai?.status !== "configured"} onClick={saveAiProviderSettings}>Save setup</button></div>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<div className="footnote groq-key-guide"><IconLock size={16} /><span>Add or update GROQ_API_KEY in the backend service environment. It is never sent to the browser.</span></div></section>}
         </>}
       </div>
     </main>
@@ -1626,18 +1638,18 @@ export default function Home() {
     {aiSettingsReady && !groqSetupComplete && !setupImportOpen && <div className="groq-onboarding-backdrop">
       <section className="groq-onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="groq-setup-title" aria-describedby="groq-setup-description">
         <div className="eyebrow">FIRST-TIME SETUP · STEP {setupStep} OF 3</div>
-        <h2 id="groq-setup-title">{setupStep === 1 ? "Connect your personal Groq key" : setupStep === 2 ? "Prepare your ZAP report" : "Import your report"}</h2>
+        <h2 id="groq-setup-title">{setupStep === 1 ? "Connect to Groq" : setupStep === 2 ? "Prepare your ZAP report" : "Import your report"}</h2>
         <p id="groq-setup-description">Complete each step in order. Your progress is saved for this browser session.</p>
-        <div className="setup-progress" aria-label={`Step ${setupStep} of 3`}><span className={setupStep === 1 ? "current" : setupStep > 1 ? "done" : ""}>{setupStep > 1 ? "✓" : "1."} Groq key</span><span className={setupStep === 2 ? "current" : setupStep > 2 ? "done" : ""}>{setupStep > 2 ? "✓" : "2."} ZAP JSON</span><span className={setupStep === 3 ? "current" : ""}>3. Upload</span></div>
+        <div className="setup-progress" aria-label={`Step ${setupStep} of 3`}><span className={setupStep === 1 ? "current" : setupStep > 1 ? "done" : ""}>{setupStep > 1 ? "✓" : "1."} Groq service</span><span className={setupStep === 2 ? "current" : setupStep > 2 ? "done" : ""}>{setupStep > 2 ? "✓" : "2."} ZAP JSON</span><span className={setupStep === 3 ? "current" : ""}>3. Upload</span></div>
         {setupStep === 1 && <div className="groq-setup-steps single-step">
-          <article><b>1. Create and save a private API key</b><p>Open Groq Console, sign in, select <b>API Keys</b> in the left menu, click <b>Create API Key</b>, give it a name, create it, then copy it. Keep it somewhere private so you don’t lose it—never share or photograph it.</p><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Open Groq API Keys ↗</a><label htmlFor="groq-onboarding-key">Paste your personal Groq API key<input id="groq-onboarding-key" type="password" autoComplete="new-password" spellCheck={false} value={groqApiKey} onChange={(event) => updateGroqApiKey(event.target.value)} placeholder="Paste your personal key" /></label></article>
+          <article><b>1. Connect to Groq</b><p>The project maintainer configures GROQ_API_KEY on the backend. The key is not entered into this page or sent to your browser.</p><div className="service"><div><b>Server connection</b><small>{health?.services?.ai?.detail ?? "Checking connection…"}</small></div><span className="status">{health?.services?.ai?.status ?? "starting"}</span></div><button type="button" className="secondary" disabled={groqTestBusy} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Checking…" : "Check Groq connection"}</button></article>
         </div>}
         {setupStep === 2 && <div className="groq-setup-steps single-step"><article><b>2. Install ZAP and export your own JSON</b><p><a href="https://www.zaproxy.org/download/" target="_blank" rel="noreferrer">Download OWASP ZAP Desktop ↗</a>. In ZAP choose <b>Quick Start → Automated Scan</b>, enter only a website you own or have explicit written permission to test, click <b>Attack</b>, and wait for the scan.</p><p>Then choose <b>Report → Generate Report… → Traditional JSON Report</b>, select the site, choose a save location, and generate the report. <a href="https://www.zaproxy.org/docs/desktop/addons/report-generation/" target="_blank" rel="noreferrer">Open the ZAP report guide ↗</a></p><label className="setup-check"><input type="checkbox" checked={setupZapInstalled} onChange={(event) => { setSetupZapInstalled(event.target.checked); window.sessionStorage.setItem("web-assessment-zap-installed", String(event.target.checked)); }} /> I installed or already have OWASP ZAP.</label><label className="setup-check"><input type="checkbox" checked={setupAuthorized} onChange={(event) => { setSetupAuthorized(event.target.checked); window.sessionStorage.setItem("web-assessment-test-authorized", String(event.target.checked)); }} /> I have permission to test the website I will report.</label><label className="setup-check"><input type="checkbox" checked={setupJsonReady} onChange={(event) => { setSetupJsonReady(event.target.checked); window.sessionStorage.setItem("web-assessment-zap-json-ready", String(event.target.checked)); }} /> I exported my own ZAP JSON report.</label></article></div>}
-        {setupStep === 3 && <div className="groq-setup-steps single-step"><article><b>3. Upload and confirm</b><p>Your own report will be recorded under your school email surname (<b>{userSurname || "your surname"}</b>). After import, use <b>Pentest activity</b> in the sidebar to track your upload, vulnerability categories, review progress, and completion.</p><p>The workspace is shared: other signed-in testers can see uploaded reports and activity. Do not upload private or unauthorized data.</p><div className="setup-confirmation"><IconCircleCheck size={18} /> Groq key tested · ZAP report checklist completed</div></article></div>}
+        {setupStep === 3 && <div className="groq-setup-steps single-step"><article><b>3. Upload and confirm</b><p>Your own report will be recorded under your school email surname (<b>{userSurname || "your surname"}</b>). After import, use <b>Pentest activity</b> in the sidebar to track your upload, vulnerability categories, review progress, and completion.</p><p>The workspace is shared: other signed-in testers can see uploaded reports and activity. Do not upload private or unauthorized data.</p><div className="setup-confirmation"><IconCircleCheck size={18} /> Groq service checked · ZAP report checklist completed</div></article></div>}
         {groqTestError && <p className="groq-onboarding-error" role="alert">{groqTestError}</p>}
-        {setupStep === 1 ? <button type="button" className="primary groq-onboarding-continue" disabled={groqTestBusy || !groqApiKey.trim()} onClick={() => void finishGroqSetup()}>{groqTestBusy ? "Checking your key…" : "Test key and continue"}</button> : setupStep === 2 ? <button type="button" className="primary groq-onboarding-continue" disabled={!setupZapInstalled || !setupAuthorized || !setupJsonReady} onClick={() => { setSetupStep(3); window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, "3"); }}>Continue to upload</button> : <button type="button" className="primary groq-onboarding-continue" onClick={openSetupImport}>Choose my ZAP JSON report</button>}
+        {setupStep === 1 ? <button type="button" className="primary groq-onboarding-continue" disabled={groqTestBusy || health?.services?.ai?.status !== "configured"} onClick={() => void finishGroqSetup()}>{groqTestBusy ? "Checking your key…" : "Test service and continue"}</button> : setupStep === 2 ? <button type="button" className="primary groq-onboarding-continue" disabled={!setupZapInstalled || !setupAuthorized || !setupJsonReady} onClick={() => { setSetupStep(3); window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, "3"); }}>Continue to upload</button> : <button type="button" className="primary groq-onboarding-continue" onClick={openSetupImport}>Choose my ZAP JSON report</button>}
         {setupStep > 1 && <button type="button" className="secondary setup-back" onClick={() => { const previous = setupStep - 1; setSetupStep(previous); window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, String(previous)); }}>Back</button>}
-        <p className="groq-onboarding-privacy">Never share or commit your Groq key. It stays in this browser tab’s session, is removed when you sign out, and is sent over HTTPS only for a connection test or AI review.</p>
+        <p className="groq-onboarding-privacy">The Groq API key stays in the backend environment. This browser never receives or stores it.</p>
       </section>
     </div>}
   </div>;
