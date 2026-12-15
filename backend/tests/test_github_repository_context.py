@@ -174,7 +174,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
         StubGithubClient.calls = []
         with patch("app.target_repository.httpx.AsyncClient", StubGithubClient):
             context = asyncio.run(build_repository_context(
-                "https://contnental-fitness-gym-iota.vercel.app/register", github_token="saved-github-token",
+                "https://contnental-gym.vercel.app/register", github_token="saved-github-token",
                 branch="main", pinned_commit_sha=COMMIT,
             ))
         self.assertEqual(context["context_status"], "MATCHED")
@@ -208,11 +208,11 @@ class GithubRepositoryContextTests(unittest.TestCase):
 
     def test_context_maps_home_login_admin_register_and_api_routes(self):
         route_examples = {
-            "https://contnental-fitness-gym-iota.vercel.app/": "app/page.tsx",
-            "https://contnental-fitness-gym-iota.vercel.app/login": "app/login/page.tsx",
-            "https://contnental-fitness-gym-iota.vercel.app/admin": "app/admin/page.tsx",
-            "https://contnental-fitness-gym-iota.vercel.app/register": "app/(auth)/register/page.tsx",
-            "https://contnental-fitness-gym-iota.vercel.app/api/v1/health": "app/api/v1/health/route.ts",
+            "https://contnental-gym.vercel.app/": "app/page.tsx",
+            "https://contnental-gym.vercel.app/login": "app/login/page.tsx",
+            "https://contnental-gym.vercel.app/admin": "app/admin/page.tsx",
+            "https://contnental-gym.vercel.app/register": "app/(auth)/register/page.tsx",
+            "https://contnental-gym.vercel.app/api/v1/health": "app/api/v1/health/route.ts",
         }
         for url, expected_file in route_examples.items():
             with self.subTest(url=url), patch("app.target_repository.httpx.AsyncClient", StubGithubClient):
@@ -224,7 +224,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
     def test_static_artifact_maps_to_project_config_and_shared_context(self):
         with patch("app.target_repository.httpx.AsyncClient", StubGithubClient):
             context = asyncio.run(build_repository_context(
-                "https://contnental-fitness-gym-iota.vercel.app/_next/static/chunks/app.abc123.js",
+                "https://contnental-gym.vercel.app/_next/static/chunks/app.abc123.js",
                 github_token="saved-github-token", branch="main", pinned_commit_sha=COMMIT,
             ))
         self.assertTrue(context["static_artifact"])
@@ -236,7 +236,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
     def test_context_redacts_secrets_excludes_binaries_and_enforces_size_budget(self):
         with patch("app.target_repository.httpx.AsyncClient", StubGithubClient):
             context = asyncio.run(build_repository_context(
-                "https://contnental-fitness-gym-iota.vercel.app/login", github_token="saved-github-token",
+                "https://contnental-gym.vercel.app/login", github_token="saved-github-token",
                 branch="main", pinned_commit_sha=COMMIT,
             ))
         flattened = "\n".join(context["context_files"].values())
@@ -251,12 +251,12 @@ class GithubRepositoryContextTests(unittest.TestCase):
         self.assertLessEqual(context["context_budget"]["files_included"], context["context_budget"]["max_files"])
 
     def test_finding_endpoint_persists_repository_match_and_code_lines(self):
-        target = Target(id="target-1", name="Contnental", url="https://contnental-fitness-gym-iota.vercel.app/register",
-                        owner_contact="owner", in_scope=["https://contnental-fitness-gym-iota.vercel.app/"], out_of_scope=[])
+        target = Target(id="target-1", name="Contnental", url="https://contnental-gym.vercel.app/register",
+                        owner_contact="owner", in_scope=["https://contnental-gym.vercel.app/"], out_of_scope=[])
         scan = Scan(id="scan-1", target_id=target.id, source="OWASP ZAP JSON import", status="complete",
                     configuration={}, raw_output={})
         finding = Finding(id="finding-1", scan_id=scan.id, title="Missing header",
-                          url="https://contnental-fitness-gym-iota.vercel.app/register", target_url="https://contnental-fitness-gym-iota.vercel.app/register",
+                          url="https://contnental-gym.vercel.app/register", target_url="https://contnental-gym.vercel.app/register",
                           category="Security configuration", scanner_severity="Medium", description="",
                           remediation="", evidence="", classification={}, scanner_observation={})
         with patch.dict("os.environ", {"AUTH_SESSION_SECRET": "test-secret-value-that-is-long-enough-123"}):

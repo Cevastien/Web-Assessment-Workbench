@@ -755,11 +755,11 @@ export default function Home() {
     setFormMode("target");
     setTarget({
       name: "Contnental Fitness Gym",
-      url: "https://contnental-fitness-gym-iota.vercel.app/",
+      url: "https://contnental-gym.vercel.app/",
       application_description: "Fitness and strength-conditioning gym website in Davao City.",
       owner_contact: "Earl",
       authorized: false,
-      in_scope: "https://contnental-fitness-gym-iota.vercel.app/",
+      in_scope: "https://contnental-gym.vercel.app/",
       out_of_scope: "",
     });
     setNotice("");
@@ -788,11 +788,11 @@ export default function Home() {
       setAssessmentTargetId("new");
       setTarget({
         name: "Contnental Fitness Gym",
-        url: "https://contnental-fitness-gym-iota.vercel.app/",
+        url: "https://contnental-gym.vercel.app/",
         application_description: "Fitness and strength-conditioning gym website in Davao City.",
         owner_contact: "Earl",
         authorized: false,
-        in_scope: "https://contnental-fitness-gym-iota.vercel.app/",
+        in_scope: "https://contnental-gym.vercel.app/",
         out_of_scope: "",
       });
     }

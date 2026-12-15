@@ -16,7 +16,7 @@ GitHub is the workbench's only sign-in provider. After authentication, the backe
 
 ## Hosted Supabase test admin for the current target
 
-The target site remains `https://contnental-fitness-gym-iota.vercel.app`. Synthetic users from `scripts/seed-local-test-users.mjs` exist only in local Supabase. Never deploy their passwords or run that script against hosted Supabase. For authorized `/admin` testing:
+The target site is `https://contnental-gym.vercel.app`. Synthetic users from `scripts/seed-local-test-users.mjs` exist only in local Supabase. Never deploy their passwords or run that script against hosted Supabase. For authorized `/admin` testing:
 
 1. In the existing Supabase project used by Vercel Production, select **Resume project** if its status is paused. A paused Free project can be resumed from the Supabase dashboard within one year; if the project was deleted, it cannot be restored. If the project is active but over quota, resolve the limit before continuing.
 2. In that project's **Authentication → Users**, create a dedicated test user and mark the email confirmed. Keep the password in a password manager.

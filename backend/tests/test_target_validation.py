@@ -53,13 +53,21 @@ class TargetValidationTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 422)
 
     def test_persists_authorized_target_with_matching_scope(self):
-        target = TargetRequest(name="Contnental", url="https://contnental-fitness-gym-iota.vercel.app", owner_contact="owner",
-                               authorized=True, in_scope=["https://contnental-fitness-gym-iota.vercel.app/"])
+        target = TargetRequest(name="Contnental", url="https://contnental-gym.vercel.app", owner_contact="owner",
+                               authorized=True, in_scope=["https://contnental-gym.vercel.app/"])
         with patch("app.main.validate_public_http_url", side_effect=lambda value: value):
             result = validate_target(target, self.db)
         self.assertTrue(result["valid"])
-        self.assertEqual(result["target"]["in_scope"], ["https://contnental-fitness-gym-iota.vercel.app/"])
+        self.assertEqual(result["target"]["in_scope"], ["https://contnental-gym.vercel.app/"])
         self.assertEqual(len(self.db.query(__import__("app.models", fromlist=["Target"]).Target).all()), 1)
+
+    def test_rejects_replaced_iota_deployment_domain(self):
+        target = TargetRequest(name="Old target", url="https://contnental-fitness-gym-iota.vercel.app", owner_contact="owner",
+                               authorized=True, in_scope=["https://contnental-fitness-gym-iota.vercel.app/"])
+        with patch("app.main.validate_public_http_url", side_effect=lambda value: value):
+            with self.assertRaises(HTTPException) as raised:
+                validate_target(target, self.db)
+        self.assertEqual(raised.exception.status_code, 422)
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,7 +26,7 @@ services:
       - key: TARGET_GITHUB_BRANCH
         value: main
       - key: TARGET_APPROVED_DOMAINS
-        value: contnental-fitness-gym-iota.vercel.app
+        value: contnental-gym.vercel.app
       - key: FRONTEND_ORIGINS
         value: https://web-assessment-workbench.vercel.app
       - key: AUTH_SESSION_SECRET
