@@ -1765,7 +1765,7 @@ GROQ_REVIEW_SECTIONS = {
     "check": "How to check",
     "fix": "How to fix",
 }
-GROQ_SECTION_MAX_INPUT_CHARS = 3200
+GROQ_SECTION_MAX_INPUT_CHARS = 4800
 GROQ_SECTION_MAX_COMPLETION_TOKENS = 700
 
 
@@ -1782,7 +1782,13 @@ def _finding_zap_context(finding: Finding) -> dict:
         "description": redact_for_ai(str(finding.description or ""))[:700],
         "zap_remediation": redact_for_ai(str(observation.get("solution") or finding.remediation or ""))[:450],
         "attack": redact_for_ai(str(observation.get("attack") or ""))[:250],
-        "classification": finding.classification if isinstance(finding.classification, dict) else {},
+        # ZAP reference URLs and arbitrary classification extensions can be huge.
+        # Keep only the two short identifiers needed by a focused review.
+        "classification": {
+            key: redact_for_ai(str(finding.classification.get(key) or ""))[:40]
+            for key in ("cwe", "wasc")
+            if isinstance(finding.classification, dict) and finding.classification.get(key) not in (None, "")
+        },
     }
 
 
@@ -1867,14 +1873,49 @@ async def review_finding_section(finding_id: str, section: str, body: GroqSectio
     include_repo = section in {"explain", "fix"}
     sources = _section_source_files(context, zap) if include_repo and context.get("repository_status") == "Matched" else []
     live_summary = live if live.get("status") == "available" else {"status": "unavailable", "reason": live.get("reason", "Headers were unavailable.")}
-    observation = {"zap_finding": zap, "live_response": live_summary}
+    # Each request is bound to the single Finding loaded by finding_id above.
+    # Project only the fields used by this action; don't serialize the full stored
+    # scanner payload or unrelated report/repository metadata.
+    action_zap_fields = {
+        "explain": ("title", "rule_id", "risk", "url", "method", "parameter", "evidence", "description", "attack", "classification"),
+        "check": ("title", "rule_id", "risk", "url", "method", "parameter", "evidence", "classification"),
+        "fix": ("title", "rule_id", "risk", "url", "method", "parameter", "evidence", "description", "zap_remediation", "classification"),
+    }[section]
+    action_zap_limits = {
+        "title": 140, "rule_id": 50, "risk": 32, "url": 260, "method": 12,
+        "parameter": 100, "evidence": 300, "description": 300,
+        "zap_remediation": 240, "attack": 100,
+    }
+    bounded_zap = {}
+    for key in action_zap_fields:
+        value = zap.get(key)
+        if key == "classification" and isinstance(value, dict):
+            bounded_zap[key] = {name: _compact_text(item, 40) for name, item in value.items() if item}
+        elif value not in (None, "", {}):
+            bounded_zap[key] = _compact_text(value, action_zap_limits.get(key, 100))
+    bounded_live = {"status": "unavailable", "reason": _compact_text(live_summary.get("reason"), 140)}
+    if live_summary.get("status") == "available":
+        bounded_live = {
+            "status": "available",
+            "status_code": live_summary.get("status_code"),
+            "headers": {
+                str(name).lower(): _compact_text(value, 100)
+                for name, value in (live_summary.get("headers") or {}).items()
+                if str(name).lower() in GROQ_LIVE_HEADER_ALLOWLIST
+            },
+        }
+    observation = {"zap_finding": bounded_zap, "live_response": bounded_live}
     if include_repo:
         observation["repository"] = {
-            "identity": context.get("repository_identity", ""), "branch": context.get("branch", ""),
-            "commit": context.get("source_commit", ""), "status": context.get("repository_status", "UNVERIFIED repository"),
-            "context_status": context.get("context_status", "UNVERIFIED"),
-            "deployment_environment": context.get("deployment_environment", "unverified"),
-            "context_error": context.get("context_error", ""), "files": sources,
+            "identity": _compact_text(context.get("repository_identity"), 100),
+            "branch": _compact_text(context.get("branch"), 40),
+            "commit": _compact_text(context.get("source_commit"), 40),
+            "status": _compact_text(context.get("repository_status") or "UNVERIFIED repository", 32),
+            "files": [
+                {"path": _compact_text(source.get("path"), 120),
+                 "excerpt": _compact_text(source.get("excerpt"), 460)}
+                for source in sources[:1]
+            ],
         }
     prompts = {
         "explain": "Explain what this specific ZAP alert reports, what the supplied evidence does and does not prove, why the impact matters or may be expected, and the relevant attack context. Cite exact supplied ZAP fields, live headers, and repository path/line ranges used. Do not assume the alert is confirmed.",
@@ -1887,15 +1928,34 @@ async def review_finding_section(finding_id: str, section: str, body: GroqSectio
     serialized = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
     messages = [{"role": "system", "content": system}, {"role": "user", "content": serialized}]
     total_input_chars = sum(len(message["content"]) for message in messages)
+    # Deterministically trim optional evidence while retaining the identity and
+    # core claim for this one finding. The input ceiling leaves ample TPM room
+    # for the 700-token response, including tokenizer variance for code/JSON.
     if total_input_chars > GROQ_SECTION_MAX_INPUT_CHARS:
-        if sources:
-            sources[:] = sources[:1]
-            sources[0]["excerpt"] = sources[0]["excerpt"][:300]
-            serialized = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
-            messages[1]["content"] = serialized
-            total_input_chars = sum(len(message["content"]) for message in messages)
+        repo = observation.get("repository")
+        if isinstance(repo, dict) and repo.get("files"):
+            repo["files"][0]["excerpt"] = repo["files"][0]["excerpt"][:220]
+        for key in ("description", "zap_remediation", "attack", "evidence", "parameter"):
+            if total_input_chars <= GROQ_SECTION_MAX_INPUT_CHARS:
+                break
+            if key in bounded_zap:
+                bounded_zap[key] = _compact_text(bounded_zap[key], 100 if key != "evidence" else 140)
+        serialized = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+        messages[1]["content"] = serialized
+        total_input_chars = sum(len(message["content"]) for message in messages)
     if total_input_chars > GROQ_SECTION_MAX_INPUT_CHARS:
-        raise HTTPException(status_code=413, detail="This section's ZAP and live evidence exceeds its safe Groq input budget; no AI result was saved.")
+        # Only pathological payloads reach this point; remove optional source
+        # context rather than making a user-facing request fail before Groq.
+        repo = observation.get("repository")
+        if isinstance(repo, dict):
+            repo["files"] = []
+        for key in ("description", "zap_remediation", "attack", "evidence", "parameter"):
+            bounded_zap.pop(key, None)
+        serialized = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+        messages[1]["content"] = serialized
+        total_input_chars = sum(len(message["content"]) for message in messages)
+    if total_input_chars > GROQ_SECTION_MAX_INPUT_CHARS:
+        raise HTTPException(status_code=500, detail="The focused Groq request could not be reduced to its safe input budget. No AI result was saved.")
 
     model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     try:
