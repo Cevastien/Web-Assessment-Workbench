@@ -351,14 +351,13 @@
   padding: 24px;
   overflow: auto;
   overscroll-behavior: contain;
-  background: rgb(18 22 30 / 58%);
-  backdrop-filter: blur(3px);
+  background: rgb(18 22 30 / 50%);
 }
 
 .finding-ai-modal {
   display: flex;
   flex-direction: column;
-  width: min(840px, calc(100vw - 48px));
+  width: min(1000px, calc(100vw - 48px));
   max-height: 85vh;
   max-height: 85dvh;
   min-width: 0;
@@ -372,19 +371,25 @@
 
 .finding-ai-modal-header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: start;
-  gap: 12px 18px;
-  padding: 22px 26px 17px;
+  gap: 16px 20px;
+  padding: 22px 28px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   flex: none;
 }
 
-.finding-ai-title-lockup { display: flex; align-items: center; gap: 13px; min-width: 0; }
-.finding-ai-mark { display: grid; width: 40px; height: 40px; flex: none; place-items: center; border: 1px solid var(--accent-soft); border-radius: 11px; background: var(--accent-soft); color: var(--accent); }
-.finding-ai-kicker { margin-bottom: 3px; color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+.finding-ai-modal-heading { display: grid; gap: 4px; min-width: 0; }
+.finding-ai-kicker { margin-bottom: 2px; color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
 .finding-ai-modal-header h2 { margin: 0; color: var(--text); font: 600 21px/1.35 var(--font-sans); overflow-wrap: anywhere; }
+.finding-ai-modal-section-name { margin: 0; color: var(--accent); font-size: 15px; font-weight: 600; line-height: 1.45; }
+.finding-ai-modal-status { align-self: center; padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); color: var(--text-muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.finding-ai-modal-status.severity-critical,
+.finding-ai-modal-status.severity-high { border-color: var(--err-soft); background: var(--err-soft); color: var(--err); }
+.finding-ai-modal-status.severity-medium { border-color: var(--warn-soft); background: var(--warn-soft); color: var(--warn-text); }
+.finding-ai-modal-status.severity-low,
+.finding-ai-modal-status.severity-informational { border-color: var(--ok-soft); background: var(--ok-soft); color: var(--ok); }
 
 .finding-ai-modal-close {
   display: grid;
@@ -406,7 +411,6 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  grid-column: 1 / -1;
   margin: 0;
   color: var(--text-muted);
   font-size: 13px;
@@ -417,7 +421,7 @@
 .finding-ai-modal-content {
   min-height: 0;
   flex: 1 1 auto;
-  padding: 22px 26px;
+  padding: 22px 28px;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -468,7 +472,12 @@
   .finding-ai-modal { width: 100%; max-height: 85vh; max-height: 85dvh; border-radius: 14px; }
   .finding-ai-modal-header,
   .finding-ai-modal-content { padding-right: 17px; padding-left: 17px; }
+  .finding-ai-modal-header { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; }
   .finding-ai-modal-header h2 { font-size: 18px; }
+  .finding-ai-modal-status { grid-column: 1; grid-row: 2; justify-self: start; }
+  .finding-ai-modal-close { grid-column: 2; grid-row: 1; }
+  .finding-ai-modal-heading { grid-column: 1; grid-row: 1; }
+  .finding-ai-modal-heading .finding-ai-guidance-label { flex-wrap: wrap; font-size: 12px; }
   .finding-ai-modal-card { padding: 15px; }
   .finding-ai-modal-footer { align-items: flex-end; flex-wrap: wrap; padding: 12px 17px; }
   .finding-ai-modal-footer > span { flex: 1 1 100%; }

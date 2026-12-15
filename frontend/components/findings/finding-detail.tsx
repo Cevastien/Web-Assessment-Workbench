@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronLeft, LoaderCircle, Sparkles, X } from "lucide-react";
 
 export type Decision = "confirmed" | "false_positive" | "accepted_risk" | "needs_info";
@@ -86,6 +87,7 @@ export function FindingDetail({
   const [note, setNote] = React.useState(finding.assessorNote || "");
   const [activeSection, setActiveSection] = React.useState<"explain" | "check" | "fix" | null>(null);
   const [showReviewError, setShowReviewError] = React.useState(false);
+  const [portalRoot, setPortalRoot] = React.useState<HTMLElement | null>(null);
   const modalRef = React.useRef<HTMLElement>(null);
   const modalCloseRef = React.useRef<HTMLButtonElement>(null);
   const reviewTriggerRef = React.useRef<HTMLButtonElement>(null);
@@ -94,6 +96,9 @@ export function FindingDetail({
     setActiveSection(null);
     requestAnimationFrame(() => reviewTriggerRef.current?.focus());
   }
+  React.useEffect(() => {
+    setPortalRoot(document.body);
+  }, []);
   React.useEffect(() => {
     setRequestedSections({});
     setNote(finding.assessorNote || "");
@@ -224,12 +229,12 @@ export function FindingDetail({
         })}</div>
       </section>
 
-      {activeSection && activeAction && <div className="finding-ai-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) dismissReview(); }}>
+      {portalRoot && activeSection && activeAction && createPortal(<div className="finding-ai-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) dismissReview(); }}>
         <section ref={modalRef} className="finding-ai-modal" role="dialog" aria-modal="true" aria-labelledby="finding-ai-modal-title" aria-busy={reviewBusy}>
           <header className="finding-ai-modal-header">
-            <div className="finding-ai-title-lockup"><span className="finding-ai-mark"><Sparkles size={18} aria-hidden="true" /></span><div><div className="finding-ai-kicker">GROQ REVIEW</div><h2 id="finding-ai-modal-title">Groq: {activeAction.label}</h2></div></div>
+            <div className="finding-ai-modal-heading"><div className="finding-ai-kicker">GROQ REVIEW</div><h2 id="finding-ai-modal-title">{finding.title}</h2><p className="finding-ai-modal-section-name">{activeAction.label}</p><p className="finding-ai-guidance-label"><Sparkles size={14} aria-hidden="true" /> AI-generated guidance, review before acting</p></div>
+            <span className={`finding-ai-modal-status severity-${finding.severity}`}>{severity}<span aria-hidden="true"> · </span>{finding.status === "to_review" ? "To review" : decisionLabels[finding.status]}</span>
             <button ref={modalCloseRef} type="button" className="finding-ai-modal-close" aria-label="Close Groq review" onClick={dismissReview}><X size={19} /></button>
-            <p className="finding-ai-guidance-label"><Sparkles size={14} aria-hidden="true" /> AI-generated guidance, review before acting</p>
           </header>
 
           <div className="finding-ai-modal-content" aria-live="polite">
@@ -247,7 +252,7 @@ export function FindingDetail({
 
           <footer className="finding-ai-modal-footer"><span>AI guidance does not change the finding or apply code.</span><div><button type="button" className="secondary" onClick={() => void reviewAgain()} disabled={reviewBusy}>{reviewBusy ? <><LoaderCircle className="finding-spin" size={15} /> Reviewing…</> : "Review again"}</button><button type="button" className="primary" onClick={dismissReview}>Close</button></div></footer>
         </section>
-      </div>}
+      </div>, portalRoot)}
 
       {onDecide && <aside className="finding-detail-decision">
         <h2>Your review decision</h2>
