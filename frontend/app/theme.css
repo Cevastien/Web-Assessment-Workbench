@@ -922,3 +922,12 @@ button:disabled, [aria-disabled="true"] { background: var(--disabled-bg); color:
   :root[data-theme] .repository-evidence-modal-footer { align-items: flex-start; padding-right: 16px; padding-left: 16px; }
   :root[data-theme] .finding-back-button { margin-bottom: 12px; }
 }
+:root[data-theme] .human-review-guide { margin: 0 0 18px; padding: 16px 18px; border: 1px solid var(--border-strong); border-left: 3px solid var(--warn-text); border-radius: var(--radius-card); background: var(--surface-2); }
+:root[data-theme] .human-review-guide h3 { margin: 4px 0 5px; color: var(--text); font: 600 15px/1.4 var(--font-sans); }
+:root[data-theme] .human-review-guide p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.55; }
+:root[data-theme] .human-review-guide ol { display: grid; gap: 8px; margin: 12px 0 0; padding-left: 20px; color: var(--text); font-size: 13px; line-height: 1.55; }
+:root[data-theme] .human-review-guide li { padding-left: 3px; }
+:root[data-theme] .human-verification-step { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); }
+:root[data-theme] .human-verification-step > b { color: var(--text); font-size: 12px; }
+:root[data-theme] .human-verification-step ol { display: grid; gap: 5px; margin: 8px 0; padding-left: 20px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+:root[data-theme] .human-verification-step p { margin: 6px 0 0; }
