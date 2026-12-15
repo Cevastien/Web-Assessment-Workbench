@@ -418,3 +418,109 @@
     :root[data-theme] .finding-detail-ai-heading .finding-review-again { margin-left: 0; }
   }
 }
+
+@layer utilities {
+  :root[data-theme="dark"] .shell {
+    color-scheme: dark;
+    --bg: #0b0b0c;
+    --surface: #111112;
+    --raised: #161618;
+    --surface-2: #1a1a1c;
+    --border: #2a2a2d;
+    --border-strong: #3a3a3e;
+    --text: #f2f2f3;
+    --text-muted: #b0b0b8;
+    --text-faint: #96969e;
+    --accent: #6b2bd9;
+    --accent-hover: #7b43e8;
+    --accent-soft: #2a0f5e;
+    --on-accent: #ffffff;
+    --on-accent-soft: #d9c7ff;
+    --link: #b794f6;
+    --ok: #5cb85c;
+    --ok-soft: #0e2010;
+    --warn: #c8a000;
+    --warn-soft: #1a1400;
+    --err: #ff4d4f;
+    --err-soft: #2a0808;
+    --idle: #b8b8bd;
+    --idle-soft: #232326;
+    --placeholder: #b8b8bd;
+    --disabled-bg: #232326;
+    --disabled-text: #b8b8bd;
+    --overlay: rgb(0 0 0 / 72%);
+    --focus: #b794f6;
+    --grid: rgb(255 255 255 / 6%);
+    --chip-critical-bg: #2a0808;
+    --chip-critical-text: #ff4d4f;
+    --chip-high-bg: #2a0808;
+    --chip-high-text: #ff4d4f;
+    --chip-medium-bg: #1a1400;
+    --chip-medium-text: #c8a000;
+    --chip-low-bg: #0e2010;
+    --chip-low-text: #5cb85c;
+    --chip-info-bg: #0e2010;
+    --chip-info-text: #5cb85c;
+    --btn-primary-bg: #ffffff;
+    --btn-primary-text: #0b0b0c;
+    --orange: var(--link);
+    --surface-hover: #202023;
+    background: var(--bg);
+    color: var(--text);
+  }
+  :root[data-theme="dark"] .shell .panel,
+  :root[data-theme="dark"] .shell .stat,
+  :root[data-theme="dark"] .shell .service,
+  :root[data-theme="dark"] .shell .finding-card,
+  :root[data-theme="dark"] .shell .finding-detail-component { box-shadow: 0 1px 2px rgb(0 0 0 / 25%); }
+  :root[data-theme="dark"] .shell .data-table th { background: #1a1a1c; color: #b0b0b8; }
+  :root[data-theme="dark"] .shell .data-table tbody tr:hover { background: #1a1a20; }
+  :root[data-theme="dark"] .shell .filter-dropdown-trigger:hover,
+  :root[data-theme="dark"] .shell .filter-dropdown-trigger[aria-expanded="true"] { background: #202023; }
+  :root[data-theme="dark"] .shell :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea, select, .search-field, .select-filter) {
+    color-scheme: dark;
+    background-color: #161618;
+    border-color: #3a3a3e;
+    color: #f2f2f3;
+  }
+  :root[data-theme="dark"] .shell :is(input, textarea, select)::placeholder { color: #a1a1aa; opacity: 1; }
+  :root[data-theme="dark"] .shell .appearance-preview-sidebar,
+  :root[data-theme="dark"] .shell .appearance-preview-content { background: #111112; color: #f2f2f3; }
+  :root[data-theme="dark"] .findings-table { min-width: 1000px; table-layout: fixed; }
+  :root[data-theme="dark"] .findings-table th:nth-child(1),
+  :root[data-theme="dark"] .findings-table td:nth-child(1) { width: 8%; }
+  :root[data-theme="dark"] .findings-table th:nth-child(1) { width: 8%; }
+  :root[data-theme="dark"] .findings-table th:nth-child(2),
+  :root[data-theme="dark"] .findings-table td:nth-child(2) { width: 27%; }
+  :root[data-theme="dark"] .findings-table th:nth-child(3),
+  :root[data-theme="dark"] .findings-table td:nth-child(3) { width: 12%; }
+  :root[data-theme="dark"] .findings-table th:nth-child(4),
+  :root[data-theme="dark"] .findings-table td:nth-child(4) { width: 20%; }
+  :root[data-theme="dark"] .findings-table th:nth-child(5),
+  :root[data-theme="dark"] .findings-table td:nth-child(5) { width: 10%; text-align: left; }
+  :root[data-theme="dark"] .findings-table th:nth-child(6),
+  :root[data-theme="dark"] .findings-table td:nth-child(6) { width: 14%; }
+  :root[data-theme="dark"] .findings-table th:nth-child(7),
+  :root[data-theme="dark"] .findings-table td:nth-child(7) { width: 9%; }
+  :root[data-theme="dark"] .findings-table tbody tr { height: 62px; }
+  :root[data-theme="dark"] .findings-table td { padding-block: 10px; vertical-align: middle; }
+  :root[data-theme="dark"] .finding-name-cell b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-theme="dark"] .finding-name-cell .finding-file { display: block; overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-theme="dark"] .finding-type-icon { display: inline-grid; width: 30px; height: 30px; place-items: center; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text-muted); }
+  :root[data-theme="dark"] .finding-type-cell { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  :root[data-theme="dark"] .finding-type-cell small { overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-theme="dark"] .finding-location-cell > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-theme="dark"] .finding-location-cell .finding-duplicate-badge { display: inline-flex; margin-top: 4px; padding: 1px 6px; border-radius: 999px; background: #282333; color: #c4b5fd; font-size: 10px; }
+  :root[data-theme="dark"] .finding-row-actions { gap: 5px; }
+  :root[data-theme="dark"] .finding-open-action { min-width: 48px; min-height: 32px; height: 32px; padding: 0 8px; }
+  :root[data-theme="dark"] .finding-view-fix { color: var(--link); font-weight: 600; white-space: nowrap; }
+  :root[data-theme="dark"] .finding-toolbar-actions { display: flex; justify-content: flex-end; margin: -5px 0 12px; }
+  :root[data-theme="dark"] .finding-priority-compact { margin: 0 0 14px; }
+  :root[data-theme="dark"] .finding-priority-compact .finding-priority-message > p { max-width: 900px; }
+  :root[data-theme="dark"] .finding-priority-button { display: inline-flex; align-items: center; gap: 7px; }
+  :root[data-theme="dark"] .finding-actions-popover { background: #171719; border-color: #34343a; }
+  @media (max-width: 760px) {
+    :root[data-theme="dark"] .finding-toolbar-actions { justify-content: stretch; }
+    :root[data-theme="dark"] .finding-toolbar-actions button { width: 100%; justify-content: center; }
+  }
+}
