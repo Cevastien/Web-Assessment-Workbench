@@ -1,0 +1,313 @@
+/* Shared presentation rules adapted from the SQLI dashboard shell.
+   Keep these scoped to the signed-in workbench so sign-in and API views stay unchanged. */
+.shell {
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.shell > main {
+  min-width: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.shell > main > .topbar {
+  padding-inline: clamp(16px, 2.25vw, 32px);
+  background: var(--bg);
+}
+
+.shell > main > .content {
+  width: 100%;
+  max-width: 1480px;
+  margin-inline: auto;
+  padding: clamp(20px, 2.25vw, 34px);
+}
+
+.shell .pagehead {
+  align-items: center;
+  gap: 24px;
+  margin: 0 0 28px;
+}
+
+.shell .pagehead > div:first-child {
+  min-width: 0;
+}
+
+.shell .pagehead .eyebrow {
+  margin-bottom: 3px;
+}
+
+.shell .pagehead h1 {
+  overflow-wrap: anywhere;
+}
+
+.shell .pagehead p {
+  max-width: 72ch;
+  margin: 6px 0 0;
+  line-height: 1.55;
+}
+
+.shell .dashboard-stats,
+.shell .stat-grid {
+  gap: 16px;
+}
+
+.shell .stat {
+  min-width: 0;
+  min-height: 118px;
+  padding: 18px;
+  box-shadow: 0 1px 2px rgb(17 24 39 / 5%);
+}
+
+.shell .stat > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  line-height: 1.4;
+}
+
+.shell .stat strong {
+  display: block;
+  margin-top: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .sectionrow {
+  align-items: center;
+  gap: 16px;
+  margin: 28px 0 14px;
+}
+
+.shell .sectionrow > div,
+.shell .sectionrow > div > * {
+  min-width: 0;
+}
+
+.shell .sectionrow p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.shell :is(.panel, .service, .workflow-step, .finding-card, .assessment-progress, .report-summary-panel, .target-card, .ai-action-card, .target-callout) {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(17 24 39 / 5%);
+}
+
+.shell .panel {
+  padding: 20px;
+}
+
+.shell .table-tools,
+.shell .ai-review-controls,
+.shell .finding-controls,
+.shell .assessment-controls {
+  min-width: 0;
+  gap: 12px;
+}
+
+.shell .table-tools {
+  margin: 22px 0 14px;
+}
+
+.shell .finding-controls,
+.shell .assessment-controls,
+.shell .ai-review-controls {
+  margin-bottom: 16px;
+}
+
+.shell :is(.search-field, .select-filter, .input-group, .filter-dropdown-trigger, .uploader-select, .target-selector select, .pagination select) {
+  min-width: 0;
+  border-color: var(--border-strong);
+  border-radius: var(--radius-control);
+  background: #f8f9fb;
+  color: var(--text);
+}
+
+.shell :is(.search-field, .select-filter, .input-group, .filter-dropdown-trigger, .uploader-select):focus-within,
+.shell :is(.search-field, .select-filter, .input-group, .filter-dropdown-trigger, .uploader-select):focus-visible {
+  border-color: var(--focus);
+  outline-color: var(--focus);
+}
+
+.shell .table-scroll {
+  min-width: 0;
+  padding: 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-table);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(17 24 39 / 5%);
+}
+
+.shell .data-table th {
+  height: 44px;
+  padding: 11px 15px;
+  background: var(--surface-2);
+  line-height: 1.4;
+}
+
+.shell .data-table td {
+  padding: 13px 15px;
+  line-height: 1.45;
+}
+
+.shell .data-table tbody tr:hover {
+  background: var(--raised);
+}
+
+.shell .findings-table-scroll {
+  margin: 16px 0;
+}
+
+.shell .findings-table {
+  min-width: 1000px;
+  table-layout: fixed;
+}
+
+.shell .findings-table th,
+.shell .findings-table td {
+  overflow-wrap: normal;
+}
+
+.shell .findings-table .finding-name-cell,
+.shell .findings-table .finding-location-cell {
+  min-width: 0;
+}
+
+.shell .finding-row-actions {
+  justify-content: flex-end;
+}
+
+.shell .finding-open-action {
+  min-width: 54px;
+}
+
+.shell .pagination {
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.shell .finding-detail-component {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+  padding: 20px;
+  box-shadow: 0 1px 2px rgb(17 24 39 / 5%);
+}
+
+.shell .finding-detail-component .finding-detail-back {
+  margin-bottom: 0;
+}
+
+.shell .settings-tabs {
+  gap: 18px;
+  margin: 0 0 20px;
+}
+
+.shell .settings-tabs button {
+  min-height: 42px;
+}
+
+.shell :is(.empty-state, .assessment-progress, .import-workflow, .activity-intro, .appearance-settings, .ai-provider-settings) {
+  padding: 22px;
+}
+
+.shell :is(.panel, .stat, .service, .workflow-step, .finding-card, .assessment-progress, .report-summary-panel, .target-card, .table-scroll, .ai-action-card, .target-callout) {
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+
+@media (hover: hover) {
+  .shell :is(.stat, .service, .report-row, .target-card):hover {
+    border-color: var(--border-strong);
+    box-shadow: 0 3px 10px rgb(17 24 39 / 6%);
+  }
+}
+
+@media (max-width: 900px) {
+  .shell > main > .content {
+    padding: 24px 20px;
+  }
+
+  .shell .dashboard-stats,
+  .shell .stat-grid {
+    gap: 12px;
+  }
+
+  .shell .stat {
+    min-height: 108px;
+  }
+}
+
+@media (max-width: 760px) {
+  .shell > main > .content {
+    padding: 20px 16px 28px;
+  }
+
+  .shell .pagehead {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 22px;
+  }
+
+  .shell .pagehead .page-action {
+    align-self: flex-start;
+  }
+
+  .shell .panel,
+  .shell :is(.empty-state, .assessment-progress, .import-workflow, .activity-intro, .appearance-settings, .ai-provider-settings) {
+    padding: 16px;
+  }
+
+  .shell .table-tools {
+    align-items: stretch;
+    flex-wrap: wrap;
+  }
+
+  .shell .finding-controls,
+  .shell .assessment-controls,
+  .shell .ai-review-controls {
+    align-items: stretch;
+  }
+
+  .shell .finding-detail-component {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 520px) {
+  .shell > main > .content {
+    padding: 18px 12px 24px;
+  }
+
+  .shell .stat {
+    min-height: 96px;
+    padding: 12px;
+  }
+
+  .shell .sectionrow {
+    align-items: flex-start;
+  }
+
+  .shell .finding-detail-component {
+    padding: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell *,
+  .shell *::before,
+  .shell *::after {
+    scroll-behavior: auto !important;
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

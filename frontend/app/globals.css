@@ -5,6 +5,7 @@
 @import "./design-system.css" layer(base);
 @import "./signin.css" layer(base);
 @import "./theme.css" layer(base);
+@import "./workbench-ui.css";
 
 @layer base {
   :root {
