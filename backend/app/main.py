@@ -1589,28 +1589,59 @@ def build_groq_request_messages(system: str, zap_finding: dict, target_context: 
         all_sources = {}
         for mapping in source_maps.values():
             all_sources.update(mapping)
-    # Match the same file ordering and eight-file ceiling that the evidence modal displays.
+    # Keep evidence aligned to the repo excerpt ordering, with enough context for a
+    # useful review while preserving room for Groq's response under the TPM cap.
     preferred_paths: list[str] = []
     for section in ("matching_source_files", "middleware_and_header_files", "config_deployment_files", "shared_source_files", "related_import_files"):
         mapping = source_maps.get(section, {})
         preferred_paths.extend(path for path in mapping if path in all_sources and path not in preferred_paths)
     preferred_paths.extend(path for path in sorted(all_sources) if path not in preferred_paths)
-    preferred_paths = preferred_paths[:8]
+    preferred_paths = preferred_paths[:5]
     observation = {"TARGET CONTEXT": context, "ZAP FINDING JSON": zap}
     files = []
     for path in preferred_paths:
         source = all_sources.get(path)
         if not isinstance(source, str):
             continue
-        files.append({"path": _compact_text(path, 220), "excerpt": _focused_source_excerpt(source, zap_finding)})
+        files.append({"path": _compact_text(path, 160), "excerpt": _focused_source_excerpt(source, zap_finding, limit=260)})
     if files:
         context["source_files"] = files
-    observation_text = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": observation_text}]
-    serialized = json.dumps({"messages": messages}, ensure_ascii=False, separators=(",", ":"))
-    estimated_input_tokens = int((len(serialized) + GROQ_ESTIMATED_CHARS_PER_TOKEN - 1) / GROQ_ESTIMATED_CHARS_PER_TOKEN)
-    if len(serialized) > GROQ_MAX_INPUT_CHARS or estimated_input_tokens + GROQ_MAX_COMPLETION_TOKENS > GROQ_MAX_REQUESTED_TOKENS:
-        raise ValueError("Focused Groq request exceeds its safe 8,000 TPM budget; no model request was sent.")
+    # Fit input adaptively rather than failing before inference. Preserve the full
+    # finding metadata first; trim source context in a deterministic order, then
+    # long prose fields only if necessary. Leave margin for tokenizer variance.
+    def make_messages() -> list[dict[str, str]]:
+        observation_text = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": observation_text}]
+        return messages
+
+    # Budget conservatively: prompt + completion must stay below 7,600 estimated
+    # tokens, with a 10% tokenizer-safety margin for code and JSON punctuation.
+    max_chars = min(GROQ_MAX_INPUT_CHARS, int((GROQ_MAX_REQUESTED_TOKENS - GROQ_MAX_COMPLETION_TOKENS) * GROQ_ESTIMATED_CHARS_PER_TOKEN * 0.9))
+    messages = make_messages()
+    serialized_chars = len(json.dumps({"messages": messages}, ensure_ascii=False, separators=(",", ":")))
+    while serialized_chars > max_chars and context.get("source_files"):
+        source_files = context["source_files"]
+        if len(source_files) > 1:
+            source_files.pop()
+        else:
+            excerpt = source_files[0].get("excerpt", "")
+            if len(excerpt) <= 140:
+                context.pop("source_files", None)
+            else:
+                source_files[0]["excerpt"] = excerpt[: len(excerpt) - 120].rstrip() + "\n[excerpt truncated]"
+        messages = make_messages()
+        serialized_chars = len(json.dumps({"messages": messages}, ensure_ascii=False, separators=(",", ":")))
+    if serialized_chars > max_chars:
+        for key in ("description", "zap_original_solution", "evidence", "attack"):
+            if key in zap:
+                zap[key] = _compact_text(zap[key], max(80, len(zap[key]) // 2))
+                messages = make_messages()
+                serialized_chars = len(json.dumps({"messages": messages}, ensure_ascii=False, separators=(",", ":")))
+                if serialized_chars <= max_chars:
+                    break
+    estimated_input_tokens = int((serialized_chars + GROQ_ESTIMATED_CHARS_PER_TOKEN - 1) / GROQ_ESTIMATED_CHARS_PER_TOKEN)
+    if serialized_chars > GROQ_MAX_INPUT_CHARS or estimated_input_tokens + GROQ_MAX_COMPLETION_TOKENS > GROQ_MAX_REQUESTED_TOKENS:
+        raise ValueError("The finding and required review instructions exceed Groq's safe 8,000 TPM budget after context trimming; no model request was sent.")
     return messages
 
 def validate_groq_remediation(value: object) -> dict:
