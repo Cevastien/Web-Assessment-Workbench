@@ -342,6 +342,122 @@
   font-size: 14px;
 }
 
+:root[data-theme] .shell .finding-detail-evidence {
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+:root[data-theme] .shell .finding-detail-evidence > summary {
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+
+:root[data-theme] .shell .finding-detail-evidence .finding-evidence-list {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 16px 18px 18px;
+  list-style: none;
+}
+
+:root[data-theme] .shell .finding-detail-evidence .finding-evidence-item {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text);
+  font-size: inherit;
+}
+
+.finding-evidence-explanation {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+
+.finding-evidence-number {
+  display: grid;
+  width: 25px;
+  height: 25px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+:root[data-theme] .shell .finding-detail-evidence .finding-evidence-explanation p {
+  max-width: 100ch;
+  margin: 2px 0 0;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.finding-evidence-code-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.finding-evidence-code-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.finding-evidence-code-card > header > div { min-width: 0; overflow-wrap: anywhere; }
+.finding-evidence-code-card a,
+.finding-evidence-code-card header > div > span { color: var(--text); font: 500 12px/1.5 var(--font-mono); text-decoration: none; overflow-wrap: anywhere; }
+.finding-evidence-code-card a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+
+.finding-evidence-copy {
+  display: inline-flex;
+  min-width: 34px;
+  min-height: 32px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font: 500 11px/1 var(--font-sans);
+  cursor: pointer;
+}
+
+.finding-evidence-copy:hover { border-color: var(--border-strong); color: var(--text); }
+.finding-evidence-copy:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+:root[data-theme] .shell .finding-detail-evidence .finding-evidence-code-card pre {
+  max-height: 360px;
+  margin: 0;
+  padding: 13px 15px;
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 12px/1.65 var(--font-mono);
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 2;
+}
+
 .finding-ai-modal-backdrop {
   position: fixed;
   z-index: 1600;

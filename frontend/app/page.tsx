@@ -1532,6 +1532,7 @@ export default function Home() {
     const repositoryBranch = context?.branch || item.repository_branch || githubConnection.branch || findingTargetForFinding(scan)?.repository_branch;
     const repositoryCommit = context?.commit_sha || item.repository_commit || githubConnection.commit_sha;
     const repositoryStatus = context?.repository_status || item.repository_status || item.repository_context_status;
+    const explainCitations = item.ai_review_sections?.explain?.citations || [];
     return {
       id: item.id,
       title: item.title,
@@ -1546,11 +1547,14 @@ export default function Home() {
       repositoryNote: context?.error || (context?.status === "PARTIAL" ? "No matching application source excerpt was found. Related repository configuration may still be available; the behavior may also be controlled outside the application repository." : ""),
       excerpts: (context?.files || []).slice(0, 3).map((file) => {
         const startLine = file.start_line ?? 1;
-        const lines = (file.snippet?.split("\n") || file.lines || []).slice(0, 8);
+        const snippet = file.snippet || (file.lines || []).join("\n");
+        const lines = snippet.split("\n");
+        const citedExplanation = explainCitations.find((citation) => citation.includes(file.path));
         return {
           path: file.path,
           lineRange: file.line_range || `${startLine}-${startLine + Math.max(lines.length - 1, 0)}`,
-          snippet: lines.join("\n").slice(0, 900),
+          snippet,
+          explanation: citedExplanation ? plainText(citedExplanation) : undefined,
         };
       }),
       aiReview: analysis ? {

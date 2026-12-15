@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, ChevronLeft, LoaderCircle, Sparkles, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronLeft, Copy, LoaderCircle, Sparkles, X } from "lucide-react";
 
 export type Decision = "confirmed" | "false_positive" | "accepted_risk" | "needs_info";
 
@@ -10,6 +10,7 @@ export type FindingExcerpt = {
   path: string;
   lineRange: string;
   snippet: string;
+  explanation?: string;
 };
 
 export type FindingAiReview = {
@@ -87,6 +88,7 @@ export function FindingDetail({
   const [note, setNote] = React.useState(finding.assessorNote || "");
   const [activeSection, setActiveSection] = React.useState<"explain" | "check" | "fix" | null>(null);
   const [showReviewError, setShowReviewError] = React.useState(false);
+  const [copiedExcerpt, setCopiedExcerpt] = React.useState("");
   const [portalRoot, setPortalRoot] = React.useState<HTMLElement | null>(null);
   const modalRef = React.useRef<HTMLElement>(null);
   const modalCloseRef = React.useRef<HTMLButtonElement>(null);
@@ -146,6 +148,25 @@ export function FindingDetail({
 
   function saveDecision(value: Decision) {
     onDecide?.(value, note);
+  }
+
+  async function copyExcerpt(path: string, snippet: string) {
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopiedExcerpt(path);
+      window.setTimeout(() => setCopiedExcerpt((current) => current === path ? "" : current), 1800);
+    } catch {
+      setCopiedExcerpt("");
+    }
+  }
+
+  function githubExcerptUrl(path: string, lineRange: string) {
+    const match = finding.repository?.match(/^([^/]+)\/([^/]+)$/);
+    const range = lineRange.match(/(\d+)\s*[-–]\s*(\d+)/);
+    if (!match || !finding.commit || !range) return "";
+    const [, owner, repository] = match;
+    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+    return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/blob/${encodeURIComponent(finding.commit)}/${encodedPath}#L${range[1]}-L${range[2]}`;
   }
 
   const severity = finding.severity === "informational" ? "Informational" : finding.severity[0].toUpperCase() + finding.severity.slice(1);
@@ -208,10 +229,16 @@ export function FindingDetail({
 
       {finding.excerpts.length > 0 && <details className="finding-detail-evidence">
         <summary>Repository evidence <span>{finding.excerpts.length} excerpts</span></summary>
-        <ol>{finding.excerpts.slice(0, 3).map((excerpt, index) => <li key={`${excerpt.path}-${index}`}>
-          <b>{excerpt.path}:{excerpt.lineRange}</b>
-          <pre>{excerpt.snippet}</pre>
-        </li>)}</ol>
+        <ol className="finding-evidence-list">{finding.excerpts.slice(0, 3).map((excerpt, index) => {
+          const githubUrl = githubExcerptUrl(excerpt.path, excerpt.lineRange);
+          return <li className="finding-evidence-item" key={`${excerpt.path}-${index}`}>
+            <div className="finding-evidence-explanation"><span className="finding-evidence-number">{index + 1}</span><p>{excerpt.explanation ? cleanAiText(excerpt.explanation) : "No excerpt-specific explanation is available yet. Ask Groq to explain this finding for evidence context."}</p></div>
+            <div className="finding-evidence-code-card">
+              <header><div>{githubUrl ? <a href={githubUrl} target="_blank" rel="noopener noreferrer">{excerpt.path}:{excerpt.lineRange}</a> : <span>{excerpt.path}:{excerpt.lineRange}</span>}</div><button type="button" className="finding-evidence-copy" aria-live="polite" aria-label={copiedExcerpt === excerpt.path ? "Copied excerpt" : "Copy source excerpt"} onClick={() => void copyExcerpt(excerpt.path, excerpt.snippet)}>{copiedExcerpt === excerpt.path ? <><Check size={15} /> Copied</> : <><Copy size={15} /> Copy</>}</button></header>
+              <pre>{excerpt.snippet}</pre>
+            </div>
+          </li>;
+        })}</ol>
       </details>}
       {finding.excerpts.length === 0 && finding.repositoryNote && <p className="finding-detail-repo-note">{finding.repositoryNote}</p>}
 
