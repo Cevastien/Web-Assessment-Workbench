@@ -111,6 +111,11 @@
 .report-actions{display:flex;align-items:center;justify-content:flex-end;gap:7px;flex-wrap:wrap}
 .report-actions .secondary{height:32px;font-size:10px}
 .settings-tabs{display:flex;gap:4px;width:max-content;max-width:100%;padding:4px;margin-bottom:15px;background:#e9e6df;border-radius:6px}
+.finding-repository-context{margin:4px 0;color:var(--muted);font-size:10px;overflow-wrap:anywhere}
+.assessment-target-summary{display:flex;align-items:center;gap:11px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+.assessment-target-summary>svg{flex:0 0 auto;color:var(--muted)}
+.assessment-target-summary>div{display:grid;gap:3px;min-width:0;flex:1}
+.assessment-target-summary>div span{color:var(--muted);font-size:10px;overflow-wrap:anywhere}
 .settings-tabs button.selected{color:#9c3a0b}
 .service-toolbar{margin:3px 0 12px}
 .service-toolbar p{font-size:10px}

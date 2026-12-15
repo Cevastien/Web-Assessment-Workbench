@@ -107,3 +107,14 @@ class EvidenceArtifact(Base):
     note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+class GithubConnection(Base):
+    __tablename__ = "github_connections"
+    user_email: Mapped[str] = mapped_column(String(320), primary_key=True)
+    github_login: Mapped[str] = mapped_column(String(100), nullable=False)
+    repository_identity: Mapped[str] = mapped_column(String(300), nullable=False)
+    branch: Mapped[str] = mapped_column(String(100), nullable=False)
+    commit_sha: Mapped[str] = mapped_column(String(80), nullable=False)
+    encrypted_access_token: Mapped[str] = mapped_column(Text, nullable=False)
+    connection_status: Mapped[str] = mapped_column(String(40), default="connected", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)

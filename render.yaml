@@ -27,6 +27,10 @@ services:
         value: umindanao.edu.ph
       - key: AUTH_SESSION_SECRET
         sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
       - key: AUTH_COOKIE_SECURE
         value: "true"
 

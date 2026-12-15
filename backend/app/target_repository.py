@@ -1,6 +1,7 @@
 """Single-target repository binding and bounded GitHub context retrieval."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -16,6 +17,16 @@ MAX_CONTEXT_FILES = 16
 MAX_CONTEXT_FILE_BYTES = 32_000
 MAX_CONTEXT_TOTAL_CHARS = 72_000
 MAX_IMPORT_DEPTH = 2
+IGNORED_DIRS = {"node_modules", ".next", "dist", "build", "out", "coverage", ".git", ".turbo", "vendor"}
+SECRET_NAMES = {".env", ".env.local", ".env.production", ".npmrc", "credentials.json", "service-account.json"}
+
+def redact_repository_source(value: str) -> str:
+    """Redact common secret assignments and credentials in source before it reaches Groq."""
+    value = re.sub(r"(?im)^\s*([A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|CLIENT_SECRET|PASSWORD|PRIVATE_KEY|SECRET)[A-Z0-9_]*)\s*[:=]\s*[^\r\n]+", r"\1=[REDACTED]", value)
+    value = re.sub(r"(?i)gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}", "[REDACTED_GITHUB_TOKEN]", value)
+    value = re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", "[REDACTED_PRIVATE_KEY]", value)
+    value = re.sub(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", "[REDACTED_EMAIL]", value, flags=re.I)
+    return value
 
 
 def repository_config() -> dict:
@@ -102,12 +113,19 @@ def target_url_matches(url: str, target: dict | None = None) -> tuple[bool, str]
 
 
 def _route_from_page(path: str) -> str | None:
-    if not path.startswith("app/") or not re.search(r"(?:^|/)(?:page|route)\.(?:tsx?|jsx?)$", path):
-        return None
-    parts = path.split("/")[:-1]
-    visible = [part for part in parts[1:] if not (part.startswith("(") and part.endswith(")"))]
-    route = "/" + "/".join(visible)
-    return route.rstrip("/") or "/"
+    normalized = path.removeprefix("src/")
+    if normalized.startswith("app/") and re.search(r"(?:^|/)(?:page|route)\.(?:tsx?|jsx?)$", normalized):
+        parts = normalized.split("/")[:-1]
+        visible = [part for part in parts[1:] if not (part.startswith("(") and part.endswith(")"))]
+        route = "/" + "/".join(visible)
+        return route.rstrip("/") or "/"
+    if normalized.startswith("pages/") and re.search(r"\.(?:tsx?|jsx?)$", normalized):
+        relative = re.sub(r"\.(?:tsx?|jsx?)$", "", normalized[len("pages/"):])
+        if relative == "_app" or relative == "_document" or relative.startswith("api/"):
+            return None
+        visible = [part for part in relative.split("/") if part != "index"]
+        return "/" + "/".join(visible)
+    return None
 
 
 def _route_matches(template: str, endpoint: str) -> bool:
@@ -130,7 +148,8 @@ def _resolve_import(import_name: str, importer: str, paths: set[str]) -> str | N
     return next((path for path in candidates if path in paths), None)
 
 
-async def build_repository_context(url: str, target: dict | None = None) -> dict:
+async def build_repository_context(url: str, target: dict | None = None, *, github_token: str | None = None,
+                                  branch: str | None = None, pinned_commit_sha: str | None = None) -> dict:
     """Fetch a bounded, commit-pinned source bundle; failures stay explicitly unverified."""
     try:
         config = repository_config()
@@ -160,22 +179,46 @@ async def build_repository_context(url: str, target: dict | None = None) -> dict
     if not matched or not host_and_path:
         return {**metadata, "context_status": "UNVERIFIED", "context_error": "The ZAP URL is outside the approved Contnental domain or registered scope."}
 
-    owner, name, branch = repo["owner"], repo["repository"], repo["branch"]
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Web-Assessment-Workbench"}
-    github_token = os.getenv("GITHUB_TOKEN", "").strip()
-    if github_token:
-        headers["Authorization"] = "Bearer " + github_token
+    owner, name, configured_branch = repo["owner"], repo["repository"], repo["branch"]
+    expected_identity = f"{owner}/{name}".casefold()
+    metadata["repository_identity"] = expected_identity
+    if not github_token:
+        return {**metadata, "context_status": "UNVERIFIED", "matching_source_found": False,
+                "context_error": "Connect a GitHub account with access to the configured repository before requesting source evidence."}
+    if branch and branch != configured_branch:
+        return {**metadata, "context_status": "UNVERIFIED", "matching_source_found": False,
+                "context_error": "The connected GitHub branch does not match the configured Contnental branch."}
+    if pinned_commit_sha and (len(pinned_commit_sha) != 40 or any(char not in "0123456789abcdefABCDEF" for char in pinned_commit_sha)):
+        return {**metadata, "context_status": "UNVERIFIED", "matching_source_found": False,
+                "context_error": "The saved GitHub commit SHA is invalid; reconnect GitHub to refresh the repository binding."}
+    from .github_oauth import github_headers
+    headers = github_headers(github_token)
     api_base = f"https://api.github.com/repos/{quote(owner)}/{quote(name)}"
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=5), follow_redirects=False, headers=headers) as client:
-            branch_response = await client.get(f"{api_base}/branches/{quote(branch, safe='')}")
-            branch_response.raise_for_status()
-            branch_data = branch_response.json()
-            commit = str(branch_data["commit"]["sha"])
+            repo_response = await client.get(api_base)
+            if repo_response.status_code in {401, 403, 404}:
+                raise PermissionError("The connected GitHub account cannot access the configured repository.")
+            repo_response.raise_for_status()
+            if str(repo_response.json().get("full_name", "")).casefold() != expected_identity:
+                raise PermissionError("GitHub returned a repository outside the configured Contnental identity.")
+            if pinned_commit_sha:
+                commit_response = await client.get(f"{api_base}/git/commits/{quote(pinned_commit_sha, safe='')}")
+                if commit_response.status_code in {401, 403, 404}:
+                    raise PermissionError("The saved GitHub commit is no longer accessible to this account.")
+                commit_response.raise_for_status()
+                commit = pinned_commit_sha
+            else:
+                branch_response = await client.get(f"{api_base}/branches/{quote(branch or configured_branch, safe='')}")
+                if branch_response.status_code in {401, 403, 404}:
+                    raise PermissionError("The configured GitHub branch is unavailable to this account.")
+                branch_response.raise_for_status()
+                commit = str(branch_response.json()["commit"]["sha"])
             tree_response = await client.get(f"{api_base}/git/trees/{commit}", params={"recursive": "1"})
             tree_response.raise_for_status()
             tree_data = tree_response.json()
-            entries = [item for item in tree_data.get("tree", []) if item.get("type") == "blob" and isinstance(item.get("path"), str)]
+            entries = [item for item in tree_data.get("tree", []) if item.get("type") == "blob" and isinstance(item.get("path"), str)
+                       and not _ignored_repo_path(item["path"])]
             if tree_data.get("truncated") or len(entries) > 20_000:
                 raise ValueError("The repository tree exceeds the supported context limit.")
             paths = {item["path"] for item in entries}
@@ -209,13 +252,16 @@ async def build_repository_context(url: str, target: dict | None = None) -> dict
             async def fetch_source(path: str) -> str | None:
                 item = file_entries.get(path)
                 size = item.get("size") if item else None
-                if not item or not isinstance(size, int) or size > MAX_CONTEXT_FILE_BYTES:
+                if not item or _ignored_repo_path(path) or not isinstance(size, int) or size > MAX_CONTEXT_FILE_BYTES:
                     return None
-                raw_url = f"https://raw.githubusercontent.com/{quote(owner)}/{quote(name)}/{commit}/{quote(path, safe='/')}"
-                response = await client.get(raw_url)
+                response = await client.get(f"{api_base}/contents/{quote(path, safe='/')}", params={"ref": commit})
                 response.raise_for_status()
-                content = response.text[:MAX_CONTEXT_FILE_BYTES]
-                return content
+                payload = response.json()
+                encoded = payload.get("content", "")
+                if not isinstance(encoded, str):
+                    return None
+                content = base64.b64decode(encoded, validate=False).decode("utf-8", errors="replace")[:MAX_CONTEXT_FILE_BYTES]
+                return redact_repository_source(content)
 
             for path in sorted(important):
                 try:
@@ -255,22 +301,33 @@ async def build_repository_context(url: str, target: dict | None = None) -> dict
                 total_chars += len(bounded_sources[path])
 
             tree_top = sorted(path + ("/" if any(p.startswith(path + "/") for p in paths) else "")
-                              for path in paths if path.count("/") <= 2)
+                              for path in paths if path.count("/") <= 3 and not _ignored_repo_path(path))
             def section(prefixes: tuple[str, ...], exact: set[str] | None = None) -> dict:
                 return {path: content for path, content in bounded_sources.items()
                         if (exact is not None and path in exact) or path.startswith(prefixes)}
             config_files = {path: bounded_sources[path] for path in fixed_candidates if path in bounded_sources and path in root_files}
             guides = {path: bounded_sources[path] for path in ("README.md", "AGENTS.md", "ARCHITECTURE.md", "SECURITY.md") if path in bounded_sources}
             header_files = {path: content for path, content in bounded_sources.items() if os.path.basename(path).startswith("middleware.") or path in {"next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs", "vercel.json"}}
+            numbered_route_files = {
+                path: "\n".join(f"{line_number}: {line}" for line_number, line in enumerate(content.splitlines(), 1))
+                for path, content in bounded_sources.items() if path in route_files
+            }
             return {
                 **metadata, "source_commit": commit, "context_status": "MATCHED", "repository_status": "Matched",
                 "matching_source_found": True, "route": selected_route, "tree_top_levels": tree_top,
                 "config_deployment_files": config_files, "repo_guides": guides,
-                "matching_source_files": {path: bounded_sources[path] for path in route_files if path in bounded_sources},
+                "matching_source_files": numbered_route_files,
                 "related_import_files": {path: content for path, content in bounded_sources.items() if path not in route_files and path not in root_files and path not in middlewares},
                 "middleware_and_header_files": header_files,
             }
-    except (httpx.HTTPError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, json.JSONDecodeError, PermissionError) as exc:
         return {**metadata, "context_status": "UNVERIFIED", "matching_source_found": False,
                 "context_error": f"GitHub source context could not be retrieved ({type(exc).__name__})."}
+
+
+def _ignored_repo_path(path: str) -> bool:
+    parts = path.replace("\\", "/").split("/")
+    return any(part in IGNORED_DIRS for part in parts) or any(
+        part in SECRET_NAMES or part.startswith(".env.") for part in parts
+    )
 

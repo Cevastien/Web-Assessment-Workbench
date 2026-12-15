@@ -36,31 +36,28 @@ class RepositoryBindingTests(unittest.TestCase):
 class GroqSchemaTests(unittest.TestCase):
     @staticmethod
     def valid_response():
-        def from_schema(schema):
-            if "enum" in schema:
-                return schema["enum"][0]
-            if schema["type"] == "string":
-                return "Finding-specific response from Groq."
-            if schema["type"] == "integer":
-                return 15
-            if schema["type"] == "boolean":
-                return False
-            if schema["type"] == "array":
-                return []
-            if schema["type"] == "object":
-                return {key: from_schema(value) for key, value in schema["properties"].items()}
-            raise AssertionError(schema)
-        response = from_schema(groq_remediation_schema())
-        response["explanation"] = "The scanner evidence and route context indicate a missing anti-framing policy."
-        response["primary_recommendation"]["summary"] = "Add the policy in the confirmed response configuration."
-        response["human_difficulty"] = "Easy"
-        return response
+        return {
+            "explanation": "Groq's finding-specific explanation.",
+            "why_it_matters": "A visitor may receive a stale cached response.",
+            "possible_impact": "A shared cache could retain public response content.",
+            "evidence_assessment": "possible",
+            "evidence_reasoning": "The report identifies a Cache-Control directive.",
+            "suggested_severity": "Informational",
+            "reasoning": "The imported alert is informational.",
+            "fix_status": "NO_FIX",
+            "exact_file_path": "",
+            "copy_paste_code": "",
+            "fix_instructions": [],
+            "investigation_steps": ["Inspect the response policy."],
+            "verification_step": "Check the response Cache-Control header.",
+        }
 
     def test_output_schema_requires_structured_finding_fields(self):
         schema = groq_remediation_schema()
-        self.assertIn("root_cause", schema["required"])
-        self.assertIn("primary_recommendation", schema["required"])
-        self.assertIn("alternatives", schema["required"])
+        self.assertIn("explanation", schema["required"])
+        self.assertIn("fix_status", schema["required"])
+        self.assertNotIn("root_cause", schema["required"])
+        self.assertTrue(schema["additionalProperties"])
 
     def test_incomplete_groq_json_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -70,11 +67,13 @@ class GroqSchemaTests(unittest.TestCase):
         response = self.valid_response()
         self.assertEqual(validate_groq_remediation(response)["explanation"], response["explanation"])
 
-    def test_unexpected_model_fields_are_rejected(self):
+    def test_optional_fields_default_safely_and_extra_fields_are_ignored(self):
         response = self.valid_response()
-        response["template_text"] = "generic answer"
-        with self.assertRaises(ValueError):
-            validate_groq_remediation(response)
+        response["template_text"] = "extra model metadata"
+        parsed = validate_groq_remediation(response)
+        self.assertEqual(parsed["template_text"], "extra model metadata")
+        self.assertEqual(parsed["root_cause"], {"summary": "", "evidence": []})
+        self.assertEqual(parsed["alternatives"], [])
 
 
 if __name__ == "__main__":

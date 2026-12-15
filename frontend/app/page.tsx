@@ -75,6 +75,7 @@ const nav = [
 
 type Service = { status: string; detail: string };
 type Health = { services: Record<string, Service> };
+type GithubConnection = { status: "not_connected" | "connected" | "unverified"; repository_status?: string; github_login?: string; repository_identity?: string; branch?: string; commit_sha?: string; detail?: string };
 type RegisteredTarget = {
   id: string;
   name: string;
@@ -113,6 +114,7 @@ type Finding = {
   repository_context_status?: string;
   repository_commit?: string;
   repository_branch?: string;
+  repository_identity?: string;
   security_category?: string;
   human_difficulty?: string;
   estimated_fix_minutes?: number | null;
@@ -425,6 +427,10 @@ export default function Home() {
   const [clearAuditConfirmText, setClearAuditConfirmText] = useState("");
   const [aiRunningIds, setAiRunningIds] = useState<string[]>([]);
   const [aiError, setAiError] = useState("");
+  const [githubConnection, setGithubConnection] = useState<GithubConnection>({ status: "not_connected" });
+  const [githubOAuthReady, setGithubOAuthReady] = useState(false);
+  const [githubBusy, setGithubBusy] = useState(false);
+  const [githubError, setGithubError] = useState("");
   const [target, setTarget] = useState({
     name: "",
     url: "",
@@ -499,6 +505,16 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
+    const githubErrors: Record<string, string> = {
+      not_configured: "GitHub OAuth is not configured for this website.",
+      sign_in_required: "Sign in to the workbench before connecting GitHub.",
+      state: "The GitHub sign-in request expired or could not be verified. Try again.",
+      cancelled: "GitHub sign-in was cancelled.",
+      exchange: "GitHub could not complete sign-in.",
+      repository: "UNVERIFIED repository: this GitHub account cannot access the configured Contnental repository and branch.",
+      backend_unavailable: "The workbench could not verify repository access. Try again later.",
+      network: "Could not reach GitHub or the workbench API.",
+    };
     const googleErrors: Record<string, string> = {
       not_configured: "Google sign-in has not been set up for this website yet.",
       state: "The sign-in request expired or could not be verified. Please try again.",
@@ -509,19 +525,27 @@ export default function Home() {
       network: "Could not reach the sign-in service. Please try again.",
     };
     const errorCode = new URLSearchParams(window.location.search).get("google_error");
+    const query = new URLSearchParams(window.location.search);
+    const githubErrorCode = query.get("github_error");
+    const githubConnected = query.get("github") === "connected";
+    if (githubErrorCode) setGithubError(githubErrors[githubErrorCode] ?? "GitHub connection could not be completed.");
+    if (githubConnected) setNotice("GitHub repository access connected.");
     if (errorCode) {
       setLoginError(googleErrors[errorCode] ?? "Google sign-in could not be completed.");
-      window.history.replaceState(null, "", window.location.pathname);
     }
+    if (errorCode || githubErrorCode || githubConnected) window.history.replaceState(null, "", window.location.pathname);
     void Promise.all([
       fetch(`${API}/auth/session`, { credentials: "same-origin", cache: "no-store" }).then((response) => response.json()),
       fetch("/api/auth/google/config", { cache: "no-store" }).then((response) => response.json()),
-    ]).then(([session, google]) => {
+      fetch("/api/auth/github/config", { cache: "no-store" }).then((response) => response.json()),
+    ]).then(([session, google, github]) => {
       if (!active) return;
       setAuthConfigured(Boolean(session.configured && google.configured));
       setAuthenticated(Boolean(session.authenticated));
       setUserSurname(String(session.surname ?? ""));
       setUserEmail(String(session.email ?? "").toLowerCase());
+      setGithubOAuthReady(Boolean(github.configured));
+      if (session.authenticated) void refreshGithubConnection();
       if (session.authenticated && !visitLoggedRef.current) {
         visitLoggedRef.current = true;
         void apiFetch(`${API}/activity/visit`, { method: "POST" }).then(() => refreshActivity()).catch(() => undefined);
@@ -577,6 +601,29 @@ export default function Home() {
         },
       });
     }
+  }
+
+  async function refreshGithubConnection() {
+    if (DEMO_MODE) return;
+    try {
+      const response = await apiFetch(`${API}/github/connection`);
+      if (response.ok) setGithubConnection(await readApiJson(response) as GithubConnection);
+      else if (response.status === 401) setGithubConnection({ status: "not_connected" });
+      else setGithubConnection({ status: "unverified", repository_status: "UNVERIFIED repository", detail: "Could not check GitHub repository access." });
+    } catch {
+      setGithubConnection({ status: "unverified", repository_status: "UNVERIFIED repository", detail: "Could not reach GitHub connection status." });
+    }
+  }
+
+  async function disconnectGithub() {
+    setGithubBusy(true); setGithubError("");
+    try {
+      const response = await apiFetch(`${API}/github/disconnect`, { method: "POST" });
+      if (!response.ok) throw new Error((await response.text()).slice(0, 240));
+      setGithubConnection({ status: "not_connected" });
+    } catch (error) {
+      setGithubError(error instanceof Error ? error.message : "GitHub could not be disconnected.");
+    } finally { setGithubBusy(false); }
   }
 
   async function loadWorkspace() {
@@ -1408,7 +1455,8 @@ export default function Home() {
       <p className="finding-uploader" title={findingUploaderEmail}><b>Uploaded by:</b> {findingUploader}</p>
       {duplicateUploaders.length > 0 && <p className="finding-duplicate-detail"><span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Shared</span> Same ZAP finding also in: {duplicateUploaders.map((match) => `${match.surname} (${match.finding_count} findings) · ${match.state}`).join("; ")}</p>}
       <p className="finding-url">{item.url}</p>
-      {item.repository_status === "UNVERIFIED repository" && <p className="repository-unverified-note" role="status">UNVERIFIED repository · this report URL is outside the configured Contnental project scope.</p>}
+      {item.repository_identity && <p className="finding-repository-context" role="status">Repository: {item.repository_identity} · {item.repository_branch || "branch unavailable"} · {item.repository_commit || item.repository_context_status || "UNVERIFIED"}</p>}
+      {item.repository_status === "UNVERIFIED repository" && <p className="repository-unverified-note" role="status">UNVERIFIED repository · {githubConnection.status === "connected" ? "This URL is outside the configured Contnental project scope." : "Connect GitHub with access to the configured repository to collect source evidence."}</p>}
       {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-summary-head"><div className="eyebrow">AI EXPLANATION · {item.ai_analysis.provider}</div><div className="ai-summary-badges"><span className={severityChipClass(aiRiskLabel)}>{aiRiskLabel} risk</span><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>Evidence: {(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div></div><p className="ai-summary-copy">{ai?.explanation}</p><div className="ai-summary-impact"><b>Why this matters</b><p>{ai?.why_it_matters}</p></div>{ai?.root_cause?.summary && <p className="ai-root-cause"><b>Root cause:</b> {ai.root_cause.summary}</p>}{ai?.primary_recommendation && <div className="ai-primary-recommendation"><b>Groq’s primary recommendation</b><p>{ai.primary_recommendation.summary}</p>{ai.primary_recommendation.file_path && <code>{ai.primary_recommendation.file_path}</code>}{ai.primary_recommendation.code && <pre>{ai.primary_recommendation.code}</pre>}</div>}{Boolean(ai?.alternatives?.length) && <CompactDisclosure title="Other options and trade-offs">{ai?.alternatives?.map((alternative, index) => <div className="ai-alternative" key={index}><b>{alternative.option}</b><p>{alternative.trade_offs}</p>{alternative.steps.length > 0 && <ol>{alternative.steps.map((step, stepIndex) => <li key={stepIndex}>{step}</li>)}</ol>}</div>)}</CompactDisclosure>}{Boolean(ai?.limitations?.length) && <p className="repository-unverified-note"><b>Limitations:</b> {ai?.limitations?.join(" · ")}</p>}<CompactDisclosure title="Check and fix steps" hint="Step-by-step instructions and how to confirm the fix">{ai?.fix_status && <p className={`fix-status-note ${ai.fix_status === "NOT_VERIFIED" ? "not-verified" : ai.fix_status.toLowerCase()}`}><b>Fix status:</b> {ai.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : ai.fix_status}{ai.exact_file_path && ai.exact_file_path !== "UNVERIFIED" ? ` · ${ai.exact_file_path}` : ""}</p>}<div className="ai-detail-grid">{actionSection("How to check", ai?.investigation_steps)}{actionSection("Fix steps", ai?.fix_steps)}{actionSection("Check the fix", ai?.verification_steps)}</div>{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}</CompactDisclosure><CompactDisclosure title="More about this result" hint="Evidence and original ZAP report text"><div className="technical-copy"><p><b>Possible harm:</b> {ai?.possible_impact}</p><p><b>Why this risk level:</b> {ai?.reasoning}</p><p><b>What ZAP reported:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Affected details:</b> {ai?.affected_parameters?.join(", ")}</p>}<div className="evidence-section"><div className="eyebrow">ORIGINAL ZAP DESCRIPTION</div><p>{plainText(item.description) || "No description in the report."}</p><div className="eyebrow">ZAP'S SUGGESTED FIX</div><p>{plainText(item.remediation) || "No fix suggestion in the report."}</p><div className="eyebrow">EVIDENCE RECORDED</div><p>{item.evidence || "The report did not include extra evidence."}</p></div></div></CompactDisclosure><div className="ai-review-time">AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()} <button className="textbutton" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : `Review again with ${selectedAiProvider}`}</button></div></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI EXPLANATION</div><p>{aiRunningIds.includes(item.id) ? "AI is reviewing this issue…" : "No AI review yet. Choose when to spend a request."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Ask {selectedAiProvider} to review</button>}{Boolean(aiError) && <CompactDisclosure title="Why the AI could not answer"><p>{aiError}</p></CompactDisclosure>}</section>}
       <CompactDisclosure title="Your note" hint="Optional"><label className="comment-label"><span className="sr-only">Your note</span><textarea rows={2} value={item.assessor_comment} onChange={(event) => setFindings((rows) => rows.map((row) => row.id === item.id ? { ...row, assessor_comment: event.target.value } : row))} placeholder="What did you check? Is the suggested fix correct?" /></label></CompactDisclosure>
       <div className="decision-actions"><span className="ai-auto-status">{item.ai_analysis ? "Check the steps, then choose an answer." : aiRunningIds.includes(item.id) ? "AI is checking…" : "AI review not run"}</span><button className="secondary" onClick={() => void decideFinding(item, "needs_review")}>Decide later</button><button className="secondary" onClick={() => void decideFinding(item, "rejected")}>Not an issue</button><button className="primary" disabled={!item.ai_analysis} title={!item.ai_analysis ? "Review with AI before confirming" : "Confirm after checking that the issue is real and the fix works"} onClick={() => void decideFinding(item, "confirmed")}>Confirm</button></div>
@@ -1587,7 +1635,8 @@ export default function Home() {
         </>}
 
         {section === "Settings" && <>
-          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI keys</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
+          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI keys</button><button className={settingsView === "Repository access" ? "selected" : ""} onClick={() => setSettingsView("Repository access")}>Repository access</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
+          {settingsView === "Repository access" && <section className="panel ai-provider-settings"><div className="eyebrow">TARGET REPOSITORY</div><h2>GitHub access</h2><p>Connect the account that can read the approved Contnental Gym repository. The access token stays encrypted in the backend and is never sent to Groq.</p><div className="service"><div><b>{githubConnection.status === "connected" ? githubConnection.github_login : githubConnection.status === "unverified" ? "UNVERIFIED repository" : "Not connected"}</b><small>{githubConnection.status === "connected" ? `${githubConnection.repository_identity} · ${githubConnection.branch} · ${githubConnection.commit_sha}` : githubConnection.detail ?? "Source context requires verified access to earljonas/contnental-gym on main."}</small></div><span className={`status ${githubConnection.status === "connected" ? "connected" : githubConnection.status === "unverified" ? "error" : "starting"}`}><i />{githubConnection.status === "connected" ? "Connected" : githubConnection.status === "unverified" ? "UNVERIFIED repository" : "Not connected"}</span></div><div className="btn-row">{githubConnection.status === "connected" ? <button type="button" className="secondary" disabled={githubBusy} onClick={() => void disconnectGithub()}>{githubBusy ? "Disconnecting…" : "Disconnect GitHub"}</button> : <button type="button" className="primary" disabled={!githubOAuthReady || githubBusy} onClick={() => window.location.assign("/api/auth/github/start")}>{githubOAuthReady ? "Connect GitHub" : "GitHub OAuth not configured"}</button>}<button type="button" className="secondary" onClick={() => void refreshGithubConnection()}>Refresh status</button></div>{githubError && <p className="groq-test-result error" role="alert">{githubError}</p>}</section>}
           {settingsView === "Appearance" && <section className="panel appearance-settings"><div className="eyebrow">DISPLAY</div><h2>Theme</h2><p>Choose light, dark, or match your device.</p><div className="theme-toggle" role="group" aria-label="Color theme">{(["light", "dark", "system"] as const).map((preference) => <button key={preference} type="button" className={themePreference === preference ? "selected" : ""} aria-pressed={themePreference === preference} onClick={() => chooseTheme(preference)}>{preference[0].toUpperCase() + preference.slice(1)}</button>)}</div></section>}
           {settingsView === "Target & scope" && <>
             {targets.length > 1 && <label className="target-selector">Selected target<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
@@ -1619,7 +1668,7 @@ export default function Home() {
           {!DEMO_MODE && <><label>Your name or contact<input required value={target.owner_contact} onChange={(event) => setTarget({ ...target, owner_contact: event.target.value })} placeholder="Name or contact details" autoComplete="name" /></label><label>Pages to check <small>One web address per line.</small><textarea required rows={2} value={target.in_scope} onChange={(event) => setTarget({ ...target, in_scope: event.target.value })} placeholder="https://example.org/" /></label><label>Pages to skip <small>One per line</small><textarea rows={2} value={target.out_of_scope} onChange={(event) => setTarget({ ...target, out_of_scope: event.target.value })} placeholder="https://example.org/billing" /></label></>}
           <label className="check"><input type="checkbox" checked={target.authorized} onChange={(event) => setTarget({ ...target, authorized: event.target.checked })} />I have permission to check this website{DEMO_MODE ? "." : " and the pages listed above."}</label>
         </>}
-        {formMode === "assessment" && <label className="report-picker"><span>OWASP ZAP JSON report <small>Choose a .json file exported from ZAP.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label>}
+        {formMode === "assessment" && <><section className="assessment-target-summary"><IconBrandGithub size={20} /><div><b>Repository context · {githubConnection.status === "connected" ? "Connected" : "UNVERIFIED repository"}</b><span>{githubConnection.status === "connected" ? `${githubConnection.repository_identity} · ${githubConnection.branch} · ${githubConnection.commit_sha}` : "Connect GitHub in Settings to attach verified source context to AI reviews."}</span></div>{githubConnection.status !== "connected" && <button type="button" className="textbutton" onClick={() => { setShowForm(false); setSection("Settings"); setSettingsView("Repository access"); }}>Manage</button>}</section><label className="report-picker"><span>OWASP ZAP JSON report <small>Choose a .json file exported from ZAP.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label></>}
         {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The report can still be imported and findings reviewed." : notice}</div>}
         <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setShowForm(false); if (setupImportOpen) setSetupImportOpen(false); }}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
       </form>

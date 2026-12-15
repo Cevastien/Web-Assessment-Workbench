@@ -26,13 +26,15 @@ from google.oauth2 import id_token as google_id_token
 from starlette.concurrency import run_in_threadpool
 
 from .database import Base, SessionLocal, engine
-from .models import ActivityEvent, EvidenceArtifact, Finding, Scan, Target
+from .models import ActivityEvent, EvidenceArtifact, Finding, GithubConnection, Scan, Target
+from .github_oauth import decrypt_github_token, encrypt_github_token, verify_github_repository
 from .target_repository import repository_config, target_url_matches, build_repository_context, approved_domains
 
 app = FastAPI(title="Web Assessment Workbench API", version="0.1.0")
 SCAN_LOCK = asyncio.Lock()
 AUTH_COOKIE = "assessment_session"
 SESSION_TTL_SECONDS = 12 * 60 * 60
+_GROQ_HEALTH_CACHE = {"expires": 0.0, "value": None}
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("FRONTEND_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(","),
@@ -126,6 +128,13 @@ async def require_login(request: Request, call_next):
     config = auth_configuration()
     if not config:
         return Response("Google sign-in is not configured on the server.", status_code=503, media_type="text/plain")
+    if request.url.path == "/auth/github/connect":
+        bridge = request.headers.get("x-auth-bridge", "")
+        if not hmac.compare_digest(bridge, config["secret"]):
+            return Response("GitHub connection request could not be verified.", status_code=401, media_type="text/plain")
+        if not session_identity(request.cookies.get(AUTH_COOKIE), config):
+            return Response("Please sign in to connect GitHub.", status_code=401, media_type="text/plain")
+        return await call_next(request)
     if not session_identity(request.cookies.get(AUTH_COOKIE), config):
         return Response("Please sign in to continue.", status_code=401, media_type="text/plain")
     if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
@@ -137,6 +146,9 @@ async def require_login(request: Request, call_next):
 class GoogleCredentialRequest(BaseModel):
     credential: str = Field(min_length=100, max_length=10000)
     nonce: str = Field(min_length=20, max_length=200)
+
+class GithubConnectionRequest(BaseModel):
+    access_token: str = Field(min_length=20, max_length=2048)
 
 def check_same_origin(request: Request):
     request_origin = request.headers.get("origin", "").rstrip("/")
@@ -184,6 +196,96 @@ async def get_session(request: Request):
     identity = session_identity(request.cookies.get(AUTH_COOKIE), config)
     return {"authenticated": bool(identity), "configured": True, "email": identity["email"] if identity else None,
             "surname": surname_from_email(identity["email"]) if identity else None}
+
+@app.post("/auth/github/connect")
+async def github_connect(body: GithubConnectionRequest, request: Request, db: Session = Depends(get_db)):
+    config = auth_configuration()
+    identity = session_identity(request.cookies.get(AUTH_COOKIE), config)
+    if not identity:
+        raise HTTPException(status_code=401, detail="Sign in to the workbench before connecting GitHub.")
+    bridge = request.headers.get("x-auth-bridge", "")
+    if not config or not hmac.compare_digest(bridge, config["secret"]):
+        raise HTTPException(status_code=401, detail="GitHub connection request could not be verified.")
+    try:
+        repository = repository_config()["github"]
+        verified = await verify_github_repository(body.access_token, repository["owner"], repository["repository"], repository["branch"])
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=f"UNVERIFIED repository: {exc}") from exc
+    except (httpx.HTTPError, ValueError, RuntimeError, KeyError, OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=502, detail=f"UNVERIFIED repository: GitHub access could not be verified ({type(exc).__name__}).") from exc
+    try:
+        encrypted = encrypt_github_token(body.access_token)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    row = db.get(GithubConnection, identity["email"])
+    if row is None:
+        row = GithubConnection(user_email=identity["email"], github_login=verified["login"],
+                               repository_identity=verified["repository_identity"], branch=verified["branch"],
+                               commit_sha=verified["commit_sha"], encrypted_access_token=encrypted)
+        db.add(row)
+    else:
+        row.github_login = verified["login"]
+        row.repository_identity = verified["repository_identity"]
+        row.branch = verified["branch"]
+        row.commit_sha = verified["commit_sha"]
+        row.encrypted_access_token = encrypted
+        row.connection_status = "connected"
+        row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"status": "connected", "github_login": row.github_login, "repository_identity": row.repository_identity,
+            "branch": row.branch, "commit_sha": row.commit_sha}
+
+@app.get("/github/connection")
+async def github_connection(request: Request, db: Session = Depends(get_db)):
+    identity = request_identity(request)
+    row = db.get(GithubConnection, identity["email"])
+    if row is None:
+        return {"status": "not_connected", "repository_status": "UNVERIFIED repository"}
+    try:
+        token = decrypt_github_token(row.encrypted_access_token)
+        repository = repository_config()["github"]
+        current = await verify_github_repository(token, repository["owner"], repository["repository"], repository["branch"])
+        row.github_login = current["login"]
+        row.repository_identity = current["repository_identity"]
+        row.branch = current["branch"]
+        row.commit_sha = current["commit_sha"]
+        row.connection_status = "connected"
+        row.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return {"status": "connected", "github_login": row.github_login, "repository_identity": row.repository_identity,
+                "branch": row.branch, "commit_sha": row.commit_sha}
+    except (PermissionError, httpx.HTTPError, RuntimeError, ValueError, KeyError, OSError, json.JSONDecodeError) as exc:
+        row.connection_status = "unverified"
+        db.commit()
+        detail = str(exc) if isinstance(exc, PermissionError) else f"GitHub access could not be verified ({type(exc).__name__})."
+        return {"status": "unverified", "repository_status": "UNVERIFIED repository", "detail": detail,
+                "repository_identity": row.repository_identity, "branch": row.branch, "commit_sha": row.commit_sha}
+
+@app.post("/github/disconnect")
+async def github_disconnect(request: Request, db: Session = Depends(get_db)):
+    check_same_origin(request)
+    identity = request_identity(request)
+    row = db.get(GithubConnection, identity["email"])
+    revoked = False
+    if row is not None:
+        try:
+            token = decrypt_github_token(row.encrypted_access_token)
+            client_id = os.getenv("GITHUB_CLIENT_ID", "").strip()
+            client_secret = os.getenv("GITHUB_CLIENT_SECRET", "").strip()
+            if client_id and client_secret:
+                async with httpx.AsyncClient(timeout=10) as client:
+                    result = await client.delete(
+                        f"https://api.github.com/applications/{client_id}/grant",
+                        auth=(client_id, client_secret),
+                        headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+                        json={"access_token": token},
+                    )
+                revoked = result.status_code in {204, 404}
+        except (httpx.HTTPError, RuntimeError, ValueError):
+            revoked = False
+        db.delete(row)
+        db.commit()
+    return {"status": "not_connected", "revoked": revoked}
 
 @app.post("/auth/logout")
 async def logout(request: Request, response: Response):
@@ -389,8 +491,20 @@ async def check_http(url: str | None, path: str = "") -> dict:
 @app.get("/health")
 @app.get("/api/health")
 async def health():
-    # ZAP runs on the assessor's laptop. This hosted app only ingests its JSON exports.
-    zap = {"status": "ready", "detail": "Ready for JSON Import"}
+    zap_base = os.getenv("ZAP_BASE_URL", "").strip()
+    zap_key = os.getenv("ZAP_API_KEY", "").strip()
+    if not zap_base or not zap_key:
+        zap = {"status": "disconnected", "detail": "Hosted ZAP scanner is not configured"}
+    else:
+        try:
+            async with httpx.AsyncClient(timeout=5) as client:
+                response = await client.get(zap_url("/JSON/core/view/version/"), params={"apikey": zap_key})
+            if response.is_success and response.json().get("version"):
+                zap = {"status": "connected", "detail": "Hosted OWASP ZAP scanner is ready"}
+            else:
+                zap = {"status": "error", "detail": "Hosted OWASP ZAP did not pass its API health check"}
+        except Exception as exc:
+            zap = {"status": "error", "detail": f"Hosted OWASP ZAP is unreachable ({type(exc).__name__})"}
     database = {"status": "disconnected", "detail": "Not configured"}
     try:
         with engine.connect() as connection:
@@ -431,16 +545,21 @@ async def health():
         if not groq_token:
             ai = {"status": "ready", "detail": "Groq is selected; provide your personal API key in first-time setup or AI settings to request reviews"}
         else:
-            try:
-                async with httpx.AsyncClient(timeout=8) as client:
-                    response = await client.get(
-                        "https://api.groq.com/openai/v1/models",
-                        headers={"Authorization": "Bearer " + groq_token},
-                    )
-                ai = {"status": "configured" if response.is_success else "error",
-                      "detail": "Groq API key accepted; inference is checked when a review runs" if response.is_success else f"Groq returned HTTP {response.status_code}"}
-            except Exception as exc:
-                ai = {"status": "error", "detail": f"Groq health check failed: {type(exc).__name__}"}
+            cached_ai = _GROQ_HEALTH_CACHE.get("value")
+            if _GROQ_HEALTH_CACHE.get("expires", 0) > time.monotonic() and cached_ai:
+                ai = cached_ai
+            else:
+                try:
+                    async with httpx.AsyncClient(timeout=8) as client:
+                        response = await client.get(
+                            "https://api.groq.com/openai/v1/models",
+                            headers={"Authorization": "Bearer " + groq_token},
+                        )
+                    ai = {"status": "configured" if response.is_success else "error",
+                          "detail": "Groq API key accepted; inference is checked when a review runs" if response.is_success else f"Groq returned HTTP {response.status_code}"}
+                except Exception as exc:
+                    ai = {"status": "error", "detail": f"Groq health check failed: {type(exc).__name__}"}
+                _GROQ_HEALTH_CACHE.update({"expires": time.monotonic() + 60, "value": ai})
     else:
         ai = {"status": "error", "detail": "AI_PROVIDER must be groq"}
     return {"status": "ok", "database": database["status"], "ai_service": ai["status"],
@@ -515,9 +634,13 @@ def target_payload(target: Target) -> dict:
 def finding_payload(finding: Finding, db: Session | None = None) -> dict:
     ai_result = (finding.ai_analysis or {}).get("result", {})
     uploader = {}
+    repository_identity = ""
+    repository_snapshot = {}
     if db:
         scan = db.get(Scan, finding.scan_id)
         if scan:
+            repository_snapshot = scan.configuration or {}
+            repository_identity = str(repository_snapshot.get("repository_identity") or "")
             uploaded_by_email = scan.uploaded_by_email
             uploaded_by_surname = scan.uploaded_by_surname
             if not uploaded_by_email:
@@ -567,7 +690,10 @@ def finding_payload(finding: Finding, db: Session | None = None) -> dict:
             "duplicate_fingerprint": finding.duplicate_fingerprint,
             "duplicate_uploaders": duplicate_uploaders, "duplicate_count": len(duplicate_uploaders),
             "repository_status": finding.repository_status, "repository_context_status": finding.repository_context_status,
-            "repository_commit": finding.repository_commit, "repository_branch": finding.repository_branch,
+            "repository_commit": finding.repository_commit or str(repository_snapshot.get("repository_commit") or ""),
+            "repository_branch": finding.repository_branch or str(repository_snapshot.get("repository_branch") or ""),
+            "repository_identity": repository_identity,
+            "repository_access_status": str(repository_snapshot.get("repository_access_status", "UNVERIFIED repository")),
             "security_category": finding.security_category or finding.category,
             "human_difficulty": finding.human_difficulty, "estimated_fix_minutes": finding.estimated_fix_minutes,
             "lifecycle_status": lifecycle, "verified_by_email": finding.verified_by_email,
@@ -605,9 +731,11 @@ def scan_payload(scan: Scan, db: Session) -> dict:
             "discovered_endpoints": (scan.raw_output or {}).get("discovered_endpoints", [])}
 
 def zap_url(path: str) -> str:
-    base = os.getenv("ZAP_BASE_URL", "").rstrip("/")
+    base = os.getenv("ZAP_API_URL", "").rstrip("/")
     if not base or not os.getenv("ZAP_API_KEY"):
-        raise RuntimeError("OWASP ZAP is not configured")
+        raise HTTPException(status_code=503, detail="The hosted OWASP ZAP scanner is not configured.")
+    if not base.startswith(("http://", "https://")):
+        base = "http://" + base
     return base + path
 
 async def run_passive_zap_scan(scan_id: str):
@@ -729,9 +857,58 @@ async def run_passive_zap_scan(scan_id: str):
     finally:
         db.close()
 
-@app.post("/targets/{target_id}/scans")
-def start_passive_scan(target_id: str, config: ScanRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    raise HTTPException(status_code=410, detail="Scanning is performed locally with OWASP ZAP. Export a JSON report and upload it here.")
+@app.post("/targets/{target_id}/scans", status_code=202)
+async def start_passive_scan(target_id: str, config: ScanRequest, request: Request,
+                             background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    identity = request_identity(request)
+    if config.active_scan:
+        raise HTTPException(status_code=400, detail="Only bounded spidering and passive checks are enabled. Active scans are not available from this workspace.")
+    # Free Render scanner services sleep when idle. If the daemon is not ready,
+    # tell the assessor to retry after it has woken instead of saving a dead scan.
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            scanner_check = await client.get(zap_url("/JSON/core/view/version/"),
+                                             params={"apikey": os.getenv("ZAP_API_KEY", "").strip()})
+        try:
+            scanner_ready = scanner_check.is_success and bool(scanner_check.json().get("version"))
+        except ValueError:
+            scanner_ready = False
+        if not scanner_ready:
+            raise HTTPException(status_code=503, detail="The free ZAP scanner may be waking up. Wait about one minute, then try starting the scan again.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="The free ZAP scanner may be waking up. Wait about one minute, then try starting the scan again.") from exc
+    target = db.get(Target, target_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Website not found. Add it in Settings first.")
+    if not target.authorization_confirmed or not target.in_scope:
+        raise HTTPException(status_code=403, detail="Recorded authorization and at least one in-scope URL are required before scanning.")
+    running = db.scalar(select(Scan).where(Scan.status == "running").limit(1))
+    if running:
+        raise HTTPException(status_code=409, detail="A ZAP scan is already running. Wait for it to finish before starting another.")
+    safe_scope = []
+    for listed_url in target.in_scope:
+        safe_url = validate_public_http_url(listed_url)
+        if not url_in_scope(safe_url, target):
+            raise HTTPException(status_code=422, detail="A saved in-scope URL no longer matches the registered website scope.")
+        safe_scope.append(safe_url)
+    for excluded_url in target.out_of_scope:
+        validate_public_http_url(excluded_url)
+        scan = Scan(
+        id=str(uuid.uuid4()), target_id=target.id, source="OWASP ZAP API scan", status="running",
+        configuration={"source": "hosted_zap_api", "active_scan": False,
+                       "max_depth": config.max_depth, "max_children": config.max_children,
+                       "mode": "bounded_spider_and_passive_checks"},
+        raw_output={}, uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"],
+    )
+    db.add(scan)
+    record_activity(db, identity, "zap_scan_started", scan=scan, target=target,
+                    details={"mode": "bounded_spider_and_passive_checks", "scope_urls": len(safe_scope)})
+    db.commit()
+    background_tasks.add_task(run_passive_zap_scan, scan.id)
+    return {"scan_id": scan.id, "status": scan.status, "target": target_payload(target),
+            "message": "Bounded OWASP ZAP spidering and passive checks started."}
 
 @app.get("/targets")
 def list_targets(db: Session = Depends(get_db)):
@@ -917,6 +1094,7 @@ def _import_zap(target_id: str, request: Request | None, file: UploadFile, db: S
         approved = approved_domains(config)
     except (OSError, ValueError, KeyError, json.JSONDecodeError):
         target_repo_config, approved = {}, set()
+    github_connection = db.get(GithubConnection, identity["email"])
     site_names = [str(site.get("@name") or "").strip() for site in sites if str(site.get("@name") or "").strip()]
     report_domains = []
     for site_name in site_names:
@@ -933,6 +1111,9 @@ def _import_zap(target_id: str, request: Request | None, file: UploadFile, db: S
             "source": "uploaded_zap_json", "active_scan": False,
             "repository_identity": f"{target_repo_config.get('owner','')}/{target_repo_config.get('repository','')}",
             "repository_branch": target_repo_config.get("branch", ""),
+            "repository_commit": github_connection.commit_sha if github_connection and github_connection.connection_status == "connected" else "",
+            "repository_github_login": github_connection.github_login if github_connection and github_connection.connection_status == "connected" else "",
+            "repository_access_status": "Connected" if github_connection and github_connection.connection_status == "connected" else "UNVERIFIED repository",
             "approved_domains": sorted(approved), "report_site_names": site_names,
             "imported_at": datetime.now(timezone.utc).isoformat(),
         }, raw_output=sanitize_json(report), uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"],
@@ -1186,79 +1367,83 @@ def scrub_vercel_dashboard_headers_claims(value):
     return value
 
 def groq_remediation_schema() -> dict:
-    """Strict JSON schema keeps Groq output parseable without templating its content."""
+    """Compact response contract; Groq supplies finding-specific content."""
     string = {"type": "string"}
     string_list = {"type": "array", "items": string}
-    obj = lambda properties: {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     properties = {
         "explanation": string, "why_it_matters": string, "possible_impact": string,
-        "evidence_assessment": {"type": "string", "enum": ["supported", "possible", "informational", "insufficient"]},
-        "evidence_reasoning": string, "suggested_severity": string, "reasoning": string,
-        "affected_parameters": string_list, "investigation_steps": string_list,
-        "fix_status": {"type": "string", "enum": ["SUPPORTED", "UNVERIFIED", "NO_FIX"]},
-        "exact_file_path": string, "copy_paste_code": string, "fix_instructions": string_list,
-        "verification_step": string,
-        "expected_headers": {"type": "array", "items": obj({"name": string, "value": string})},
-        "remediation": string, "requires_active_test": {"type": "boolean"}, "active_test_note": string,
-        "cwe": string, "owasp_category": string, "vulnerability": string, "security_category": string,
-        "detection_confidence": string, "repository_confidence": string, "root_cause_confidence": string,
-        "remediation_confidence": string, "verification_status": string,
-        "root_cause": obj({"summary": string, "evidence": string_list}),
-        "primary_recommendation": obj({"summary": string, "file_path": string, "code": string, "steps": string_list}),
-        "alternatives": {"type": "array", "items": obj({"option": string, "trade_offs": string, "steps": string_list})},
-        "verification": obj({"steps": string_list, "expected_result": string, "status": string}),
-        "limitations": string_list, "human_difficulty": {"type": "string", "enum": ["Easy", "Moderate", "Hard", "UNVERIFIED"]},
-        "estimated_fix_minutes": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "evidence_assessment": string, "evidence_reasoning": string, "suggested_severity": string,
+        "reasoning": string, "fix_status": string, "exact_file_path": string,
+        "copy_paste_code": string, "fix_instructions": string_list,
+        "investigation_steps": string_list, "verification_step": string,
     }
-    return obj(properties)
+    required = ["explanation", "why_it_matters", "possible_impact", "evidence_assessment", "evidence_reasoning",
+                "suggested_severity", "reasoning", "fix_status", "exact_file_path", "copy_paste_code",
+                "fix_instructions", "investigation_steps", "verification_step"]
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": True}
 
 def validate_groq_remediation(value: object) -> dict:
     if not isinstance(value, dict):
         raise ValueError("The AI response is not an object")
-    schema = groq_remediation_schema()
-    required = schema["required"]
-    missing = [key for key in required if key not in value]
+    result = dict(value)
+    string_fields = ("explanation", "why_it_matters", "possible_impact", "evidence_reasoning", "suggested_severity", "reasoning", "fix_status", "exact_file_path", "copy_paste_code", "verification_step")
+    list_fields = ("fix_instructions", "investigation_steps", "affected_parameters", "limitations")
+    required = ("explanation", "why_it_matters", "possible_impact", "evidence_assessment", "evidence_reasoning", "suggested_severity", "reasoning", "fix_status", "exact_file_path", "copy_paste_code", "fix_instructions", "investigation_steps", "verification_step")
+    missing = [key for key in required if key not in result]
     if missing:
-        raise ValueError("The AI response is missing required assessment fields: " + ", ".join(missing))
-    unexpected = set(value) - set(required)
-    if unexpected:
-        raise ValueError("The AI response contains unexpected fields: " + ", ".join(sorted(str(item) for item in unexpected)))
-    for key in ("explanation", "why_it_matters", "possible_impact", "evidence_reasoning", "suggested_severity", "reasoning", "exact_file_path", "copy_paste_code", "verification_step", "remediation", "vulnerability", "security_category", "detection_confidence", "repository_confidence", "root_cause_confidence", "remediation_confidence", "verification_status", "human_difficulty"):
-        if not isinstance(value[key], str):
+        raise ValueError("Groq omitted core assessment fields: " + ", ".join(missing))
+    for key in string_fields:
+        if key in result and not isinstance(result[key], str):
             raise ValueError(f"The AI response field {key} must be text")
-    if value["fix_status"] not in {"SUPPORTED", "UNVERIFIED", "NO_FIX"}:
-        raise ValueError("The AI returned an unsupported fix status")
-    if value["evidence_assessment"] not in {"supported", "possible", "informational", "insufficient"}:
-        raise ValueError("The AI returned an unsupported evidence assessment")
-    if value["human_difficulty"] not in {"Easy", "Moderate", "Hard", "UNVERIFIED"}:
-        raise ValueError("The AI returned an unsupported human difficulty")
-    if not isinstance(value["estimated_fix_minutes"], int) or not 0 <= value["estimated_fix_minutes"] <= 10000:
-        raise ValueError("The AI returned an invalid time estimate")
-    for key in ("affected_parameters", "investigation_steps", "fix_instructions", "limitations"):
-        if not isinstance(value[key], list) or not all(isinstance(item, str) for item in value[key]):
+        result.setdefault(key, "")
+    if "evidence_assessment" in result and not isinstance(result["evidence_assessment"], str):
+        raise ValueError("The AI response field evidence_assessment must be text")
+    for key in ("explanation", "evidence_assessment", "suggested_severity", "reasoning", "fix_status"):
+        if not result[key].strip():
+            raise ValueError(f"Groq returned an empty core assessment field: {key}")
+    for key in list_fields:
+        if key in result and (not isinstance(result[key], list) or not all(isinstance(item, str) for item in result[key])):
             raise ValueError(f"The AI response field {key} must be a list of text")
-    for key in ("root_cause", "primary_recommendation", "verification"):
-        if not isinstance(value[key], dict):
-            raise ValueError(f"The AI response field {key} must be an object")
-    root = value["root_cause"]
-    if not isinstance(root.get("summary"), str) or not isinstance(root.get("evidence"), list) or not all(isinstance(item, str) for item in root["evidence"]):
-        raise ValueError("The AI returned an incomplete root cause")
-    recommendation = value["primary_recommendation"]
-    if not all(isinstance(recommendation.get(key), str) for key in ("summary", "file_path", "code")) or not isinstance(recommendation.get("steps"), list) or not all(isinstance(item, str) for item in recommendation["steps"]):
-        raise ValueError("The AI returned an incomplete primary recommendation")
-    verification = value["verification"]
-    if not isinstance(verification.get("steps"), list) or not all(isinstance(item, str) for item in verification["steps"]) or not all(isinstance(verification.get(key), str) for key in ("expected_result", "status")):
-        raise ValueError("The AI returned an incomplete verification")
-    alternatives = value["alternatives"]
-    if not isinstance(alternatives, list):
-        raise ValueError("The AI alternatives field must be a list")
-    for alternative in alternatives:
-        if not isinstance(alternative, dict) or not all(isinstance(alternative.get(key), str) for key in ("option", "trade_offs")) or not isinstance(alternative.get("steps"), list) or not all(isinstance(item, str) for item in alternative["steps"]):
-            raise ValueError("The AI returned an incomplete alternative")
-    headers = value["expected_headers"]
-    if not isinstance(headers, list) or any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("value"), str) for item in headers):
-        raise ValueError("The AI returned invalid expected response headers")
-    return value
+        result.setdefault(key, [])
+    if result["fix_status"] and result["fix_status"].upper() not in {"SUPPORTED", "UNVERIFIED", "NO_FIX"}:
+        raise ValueError("The AI returned an unsupported fix status")
+    if result.get("evidence_assessment") and str(result["evidence_assessment"]).lower() not in {"supported", "possible", "informational", "insufficient"}:
+        raise ValueError("The AI returned an unsupported evidence assessment")
+    result["fix_status"] = result["fix_status"].upper()
+    result["evidence_assessment"] = str(result.get("evidence_assessment") or "insufficient").lower()
+    result.setdefault("expected_headers", [])
+    if not isinstance(result["expected_headers"], list):
+        result["expected_headers"] = []
+    result.setdefault("requires_active_test", False)
+    result.setdefault("active_test_note", "")
+    result.setdefault("cwe", "")
+    result.setdefault("owasp_category", "")
+    result.setdefault("vulnerability", "")
+    result.setdefault("security_category", "")
+    result.setdefault("detection_confidence", "UNVERIFIED")
+    result.setdefault("repository_confidence", "UNVERIFIED")
+    result.setdefault("root_cause_confidence", "UNVERIFIED")
+    result.setdefault("remediation_confidence", "UNVERIFIED")
+    result.setdefault("verification_status", "UNVERIFIED")
+    result.setdefault("human_difficulty", "UNVERIFIED")
+    if not isinstance(result["human_difficulty"], str):
+        result["human_difficulty"] = "UNVERIFIED"
+    for key in ("cwe", "owasp_category", "vulnerability", "security_category", "detection_confidence", "repository_confidence", "root_cause_confidence", "remediation_confidence", "verification_status", "active_test_note"):
+        if not isinstance(result[key], str):
+            result[key] = ""
+    if not isinstance(result["requires_active_test"], bool):
+        result["requires_active_test"] = False
+    estimate = result.get("estimated_fix_minutes")
+    result["estimated_fix_minutes"] = estimate if isinstance(estimate, int) and 0 <= estimate <= 10000 else 0
+    root = result.get("root_cause") if isinstance(result.get("root_cause"), dict) else {}
+    result["root_cause"] = {"summary": str(root.get("summary") or ""), "evidence": root.get("evidence", []) if isinstance(root.get("evidence", []), list) else []}
+    recommendation = result.get("primary_recommendation") if isinstance(result.get("primary_recommendation"), dict) else {}
+    result["primary_recommendation"] = {"summary": str(recommendation.get("summary") or ""), "file_path": str(recommendation.get("file_path") or result["exact_file_path"]), "code": str(recommendation.get("code") or result["copy_paste_code"]), "steps": recommendation.get("steps", []) if isinstance(recommendation.get("steps", []), list) else result["fix_instructions"]}
+    verification = result.get("verification") if isinstance(result.get("verification"), dict) else {}
+    result["verification"] = {"steps": verification.get("steps", []) if isinstance(verification.get("steps", []), list) else [], "expected_result": str(verification.get("expected_result") or result["verification_step"]), "status": str(verification.get("status") or "UNVERIFIED")}
+    result["alternatives"] = result.get("alternatives") if isinstance(result.get("alternatives"), list) else []
+    result["limitations"] = result["limitations"] if isinstance(result["limitations"], list) else []
+    return result
 
 @app.post("/findings/{finding_id}/analyze")
 @app.post("/api/findings/{finding_id}/analyze")
@@ -1293,7 +1478,27 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
         "wasc": finding.classification.get("wasc") if isinstance(finding.classification, dict) else None,
     }
     target_data = {"url": target.url, "in_scope": target.in_scope, "out_of_scope": target.out_of_scope} if target else None
-    target_context = await build_repository_context(zap_finding["affected_url_endpoint"], target_data)
+    identity = request_identity(http_request)
+    github_connection = db.get(GithubConnection, identity["email"])
+    github_token = None
+    if github_connection:
+        try:
+            github_token = decrypt_github_token(github_connection.encrypted_access_token)
+        except RuntimeError:
+            github_connection.connection_status = "unverified"
+            db.commit()
+    target_context = await build_repository_context(
+        zap_finding["affected_url_endpoint"], target_data,
+        github_token=github_token,
+        branch=github_connection.branch if github_token and github_connection else None,
+        pinned_commit_sha=github_connection.commit_sha if github_token and github_connection else None,
+    )
+    if github_connection and not github_token:
+        target_context["repository_status"] = "UNVERIFIED repository"
+        target_context["context_status"] = "UNVERIFIED"
+        target_context["context_error"] = "Reconnect GitHub to restore repository access."
+    if github_connection and target_context.get("context_status") == "UNVERIFIED":
+        github_connection.connection_status = "unverified"
     finding.repository_status = str(target_context.get("repository_status") or "UNVERIFIED repository")
     finding.repository_context_status = str(target_context.get("context_status") or "UNVERIFIED")
     finding.repository_commit = str(target_context.get("source_commit") or "")
@@ -1308,9 +1513,11 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
                               "repository_identity": target_context.get("repository_identity"),
                               "repository_branch": target_context.get("branch"),
                               "repository_commit": target_context.get("source_commit"),
+                              "repository_access_status": "Connected" if github_token and target_context.get("context_status") == "MATCHED" else "UNVERIFIED repository",
                               "deployment_environment": target_context.get("deployment_environment"),
                               "target_url": zap_finding["affected_url_endpoint"],
-                              "context_collected_at": target_context.get("scan_timestamp")}
+                              "context_collected_at": target_context.get("scan_timestamp"),
+                              "repository_github_login": github_connection.github_login if github_token and github_connection else ""}
     observation = {"TARGET CONTEXT": target_context, "ZAP FINDING JSON": zap_finding}
     system = (
         "You are Groq, producing a precise, finding-specific security review and fix proposal. TARGET CONTEXT comes from Contnental's `contnental-gym` repository, never the Workbench repository. "
@@ -1323,12 +1530,8 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
         "For header findings, the verification step must begin `Press F12 → Network`, select the document request, open Response Headers, and state the exact expected header names and values. "
         "A proposed path must exist in TARGET CONTEXT, except a new `vercel.json` may be proposed exactly at the target repository root when the repository context is MATCHED. If using `vercel.json` for a clickjacking/header fix, return the full valid JSON and include both X-Frame-Options and Content-Security-Policy with frame-ancestors 'none'. Do not replace your analysis with a canned config; explain why that file is appropriate based on the supplied repo. "
         "Never suggest dashboard header settings. Informational findings have no fix. Never claim AI-written code was tested: use SUPPORTED only for a grounded proposal; the saved status remains NOT VERIFIED. "
-        "Return only valid JSON with these keys: explanation, why_it_matters, possible_impact, evidence_assessment, evidence_reasoning, "
-        "suggested_severity, reasoning, affected_parameters, investigation_steps, fix_status, exact_file_path, copy_paste_code, "
-        "fix_instructions, verification_step, expected_headers, remediation, requires_active_test, active_test_note, cwe, owasp_category, "
-        "vulnerability, security_category, detection_confidence, repository_confidence, root_cause_confidence, remediation_confidence, verification_status, "
-        "root_cause, primary_recommendation, alternatives, verification, limitations, human_difficulty, estimated_fix_minutes. "
-        "Use human_difficulty exactly Easy, Moderate, Hard, or UNVERIFIED. Use an empty string for unavailable CWE or OWASP identifiers. fix_status must be SUPPORTED, UNVERIFIED, or NO_FIX. fix_instructions and investigation_steps are short, ordered, finding-specific actions. expected_headers is an array of {name,value} objects and may be empty for non-header findings. Do not add prose outside the JSON object."
+        "Return one valid JSON object with finding-specific analysis, using these primary keys: explanation, why_it_matters, possible_impact, evidence_assessment, evidence_reasoning, suggested_severity, reasoning, fix_status, exact_file_path, copy_paste_code, fix_instructions, investigation_steps, verification_step. "
+        "Optional structured keys may include expected_headers, affected_parameters, vulnerability, security_category, root_cause, primary_recommendation, alternatives, verification, limitations, confidence fields, human_difficulty and estimated_fix_minutes. Missing optional values are acceptable. Use empty code and UNVERIFIED when evidence/context is insufficient; use NO_FIX for informational findings. No prose outside JSON."
     )
     model_name = os.getenv("OLLAMA_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
     provider_name = "Ollama (local)"
@@ -1414,20 +1617,10 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
                         "model": model_name,
                         "messages": messages,
                         "temperature": 0.2,
-                        "max_completion_tokens": 2400,
-                        "response_format": {"type": "json_schema", "json_schema": {
-                            "name": "repository_aware_remediation", "strict": True, "schema": groq_remediation_schema(),
-                        }},
+                        "max_completion_tokens": 6000,
+                        "response_format": {"type": "json_object"},
                     },
                 )
-                if response.status_code == 400:
-                    # Some model deployments do not support strict schema mode; JSON Object Mode is the documented fallback.
-                    response = await client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={"Authorization": "Bearer " + provider_api_key, "Content-Type": "application/json"},
-                        json={"model": model_name, "messages": messages, "temperature": 0.2,
-                              "max_completion_tokens": 2400, "response_format": {"type": "json_object"}},
-                    )
                 if not response.is_success:
                     try:
                         provider_error_data = response.json()
@@ -1444,32 +1637,21 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
                     suffix = f" Groq says: {provider_error}" if provider_error else ""
                     raise HTTPException(status_code=502, detail=f"Groq request failed (HTTP {response.status_code}). {hint}{suffix}")
                 try:
-                    content = response.json()["choices"][0]["message"]["content"]
+                    groq_choice = response.json()["choices"][0]
+                    finish_reason = str(groq_choice.get("finish_reason") or "unknown")
+                    content = groq_choice["message"]["content"]
                 except (KeyError, IndexError, TypeError):
-                    raise HTTPException(status_code=502, detail="Groq returned no analysis text. Check the model response and retry.")
+                    raise HTTPException(status_code=502, detail="Groq returned no analysis text (finish_reason=unknown). No analysis was saved.")
+        if not isinstance(content, str) or not content.strip():
+            if provider_name == "Groq":
+                raise HTTPException(status_code=502, detail=f"Groq returned empty analysis text. finish_reason={locals().get('finish_reason', 'unknown')}. No analysis was saved.")
+            raise HTTPException(status_code=502, detail=f"{provider_name} returned empty analysis text. No analysis was saved.")
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
         try:
             model_analysis = validate_groq_remediation(json.loads(content))
         except (ValueError, json.JSONDecodeError) as invalid_output:
-            retry_messages = messages + [
-                {"role": "assistant", "content": content[:16000]},
-                {"role": "user", "content": "Your previous JSON did not satisfy the required assessment schema: " + str(invalid_output) + ". Return one corrected complete JSON object. Keep every finding-specific answer grounded only in the supplied data."},
-            ]
-            async with httpx.AsyncClient(timeout=180) as retry_client:
-                retry_response = await retry_client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": "Bearer " + provider_api_key, "Content-Type": "application/json"},
-                    json={"model": model_name, "messages": retry_messages, "temperature": 0.2,
-                          "max_completion_tokens": 2400, "response_format": {"type": "json_object"}},
-                )
-            if not retry_response.is_success:
-                raise HTTPException(status_code=502, detail="Groq returned an invalid assessment and the single schema retry failed. No analysis was saved.")
-            retry_content = retry_response.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-            retry_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", retry_content.strip())
-            try:
-                model_analysis = validate_groq_remediation(json.loads(retry_content))
-            except (ValueError, json.JSONDecodeError) as exc:
-                raise HTTPException(status_code=502, detail="Groq returned malformed or incomplete assessment JSON after one retry. No analysis was saved.") from exc
+            reason = redact_sensitive_text(str(invalid_output), 500)
+            raise HTTPException(status_code=502, detail=f"Groq assessment validation failed: {reason}. finish_reason={locals().get('finish_reason', 'unknown')}. No analysis was saved.") from invalid_output
         dashboard_claim_detected = bool(_VERCEL_DASHBOARD_HEADERS_RE.search(json.dumps(model_analysis, ensure_ascii=False)))
         model_analysis = scrub_vercel_dashboard_headers_claims(model_analysis)
         required = ("explanation", "why_it_matters", "possible_impact", "suggested_severity", "reasoning", "remediation", "cwe", "owasp_category")
@@ -1497,7 +1679,7 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
         # than showing an unhelpful "Unknown" or silently changing the rating.
         if analysis["evidence_assessment"] == "insufficient":
             analysis["suggested_severity"] = scanner_severity.title()
-        analysis["evidence_reasoning"] = redact_sensitive_text(str(model_analysis.get("evidence_reasoning") or "Evidence quality was not explained."))[:1200]
+        analysis["evidence_reasoning"] = redact_sensitive_text(str(model_analysis.get("evidence_reasoning") or ""))[:1200]
         analysis["affected_parameters"] = normalize_ai_text_list(model_analysis.get("affected_parameters"))
         analysis["investigation_steps"] = normalize_ai_steps(model_analysis.get("investigation_steps") or analysis["validation_steps"])
         raw_fix_status = str(model_analysis.get("fix_status") or "UNVERIFIED").strip().upper()
@@ -1854,15 +2036,15 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
     in_scope = "".join("<li>" + html.escape(item) + "</li>" for item in target.in_scope)
     out_scope = "".join("<li>" + html.escape(item) + "</li>" for item in target.out_of_scope)
     mode = scan.configuration.get("mode")
-    if mode == "recon_passive":
-        method = "OWASP ZAP spider reconnaissance and passive checks, constrained to the registered ZAP context. No active attack scan was run."
-        limitations = "This report contains crawler results, passive observations, and assessor decisions only. No active scan or independent technical validation was performed."
+    if mode in {"recon_passive", "bounded_spider_and_passive_checks"}:
+        method = "OWASP ZAP spider reconnaissance and passive checks ran on the hosted scanner, constrained to the registered ZAP context. No active attack scan was run."
+        limitations = "This report contains crawler results, passive observations, and assessor decisions only. No active scan or independent technical validation was performed. Findings require assessor review."
     elif mode == "recon_passive_active":
         method = "OWASP ZAP spider reconnaissance, passive checks, and a controlled active scan constrained to the registered ZAP context and limited to 2 minutes."
         limitations = "Active scanner requests can affect the tested application. Results require assessor review; this report does not establish exploitability by itself. AI analysis and independent technical validation are separate."
     else:
-        method = "OWASP ZAP JSON report imported by the assessor. No scanner run was initiated by this platform."
-        limitations = "This report includes uploaded ZAP observations and assessor decisions only. AI analysis and independent technical validation were not performed by this version."
+        method = "Legacy OWASP ZAP report import. No scanner run was initiated by this platform for this historical record."
+        limitations = "This historical report includes previously uploaded ZAP observations and assessor decisions only. AI analysis and independent technical validation were not performed by this version."
     discovered_rows = "".join("<li>" + html.escape(item) + "</li>" for item in (scan.raw_output or {}).get("discovered_endpoints", []))
     uploader = scan_payload(scan, db)
     uploader_label = uploader.get("uploaded_by_surname") or "Unknown"
@@ -1886,7 +2068,7 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
         "<h2>Confirmed vulnerabilities</h2>" + (rows or "<p>No findings have been confirmed by an assessor.</p>")
         + "<h2>Limitations</h2><p>" + html.escape(limitations) + "</p>"
         "<h2>Conclusion</h2><p>" + str(len(confirmed)) + " finding(s) were marked Confirmed by the assessor. "
-        "This result is limited to the supplied scanner report and recorded review.</p></html>"
+        "This result is limited to the recorded scanner output and assessor review.</p></html>"
     )
     from fastapi.responses import HTMLResponse
     return HTMLResponse(report, headers={"Content-Disposition":"attachment; filename=assessment-" + scan_id + ".html"})
@@ -1933,8 +2115,9 @@ def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db)):
     for url in target.out_of_scope:
         story.append(Paragraph("• " + escape(url), styles["BodyText"]))
     story.extend([Paragraph("Methodology", styles["Heading2"]), Paragraph(
-        "OWASP ZAP JSON report exported by the assessor on a local workstation and uploaded to this dashboard. "
-        "The platform did not run a scanner. Findings below are included only after human confirmation.", styles["BodyText"]),
+        ("OWASP ZAP spider reconnaissance and passive checks ran on the hosted scanner. No active attack scan was run. "
+         "Findings below are included only after human confirmation." if scan.configuration.get("mode") == "bounded_spider_and_passive_checks"
+         else "Legacy OWASP ZAP report imported from a local workstation. The platform did not run that historical scan. Findings below are included only after human confirmation."), styles["BodyText"]),
         Paragraph("Confirmed findings (" + str(len(confirmed)) + ")", styles["Heading2"])])
     for item in confirmed:
         story.append(Paragraph(escape(item.title), styles["Heading3"]))
