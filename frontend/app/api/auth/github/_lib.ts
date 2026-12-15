@@ -2,7 +2,6 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const GH_STATE = "github_oauth_state";
 export const GH_VERIFIER = "github_oauth_verifier";
-const SESSION_COOKIE = "assessment_session";
 const DEFAULT_API_ORIGIN = process.env.NODE_ENV === "development" ? "http://localhost:8000" : "https://web-assessment-workbench-api.onrender.com";
 export const API_ORIGIN = (process.env.ASSESSMENT_API_ORIGIN ?? DEFAULT_API_ORIGIN).replace(/\/$/, "");
 
@@ -39,7 +38,5 @@ export function oauthStartValues() {
 }
 
 export function githubOAuthConfigured() {
-  return Boolean(process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim() && process.env.GITHUB_REDIRECT_URI?.trim() && (process.env.AUTH_SESSION_SECRET?.length ?? 0) >= 32);
+  return Boolean(process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_REDIRECT_URI?.trim() && (process.env.AUTH_SESSION_SECRET?.length ?? 0) >= 32);
 }
-
-export function sessionCookie(request: Request) { return cookie(request, SESSION_COOKIE); }

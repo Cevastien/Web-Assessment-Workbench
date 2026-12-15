@@ -40,6 +40,28 @@ def github_headers(token: str) -> dict[str, str]:
     }
 
 
+async def github_identity(token: str) -> dict:
+    """Return verified GitHub account identity; never expose the access token."""
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=5), follow_redirects=False) as client:
+        response = await client.get("https://api.github.com/user", headers=github_headers(token))
+        if response.status_code in {401, 403}:
+            raise PermissionError("GitHub rejected this account's authorization.")
+        response.raise_for_status()
+        user = response.json()
+        login = str(user.get("login") or "").strip()
+        user_id = user.get("id")
+        if not login or not isinstance(user_id, int):
+            raise ValueError("GitHub did not return a valid account identity.")
+        email = ""
+        emails = await client.get("https://api.github.com/user/emails", headers=github_headers(token))
+        if emails.status_code == 200:
+            rows = emails.json()
+            if isinstance(rows, list):
+                primary = next((item for item in rows if isinstance(item, dict) and item.get("primary") and item.get("verified")), None)
+                email = str(primary.get("email") or "").strip().casefold() if primary else ""
+        return {"id": user_id, "login": login, "name": str(user.get("name") or "").strip(), "email": email}
+
+
 async def verify_github_repository(token: str, owner: str, repository: str, branch: str) -> dict:
     """Confirm the account and exact configured repo/branch; return non-secret metadata."""
     base = f"https://api.github.com/repos/{owner}/{repository}"

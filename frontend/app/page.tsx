@@ -523,40 +523,27 @@ export default function Home() {
     let active = true;
     const githubErrors: Record<string, string> = {
       not_configured: "GitHub OAuth is not configured for this website.",
-      sign_in_required: "Sign in to the workbench before connecting GitHub.",
       state: "The GitHub sign-in request expired or could not be verified. Try again.",
       cancelled: "GitHub sign-in was cancelled.",
       exchange: "GitHub could not complete sign-in.",
-      repository: "UNVERIFIED repository: this GitHub account cannot access the configured Contnental repository and branch.",
       backend_unavailable: "The workbench could not verify repository access. Try again later.",
       network: "Could not reach GitHub or the workbench API.",
     };
-    const googleErrors: Record<string, string> = {
-      not_configured: "Google sign-in has not been set up for this website yet.",
-      state: "The sign-in request expired or could not be verified. Please try again.",
-      cancelled: "Google sign-in was cancelled.",
-      exchange: "Google could not complete sign-in. Please try again.",
-      not_allowed: "This Google account has not been given access to the workspace.",
-      verify: "Google could not verify this account. Please try again.",
-      network: "Could not reach the sign-in service. Please try again.",
-    };
-    const errorCode = new URLSearchParams(window.location.search).get("google_error");
     const query = new URLSearchParams(window.location.search);
     const githubErrorCode = query.get("github_error");
     const githubConnected = query.get("github") === "connected";
+    const githubUnverified = query.get("github") === "unverified";
     if (githubErrorCode) setGithubError(githubErrors[githubErrorCode] ?? "GitHub connection could not be completed.");
     if (githubConnected) setNotice("GitHub repository access connected.");
-    if (errorCode) {
-      setLoginError(googleErrors[errorCode] ?? "Google sign-in could not be completed.");
-    }
-    if (errorCode || githubErrorCode || githubConnected) window.history.replaceState(null, "", window.location.pathname);
+    if (githubUnverified) setNotice("Signed in with GitHub. Repository access is UNVERIFIED; code evidence is unavailable until access to the configured repository is granted.");
+    if (githubErrorCode) setLoginError(githubErrors[githubErrorCode] ?? "GitHub sign-in could not be completed.");
+    if (githubErrorCode || githubConnected || githubUnverified) window.history.replaceState(null, "", window.location.pathname);
     void Promise.all([
       fetch(`${API}/auth/session`, { credentials: "same-origin", cache: "no-store" }).then((response) => response.json()),
-      fetch("/api/auth/google/config", { cache: "no-store" }).then((response) => response.json()),
       fetch("/api/auth/github/config", { cache: "no-store" }).then((response) => response.json()),
-    ]).then(([session, google, github]) => {
+    ]).then(([session, github]) => {
       if (!active) return;
-      setAuthConfigured(Boolean(session.configured && google.configured));
+      setAuthConfigured(Boolean(session.configured && github.configured));
       setAuthenticated(Boolean(session.authenticated));
       setUserSurname(String(session.surname ?? ""));
       setUserEmail(String(session.email ?? "").toLowerCase());
@@ -1482,10 +1469,10 @@ export default function Home() {
     const findingUploaderEmail = item.uploaded_by_email || findingScan?.uploaded_by_email || (findingUploader !== "Unknown" ? "Email not recorded" : "Uploader not recorded");
     const duplicateUploaders = workloadMatchesForFinding(item);
     const repositoryEvidence = item.repository_context;
-    const repositoryStatus = repositoryEvidence?.repository_status || item.repository_status || "UNVERIFIED repository";
+    const repositoryStatus = repositoryEvidence?.repository_status || item.repository_status || (githubConnection.status === "connected" ? "Matched" : "UNVERIFIED repository");
     const repositoryMatched = repositoryStatus === "Matched";
     const repositoryStatusLabel = repositoryMatched ? repositoryEvidence?.status === "PARTIAL" ? "Matched · partial context" : "Matched" : "UNVERIFIED repository";
-    const repositoryName = repositoryEvidence?.repository_identity || item.repository_identity || "earljonas/contnental-gym";
+    const repositoryName = repositoryEvidence?.repository_identity || item.repository_identity || githubConnection.repository_identity || "earljonas/contnental-gym";
     return <article className="panel finding-card" key={item.id}>
       <div className="finding-head"><div><span className="eyebrow">ISSUE FROM REPORT · {item.category}</span><h2>{item.title}</h2></div><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></div>
       <p className="finding-uploader" title={findingUploaderEmail}><b>Uploaded by:</b> {findingUploader}</p>
@@ -1493,11 +1480,12 @@ export default function Home() {
       <p className="finding-url">{item.url}</p>
       <section className="repository-evidence-card" aria-label="Repository code evidence">
         <div className="repository-evidence-heading"><div><span className="eyebrow">REPOSITORY CODE EVIDENCE</span><b>Repository: {repositoryName}</b></div><span className={`repository-match-status ${repositoryMatched ? "matched" : "unverified"}`}>{repositoryStatusLabel}</span></div>
-        {(repositoryEvidence?.branch || item.repository_branch || repositoryEvidence?.commit_sha || item.repository_commit) && <p className="repository-evidence-meta">Branch: {repositoryEvidence?.branch || item.repository_branch || "unknown"} · Commit: <code>{repositoryEvidence?.commit_sha || item.repository_commit || "not pinned"}</code></p>}
+        {(repositoryEvidence?.branch || item.repository_branch || githubConnection.branch || repositoryEvidence?.commit_sha || item.repository_commit || githubConnection.commit_sha) && <p className="repository-evidence-meta">Branch: {repositoryEvidence?.branch || item.repository_branch || githubConnection.branch || "unknown"} · Commit: <code>{repositoryEvidence?.commit_sha || item.repository_commit || githubConnection.commit_sha || "not pinned"}</code></p>}
         {repositoryEvidence?.static_artifact ? <p className="repository-evidence-meta">Static or compiled URL · context mapped to project and hosting configuration.</p> : repositoryEvidence?.route && <p className="repository-evidence-meta">Matched path: <code>{repositoryEvidence.route}</code></p>}
         {repositoryEvidence?.files?.length ? <div className="repository-source-files">{repositoryEvidence.files.map((file) => <details key={file.path}><summary>{file.path} · lines {file.line_range}{file.truncated ? " · excerpt" : ""}</summary><pre>{file.snippet || file.lines.join("\n")}</pre></details>)}</div> : repositoryEvidence?.error ? <p className="repository-evidence-error" role="status">{repositoryEvidence.error}</p> : <p className="repository-evidence-meta">Numbered source excerpts are not loaded for this finding yet.</p>}
         {!repositoryEvidence?.files?.length && githubConnection.status === "connected" && <button type="button" className="textbutton" disabled={repositoryEvidenceLoadingIds.includes(item.id)} onClick={() => void loadRepositoryEvidence(item)}>{repositoryEvidenceLoadingIds.includes(item.id) ? "Loading source…" : "Load code evidence"}</button>}
-        {!repositoryEvidence && githubConnection.status !== "connected" && <p className="repository-evidence-error">Connect GitHub with access to the configured repository to load numbered source excerpts.</p>}
+        {!repositoryEvidence && githubConnection.status === "unverified" && <p className="repository-evidence-error">UNVERIFIED repository · this signed-in GitHub account could not verify access to the configured repository.</p>}
+        {!repositoryEvidence && githubConnection.status === "not_connected" && <p className="repository-evidence-error">No repository connection is stored for this account. Sign in again with GitHub to check repository access.</p>}
         {repositoryEvidenceErrors[item.id] && <p className="repository-evidence-error" role="alert">{repositoryEvidenceErrors[item.id]}</p>}
       </section>
       {item.ai_analysis ? <section className="panel ai-analysis"><div className="ai-summary-head"><div className="eyebrow">AI EXPLANATION · {item.ai_analysis.provider}</div><div className="ai-summary-badges"><span className={severityChipClass(aiRiskLabel)}>{aiRiskLabel} risk</span><span className={`evidence-rating ${ai?.evidence_assessment ?? "insufficient"}`}>Evidence: {(ai?.evidence_assessment ?? "insufficient").replaceAll("_", " ")}</span></div></div><p className="ai-summary-copy">{ai?.explanation}</p><div className="ai-summary-impact"><b>Why this matters</b><p>{ai?.why_it_matters}</p></div>{ai?.root_cause?.summary && <p className="ai-root-cause"><b>Root cause:</b> {ai.root_cause.summary}</p>}{ai?.primary_recommendation && <div className="ai-primary-recommendation"><b>Groq’s primary recommendation</b><p>{ai.primary_recommendation.summary}</p>{ai.primary_recommendation.file_path && <code>{ai.primary_recommendation.file_path}</code>}{ai.primary_recommendation.code && <pre>{ai.primary_recommendation.code}</pre>}</div>}{Boolean(ai?.alternatives?.length) && <CompactDisclosure title="Other options and trade-offs">{ai?.alternatives?.map((alternative, index) => <div className="ai-alternative" key={index}><b>{alternative.option}</b><p>{alternative.trade_offs}</p>{alternative.steps.length > 0 && <ol>{alternative.steps.map((step, stepIndex) => <li key={stepIndex}>{step}</li>)}</ol>}</div>)}</CompactDisclosure>}{Boolean(ai?.limitations?.length) && <p className="repository-unverified-note"><b>Limitations:</b> {ai?.limitations?.join(" · ")}</p>}<CompactDisclosure title="Check and fix steps" hint="Step-by-step instructions and how to confirm the fix">{ai?.fix_status && <p className={`fix-status-note ${ai.fix_status === "NOT_VERIFIED" ? "not-verified" : ai.fix_status.toLowerCase()}`}><b>Fix status:</b> {ai.fix_status === "NOT_VERIFIED" ? "NOT VERIFIED" : ai.fix_status}{ai.exact_file_path && ai.exact_file_path !== "UNVERIFIED" ? ` · ${ai.exact_file_path}` : ""}</p>}<div className="ai-detail-grid">{actionSection("How to check", ai?.investigation_steps)}{actionSection("Fix steps", ai?.fix_steps)}{actionSection("Check the fix", ai?.verification_steps)}</div>{ai?.requires_active_test && <div className="active-test-note"><b>A hands-on check may be needed:</b> {ai.active_test_note || "Only perform this check on the authorized website."}</div>}</CompactDisclosure><CompactDisclosure title="More about this result" hint="Evidence and original ZAP report text"><div className="technical-copy"><p><b>Possible harm:</b> {ai?.possible_impact}</p><p><b>Why this risk level:</b> {ai?.reasoning}</p><p><b>What ZAP reported:</b> {ai?.evidence_reasoning}</p>{Boolean(ai?.affected_parameters?.length) && <p><b>Affected details:</b> {ai?.affected_parameters?.join(", ")}</p>}<div className="evidence-section"><div className="eyebrow">ORIGINAL ZAP DESCRIPTION</div><p>{plainText(item.description) || "No description in the report."}</p><div className="eyebrow">ZAP'S SUGGESTED FIX</div><p>{plainText(item.remediation) || "No fix suggestion in the report."}</p><div className="eyebrow">EVIDENCE RECORDED</div><p>{item.evidence || "The report did not include extra evidence."}</p></div></div></CompactDisclosure><div className="ai-review-time">AI-assisted review · {new Date(item.ai_analysis.analyzed_at).toLocaleString()} <button className="textbutton" disabled={aiRunningIds.includes(item.id)} onClick={() => void analyzeFinding(item)}>{aiRunningIds.includes(item.id) ? "Reviewing…" : `Review again with ${selectedAiProvider}`}</button></div></section> : <section className="panel ai-analysis ai-missing"><div className="eyebrow">AI EXPLANATION</div><p>{aiRunningIds.includes(item.id) ? "AI is reviewing this issue…" : "No AI review yet. Choose when to spend a request."}</p>{!aiRunningIds.includes(item.id) && !DEMO_MODE && <button className="secondary" onClick={() => void analyzeFinding(item)}>Ask {selectedAiProvider} to review</button>}{Boolean(aiError) && <CompactDisclosure title="Why the AI could not answer"><p>{aiError}</p></CompactDisclosure>}</section>}
@@ -1512,13 +1500,13 @@ export default function Home() {
     <div className="signin-main">
       <Logo className="signin-logo" title="Pentest Workbench" />
       <h1 className="signin-title">Sign in</h1>
-      {!authConfigured && <p className="signin-error" role="alert">Google sign-in is not configured yet.</p>}
+      {!authConfigured && <p className="signin-error" role="alert">GitHub sign-in is not configured yet.</p>}
       {loginError && <p className="signin-error" role="alert">{loginError}</p>}
-      <button className="signin-btn" type="button" disabled={!authConfigured} onClick={() => window.location.assign("/api/auth/google/start")}>
-        <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5Z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.9c-.58 2.96-2.26 5.48-4.76 7.18l7.3 5.66c4.26-3.92 7.54-9.7 7.54-17.31Z"/><path fill="#FBBC05" d="M10.54 28.59a14.5 14.5 0 0 1 0-9.18l-7.98-6.19a24 24 0 0 0 0 21.56l7.98-6.19Z"/><path fill="#34A853" d="M24 48c6.48 0 11.92-2.13 15.89-5.81l-7.3-5.66c-2.02 1.35-4.6 2.15-8.59 2.15-6.26 0-11.57-4.22-13.46-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48Z"/></svg>
-        Continue with Google
+      <button className="signin-btn" type="button" disabled={!authConfigured} onClick={() => window.location.assign("/api/auth/github/start")}>
+        <IconBrandGithub size={20} aria-hidden="true" />
+        Continue with GitHub
       </button>
-      <p className="signin-note">Only Google Workspace accounts from <strong>umindanao.edu.ph</strong> can sign in.</p>
+      <p className="signin-note">Use your GitHub account to sign in. Repository access is checked after authentication.</p>
     </div>
   </main>;
 

@@ -10,9 +10,7 @@ type GroqCompletion = {
 
 function hasValidSession(request: Request): boolean {
   const secret = process.env.AUTH_SESSION_SECRET;
-  const allowedEmails = new Set((process.env.GOOGLE_ALLOWED_EMAILS ?? "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean));
-  const allowedDomains = new Set((process.env.GOOGLE_ALLOWED_DOMAINS ?? "").split(",").map((domain) => domain.trim().toLowerCase().replace(/^@/, "")).filter(Boolean));
-  if (!secret || secret.length < 32 || (allowedEmails.size === 0 && allowedDomains.size === 0)) return false;
+  if (!secret || secret.length < 32) return false;
   const cookie = request.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith("assessment_session="));
   if (!cookie) return false;
   const token = cookie.slice("assessment_session=".length);
@@ -20,7 +18,7 @@ function hasValidSession(request: Request): boolean {
   if (separator < 1) return false;
   const payload = token.slice(0, separator);
   const signature = token.slice(separator + 1);
-  let claims: { sub?: unknown; email?: unknown; hd?: unknown; exp?: unknown };
+  let claims: { sub?: unknown; email?: unknown; provider?: unknown; exp?: unknown };
   try {
     claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
   } catch {
@@ -28,10 +26,7 @@ function hasValidSession(request: Request): boolean {
   }
   const now = Math.floor(Date.now() / 1000);
   const email = typeof claims.email === "string" ? claims.email.toLowerCase() : "";
-  const emailDomain = email.split("@").at(-1) ?? "";
-  const emailAllowed = allowedEmails.has(email);
-  const domainAllowed = allowedDomains.has(emailDomain) && claims.hd === emailDomain;
-  if (typeof claims.sub !== "string" || !claims.sub || !email || (!emailAllowed && !domainAllowed) || !Number.isInteger(claims.exp) || (claims.exp as number) < now || (claims.exp as number) > now + 12 * 60 * 60 + 60) return false;
+  if (claims.provider !== "github" || typeof claims.sub !== "string" || !claims.sub || !email || !Number.isInteger(claims.exp) || (claims.exp as number) < now || (claims.exp as number) > now + 12 * 60 * 60 + 60) return false;
   const expected = createHmac("sha256", secret).update(payload).digest("hex");
   const providedBytes = Buffer.from(signature, "hex");
   const expectedBytes = Buffer.from(expected, "hex");

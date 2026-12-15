@@ -11,7 +11,7 @@ from starlette.requests import Request
 
 from app.database import Base
 from app.github_oauth import decrypt_github_token, encrypt_github_token
-from app.main import GithubConnectionRequest, github_connect, refresh_finding_repository_context
+from app.main import GithubConnectionRequest, GithubLoginRequest, github_connect, github_login, refresh_finding_repository_context, session_identity
 from app.models import Finding, GithubConnection, Scan, Target
 from app.target_repository import build_repository_context
 
@@ -26,6 +26,10 @@ class StubResponse:
 
     def json(self):
         return self._payload
+
+    @property
+    def is_success(self):
+        return 200 <= self.status_code < 300
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -81,6 +85,13 @@ class StubGithubClient:
         raise AssertionError(f"Unexpected GitHub API request: {url}")
 
 
+class StubOAuthClient:
+    def __init__(self, **_kwargs): pass
+    async def __aenter__(self): return self
+    async def __aexit__(self, *_args): return None
+    async def post(self, *_args, **_kwargs): return StubResponse({"access_token": "github-token-for-test-123456789"})
+
+
 class GithubRepositoryContextTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -108,6 +119,54 @@ class GithubRepositoryContextTests(unittest.TestCase):
             self.assertIsNotNone(row)
             self.assertNotEqual(row.encrypted_access_token, "github-token-for-test-123456789")
             self.assertEqual(decrypt_github_token(row.encrypted_access_token), "github-token-for-test-123456789")
+
+    def test_github_oauth_creates_session_and_pins_accessible_repository(self):
+        request = Request({"type": "http", "method": "POST", "scheme": "https", "path": "/auth/github/complete",
+                           "headers": [(b"x-auth-bridge", b"bridge")], "query_string": b"",
+                           "server": ("test", 443), "client": ("test", 1), "root_path": ""})
+        body = GithubLoginRequest(code="oauth-code-123456", code_verifier="v" * 43,
+                                  redirect_uri="https://workbench.test/api/auth/github/callback")
+        with patch.dict("os.environ", {"AUTH_SESSION_SECRET": "test-secret-value-that-is-long-enough-123",
+                                       "GITHUB_CLIENT_ID": "client-id", "GITHUB_CLIENT_SECRET": "client-secret",
+                                       "GITHUB_REDIRECT_URI": body.redirect_uri}), \
+             patch("app.main.auth_configuration", return_value={"secret": "bridge"}), \
+             patch("app.main.httpx.AsyncClient", StubOAuthClient), \
+             patch("app.main.github_identity", new=AsyncMock(return_value={"id": 123, "login": "tester", "name": "Test User", "email": "verified@example.com"})), \
+             patch("app.main.repository_config", return_value={"github": {"owner": "earljonas", "repository": "contnental-gym", "branch": "main"}}), \
+             patch("app.main.verify_github_repository", new=AsyncMock(return_value={"login": "tester", "repository_identity": "earljonas/contnental-gym", "branch": "main", "commit_sha": COMMIT})):
+            response = asyncio.run(github_login(body, request, self.session))
+            result = __import__("json").loads(response.body)
+            row = self.session.get(GithubConnection, "verified@example.com")
+        self.assertEqual(result["repository_status"], "Matched")
+        self.assertEqual(result["commit_sha"], COMMIT)
+        self.assertNotIn("access_token", result)
+        identity = session_identity(result["session"], {"secret": "bridge"})
+        self.assertEqual(identity["provider"], "github")
+        self.assertEqual(identity["github_login"], "tester")
+        self.assertEqual(row.commit_sha, COMMIT)
+        with patch.dict("os.environ", {"AUTH_SESSION_SECRET": "test-secret-value-that-is-long-enough-123"}):
+            self.assertEqual(decrypt_github_token(row.encrypted_access_token), "github-token-for-test-123456789")
+
+    def test_github_signin_succeeds_but_marks_repo_unverified_without_access(self):
+        request = Request({"type": "http", "method": "POST", "scheme": "https", "path": "/auth/github/complete",
+                           "headers": [(b"x-auth-bridge", b"bridge")], "query_string": b"",
+                           "server": ("test", 443), "client": ("test", 1), "root_path": ""})
+        body = GithubLoginRequest(code="oauth-code-123456", code_verifier="v" * 43,
+                                  redirect_uri="https://workbench.test/api/auth/github/callback")
+        with patch.dict("os.environ", {"AUTH_SESSION_SECRET": "test-secret-value-that-is-long-enough-123",
+                                       "GITHUB_CLIENT_ID": "client-id", "GITHUB_CLIENT_SECRET": "client-secret",
+                                       "GITHUB_REDIRECT_URI": body.redirect_uri}), \
+             patch("app.main.auth_configuration", return_value={"secret": "bridge"}), \
+             patch("app.main.httpx.AsyncClient", StubOAuthClient), \
+             patch("app.main.github_identity", new=AsyncMock(return_value={"id": 124, "login": "classmate", "name": "Class Mate", "email": ""})), \
+             patch("app.main.repository_config", return_value={"github": {"owner": "earljonas", "repository": "contnental-gym", "branch": "main"}}), \
+             patch("app.main.verify_github_repository", new=AsyncMock(side_effect=PermissionError("no access"))):
+            response = asyncio.run(github_login(body, request, self.session))
+            result = __import__("json").loads(response.body)
+            row = self.session.get(GithubConnection, "classmate@github.local")
+        self.assertEqual(result["repository_status"], "UNVERIFIED repository")
+        self.assertTrue(session_identity(result["session"], {"secret": "bridge"}))
+        self.assertEqual(row.connection_status, "unverified")
 
     def test_context_fetch_uses_saved_token_pinned_commit_and_numbered_matching_route(self):
         StubGithubClient.calls = []

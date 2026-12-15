@@ -21,16 +21,14 @@ services:
         value: openai/gpt-oss-120b
       - key: FRONTEND_ORIGINS
         value: https://web-assessment-workbench.vercel.app
-      - key: GOOGLE_CLIENT_ID
-        sync: false
-      - key: GOOGLE_ALLOWED_DOMAINS
-        value: umindanao.edu.ph
       - key: AUTH_SESSION_SECRET
         sync: false
       - key: GITHUB_CLIENT_ID
         sync: false
       - key: GITHUB_CLIENT_SECRET
         sync: false
+      - key: GITHUB_REDIRECT_URI
+        value: https://web-assessment-workbench.vercel.app/api/auth/github/callback
       - key: AUTH_COOKIE_SECURE
         value: "true"
 

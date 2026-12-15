@@ -21,13 +21,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, inspect as sa_inspect, select, text
 from sqlalchemy.orm import Session
-from google.auth.transport.requests import Request as GoogleRequest
-from google.oauth2 import id_token as google_id_token
-from starlette.concurrency import run_in_threadpool
 
 from .database import Base, SessionLocal, engine
 from .models import ActivityEvent, EvidenceArtifact, Finding, GithubConnection, Scan, Target
-from .github_oauth import decrypt_github_token, encrypt_github_token, verify_github_repository
+from .github_oauth import decrypt_github_token, encrypt_github_token, verify_github_repository, github_identity
 from .target_repository import repository_config, target_url_matches, build_repository_context, approved_domains
 
 app = FastAPI(title="Web Assessment Workbench API", version="0.1.0")
@@ -46,19 +43,17 @@ def get_db():
         yield session
 
 def auth_configuration():
-    client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
-    allowed_emails = {email.strip().casefold() for email in os.getenv("GOOGLE_ALLOWED_EMAILS", "").split(",") if email.strip()}
-    allowed_domains = {domain.strip().casefold().lstrip("@") for domain in os.getenv("GOOGLE_ALLOWED_DOMAINS", "").split(",") if domain.strip()}
     secret = os.getenv("AUTH_SESSION_SECRET", "")
-    if not client_id or not (allowed_emails or allowed_domains) or len(secret) < 32:
+    if len(secret) < 32:
         return None
-    return {"client_id": client_id, "allowed_emails": allowed_emails, "allowed_domains": allowed_domains, "secret": secret}
+    return {"secret": secret}
 
 def allowed_origins() -> set[str]:
     return {value.strip().rstrip("/") for value in os.getenv("FRONTEND_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if value.strip()}
 
-def sign_session(subject: str, email: str, expiry: int, secret: str, hosted_domain: str = "") -> str:
-    claims = json.dumps({"sub": subject, "email": email, "hd": hosted_domain, "exp": expiry}, separators=(",", ":"), sort_keys=True).encode()
+def sign_session(subject: str, email: str, expiry: int, secret: str, github_login: str = "", display_name: str = "") -> str:
+    claims = json.dumps({"sub": subject, "email": email, "provider": "github", "github_login": github_login,
+                         "name": display_name, "exp": expiry}, separators=(",", ":"), sort_keys=True).encode()
     payload = base64.urlsafe_b64encode(claims).decode().rstrip("=")
     signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
     return f"{payload}.{signature}"
@@ -80,11 +75,7 @@ def session_identity(token: str | None, config) -> dict | None:
         return None
     expiry = claims.get("exp")
     email = str(claims.get("email", "")).casefold()
-    hosted_domain = str(claims.get("hd", "")).casefold()
-    email_domain = email.rsplit("@", 1)[1] if "@" in email else ""
-    email_allowed = email in config["allowed_emails"]
-    domain_allowed = email_domain in config["allowed_domains"] and hosted_domain == email_domain
-    if not claims.get("sub") or not (email_allowed or domain_allowed) or not isinstance(expiry, int):
+    if claims.get("provider") != "github" or not claims.get("sub") or not email or not isinstance(expiry, int):
         return None
     if expiry < int(time.time()) or expiry > int(time.time()) + SESSION_TTL_SECONDS + 60:
         return None
@@ -102,7 +93,8 @@ def request_identity(request: Request) -> dict:
     if not identity:
         raise HTTPException(status_code=401, detail="Please sign in to continue.")
     email = str(identity.get("email", "")).casefold()
-    return {"email": email, "surname": surname_from_email(email)}
+    return {"email": email, "surname": str(identity.get("name") or identity.get("github_login") or surname_from_email(email))[:100],
+            "github_login": str(identity.get("github_login") or "")}
 
 def record_activity(db: Session, identity: dict, action: str, *, scan: Scan | None = None,
                     finding: Finding | None = None, target: Target | None = None,
@@ -119,7 +111,7 @@ def record_activity(db: Session, identity: dict, action: str, *, scan: Scan | No
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     if request.method == "OPTIONS" or request.url.path in {
-        "/health", "/api/health", "/auth/session", "/auth/logout", "/auth/google/session"
+        "/health", "/api/health", "/auth/session", "/auth/logout"
     }:
         response = await call_next(request)
         if request.url.path.startswith("/auth/"):
@@ -127,13 +119,11 @@ async def require_login(request: Request, call_next):
         return response
     config = auth_configuration()
     if not config:
-        return Response("Google sign-in is not configured on the server.", status_code=503, media_type="text/plain")
-    if request.url.path == "/auth/github/connect":
+        return Response("GitHub sign-in is not configured on the server.", status_code=503, media_type="text/plain")
+    if request.url.path == "/auth/github/complete":
         bridge = request.headers.get("x-auth-bridge", "")
         if not hmac.compare_digest(bridge, config["secret"]):
-            return Response("GitHub connection request could not be verified.", status_code=401, media_type="text/plain")
-        if not session_identity(request.cookies.get(AUTH_COOKIE), config):
-            return Response("Please sign in to connect GitHub.", status_code=401, media_type="text/plain")
+            return Response("GitHub sign-in request could not be verified.", status_code=401, media_type="text/plain")
         return await call_next(request)
     if not session_identity(request.cookies.get(AUTH_COOKIE), config):
         return Response("Please sign in to continue.", status_code=401, media_type="text/plain")
@@ -143,9 +133,10 @@ async def require_login(request: Request, call_next):
             return Response("Request origin was not recognized.", status_code=403, media_type="text/plain")
     return await call_next(request)
 
-class GoogleCredentialRequest(BaseModel):
-    credential: str = Field(min_length=100, max_length=10000)
-    nonce: str = Field(min_length=20, max_length=200)
+class GithubLoginRequest(BaseModel):
+    code: str = Field(min_length=8, max_length=2048)
+    code_verifier: str = Field(min_length=43, max_length=128)
+    redirect_uri: str = Field(min_length=1, max_length=500)
 
 class GithubConnectionRequest(BaseModel):
     access_token: str = Field(min_length=20, max_length=2048)
@@ -155,36 +146,71 @@ def check_same_origin(request: Request):
     if not request_origin or request_origin not in allowed_origins():
         raise HTTPException(status_code=403, detail="Sign-in request came from an unrecognized website.")
 
-@app.post("/auth/google/session")
-async def google_session(body: GoogleCredentialRequest, request: Request, db: Session = Depends(get_db)):
+@app.post("/auth/github/complete")
+async def github_login(body: GithubLoginRequest, request: Request, db: Session = Depends(get_db)):
     config = auth_configuration()
     if not config:
-        raise HTTPException(status_code=503, detail="Google sign-in is not configured on the server yet.")
+        raise HTTPException(status_code=503, detail="GitHub sign-in is not configured on the server yet.")
     bridge = request.headers.get("x-auth-bridge", "")
     if not hmac.compare_digest(bridge, config["secret"]):
-        raise HTTPException(status_code=401, detail="Sign-in request could not be verified.")
+        raise HTTPException(status_code=401, detail="GitHub sign-in request could not be verified.")
+    client_id, client_secret = os.getenv("GITHUB_CLIENT_ID", "").strip(), os.getenv("GITHUB_CLIENT_SECRET", "").strip()
+    redirect_uri = os.getenv("GITHUB_REDIRECT_URI", "").strip()
+    if not client_id or not client_secret or not redirect_uri or body.redirect_uri != redirect_uri:
+        raise HTTPException(status_code=503, detail="GitHub OAuth is not fully configured on the server.")
     try:
-        claims = await run_in_threadpool(google_id_token.verify_oauth2_token, body.credential, GoogleRequest(), config["client_id"])
-    except Exception as exc:
-        raise HTTPException(status_code=401, detail="Google could not verify this sign-in. Please try again.") from exc
-    if not hmac.compare_digest(str(claims.get("nonce", "")), body.nonce):
-        raise HTTPException(status_code=401, detail="Google sign-in expired. Please try again.")
-    email = str(claims.get("email", "")).casefold()
-    hosted_domain = str(claims.get("hd", "")).casefold()
-    email_domain = email.rsplit("@", 1)[1] if "@" in email else ""
-    email_allowed = email in config["allowed_emails"]
-    domain_allowed = email_domain in config["allowed_domains"] and hosted_domain == email_domain
-    if claims.get("email_verified") is not True or not (email_allowed or domain_allowed):
-        raise HTTPException(status_code=403, detail="This Google account is not allowed to open this workspace.")
-    subject = str(claims.get("sub", ""))
-    if not subject:
-        raise HTTPException(status_code=401, detail="Google did not return a verified account.")
+        async with httpx.AsyncClient(timeout=15) as client:
+            exchange = await client.post("https://github.com/login/oauth/access_token", headers={"Accept": "application/json"}, json={
+                "client_id": client_id, "client_secret": client_secret, "code": body.code,
+                "redirect_uri": redirect_uri, "code_verifier": body.code_verifier,
+            })
+        if not exchange.is_success:
+            raise HTTPException(status_code=401, detail="GitHub could not complete sign-in. Please try again.")
+        token_payload = exchange.json()
+        access_token = token_payload.get("access_token") if isinstance(token_payload, dict) else None
+        if not isinstance(access_token, str) or not 20 <= len(access_token) <= 2048:
+            raise HTTPException(status_code=401, detail="GitHub did not return a valid sign-in token.")
+        github_user = await github_identity(access_token)
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail="GitHub rejected this sign-in. Please try again.") from exc
+    except (httpx.HTTPError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=502, detail="Could not verify the GitHub account.") from exc
+    login = github_user["login"]
+    email = github_user.get("email") or f"{login}@github.local"
+    subject = str(github_user["id"])
+    try:
+        encrypted = encrypt_github_token(access_token)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    repository = repository_config()["github"]
+    repository_status = "UNVERIFIED repository"
+    repo_identity, branch, commit_sha = f"{repository['owner']}/{repository['repository']}", repository["branch"], ""
+    connection_status = "unverified"
+    try:
+        verified = await verify_github_repository(access_token, repository["owner"], repository["repository"], repository["branch"])
+        repo_identity, branch, commit_sha = verified["repository_identity"], verified["branch"], verified["commit_sha"]
+        connection_status, repository_status = "connected", "Matched"
+    except (PermissionError, httpx.HTTPError, ValueError, RuntimeError, KeyError, OSError, json.JSONDecodeError):
+        pass
+    row = db.get(GithubConnection, email)
+    if row is None:
+        row = GithubConnection(user_email=email, github_login=login, repository_identity=repo_identity,
+                               branch=branch, commit_sha=commit_sha, encrypted_access_token=encrypted,
+                               connection_status=connection_status)
+        db.add(row)
+    else:
+        row.github_login, row.repository_identity, row.branch = login, repo_identity, branch
+        row.commit_sha, row.encrypted_access_token, row.connection_status = commit_sha, encrypted, connection_status
+        row.updated_at = datetime.now(timezone.utc)
+    display_name = github_user.get("name") or login
     expiry = int(time.time()) + SESSION_TTL_SECONDS
-    session = sign_session(subject, email, expiry, config["secret"], hosted_domain)
-    record_activity(db, {"email": email, "surname": surname_from_email(email)}, "signed_in", details={"provider": "Google"})
+    session = sign_session(subject, email, expiry, config["secret"], login, display_name)
+    record_activity(db, {"email": email, "surname": display_name}, "signed_in", details={"provider": "GitHub"})
     db.commit()
     return Response(
-        content=json.dumps({"session": session, "email": email}), media_type="application/json",
+        content=json.dumps({"session": session, "email": email, "surname": display_name,
+                            "repository_status": repository_status, "repository_identity": repo_identity,
+                            "branch": branch, "commit_sha": commit_sha}), media_type="application/json",
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
 
@@ -195,7 +221,8 @@ async def get_session(request: Request):
         return {"authenticated": False, "configured": False}
     identity = session_identity(request.cookies.get(AUTH_COOKIE), config)
     return {"authenticated": bool(identity), "configured": True, "email": identity["email"] if identity else None,
-            "surname": surname_from_email(identity["email"]) if identity else None}
+            "surname": (identity.get("name") or identity.get("github_login") or surname_from_email(identity["email"])) if identity else None,
+            "provider": "github" if identity else None}
 
 def repository_context_for_ui(context: dict) -> dict:
     """Keep verified repo metadata and a bounded, line-numbered route excerpt for the finding UI."""
