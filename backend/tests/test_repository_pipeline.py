@@ -11,7 +11,7 @@ from app.target_repository import target_url_matches, _route_from_page, _route_m
 class RepositoryBindingTests(unittest.TestCase):
     def test_matching_host_and_path_are_bound_to_contnental(self):
         target = {"url": "https://contnental-fitness-gym-iota.vercel.app/", "in_scope": ["https://contnental-fitness-gym-iota.vercel.app/"], "out_of_scope": []}
-        self.assertEqual(target_url_matches("https://CONTNENTAL-GYM.VERCEL.APP/register#x", target), (True, "Matched"))
+        self.assertEqual(target_url_matches("https://CONTNENTAL-FITNESS-GYM-IOTA.VERCEL.APP/register#x", target), (True, "Matched"))
 
     def test_unapproved_domain_and_explicit_out_of_scope_are_unverified(self):
         target = {"url": "https://contnental-fitness-gym-iota.vercel.app/", "in_scope": ["https://contnental-fitness-gym-iota.vercel.app/"],
@@ -86,7 +86,7 @@ class GroqSchemaTests(unittest.TestCase):
         route_files = {f"app/register/part-{index}.tsx": (f"{line}: export const source{index} = true;\n" for line in range(1, 801)) for index in range(5)}
         route_files = {path: "".join(lines) for path, lines in route_files.items()}
         target_context = {
-            "repository_identity": "earljonas/contnental-gym", "branch": "main", "source_commit": "a" * 40,
+            "repository_identity": "Cevastien/contnental-gym", "branch": "main", "source_commit": "a" * 40,
             "repository_status": "Matched", "context_status": "MATCHED", "route": "/register",
             "matching_source_files": route_files,
             "config_deployment_files": {"vercel.json": "".join(f"{line}: {{\"headers\":[]}}\n" for line in range(1, 301))},

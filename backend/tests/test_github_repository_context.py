@@ -11,7 +11,7 @@ from starlette.requests import Request
 
 from app.database import Base
 from app.github_oauth import decrypt_github_token, encrypt_github_token
-from app.main import GithubConnectionRequest, GithubLoginRequest, github_connect, github_login, refresh_finding_repository_context, session_identity
+from app.main import GithubConnectionRequest, GithubLoginRequest, github_connect, github_login, refresh_finding_repository_context, refresh_stale_github_repository_pin, session_identity
 from app.models import Finding, GithubConnection, Scan, Target
 from app.target_repository import build_repository_context
 
@@ -45,9 +45,11 @@ class StubGithubClient:
         "app/admin/page.tsx": "export default function AdminPage() { return <main>Admin</main>; }\n",
         "app/api/v1/health/route.ts": "export async function GET() { return Response.json({ ok: true }); }\n",
         "app/layout.tsx": "export default function RootLayout({ children }) { return <html>{children}</html>; }\n",
+        "middleware.ts": "export function middleware(request) { return Response.next(); }\n",
         "app/login/session.ts": "export const sessionToken = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';\nGROQ_API_KEY = 'sensitive-test-key';\nconst githubAccessToken = 'should-not-appear';\n",
         "package.json": '{"name":"contnental-gym"}',
         "package-lock.json": '{"lockfileVersion":3}',
+        "keys/deploy.pem": "-----BEGIN PRIVATE KEY-----\nprivate test key\n-----END PRIVATE KEY-----",
         "tsconfig.json": '{"compilerOptions":{"paths":{"@/*":["./*"]}}}',
         "next.config.mjs": "export default { poweredByHeader: false };\n",
         "README.md": "Target app project instructions.\n",
@@ -66,8 +68,8 @@ class StubGithubClient:
 
     async def get(self, url, **kwargs):
         self.calls.append((url, kwargs, self.headers))
-        if url.endswith("/repos/earljonas/contnental-gym"):
-            return StubResponse({"full_name": "earljonas/contnental-gym"})
+        if url.endswith("/repos/Cevastien/contnental-gym"):
+            return StubResponse({"full_name": "Cevastien/contnental-gym"})
         if url.endswith(f"/git/commits/{COMMIT}"):
             return StubResponse({"sha": COMMIT})
         if url.endswith(f"/git/trees/{COMMIT}"):
@@ -107,7 +109,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
         request = Request({"type": "http", "method": "POST", "scheme": "https", "path": "/auth/github/connect",
                            "headers": [(b"cookie", b"assessment_session=valid"), (b"x-auth-bridge", b"bridge")],
                            "query_string": b"", "server": ("test", 443), "client": ("test", 1), "root_path": ""})
-        verified = {"login": "tester", "repository_identity": "earljonas/contnental-gym", "branch": "main", "commit_sha": COMMIT}
+        verified = {"login": "tester", "repository_identity": "Cevastien/contnental-gym", "branch": "main", "commit_sha": COMMIT}
         with patch.dict("os.environ", {"AUTH_SESSION_SECRET": "test-secret-value-that-is-long-enough-123"}), \
              patch("app.main.auth_configuration", return_value={"secret": "bridge"}), \
              patch("app.main.session_identity", return_value={"email": "tester@umindanao.edu.ph", "surname": "Tester"}), \
@@ -115,7 +117,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
             result = asyncio.run(github_connect(GithubConnectionRequest(access_token="github-token-for-test-123456789"), request, self.session))
             row = self.session.get(GithubConnection, "tester@umindanao.edu.ph")
             self.assertEqual(result["status"], "connected")
-            self.assertEqual(verify.call_args.args[1:], ("earljonas", "contnental-gym", "main"))
+            self.assertEqual(verify.call_args.args[1:], ("Cevastien", "contnental-gym", "main"))
             self.assertIsNotNone(row)
             self.assertNotEqual(row.encrypted_access_token, "github-token-for-test-123456789")
             self.assertEqual(decrypt_github_token(row.encrypted_access_token), "github-token-for-test-123456789")
@@ -132,8 +134,8 @@ class GithubRepositoryContextTests(unittest.TestCase):
              patch("app.main.auth_configuration", return_value={"secret": "bridge"}), \
              patch("app.main.httpx.AsyncClient", StubOAuthClient), \
              patch("app.main.github_identity", new=AsyncMock(return_value={"id": 123, "login": "tester", "name": "Test User", "email": "verified@example.com"})), \
-             patch("app.main.repository_config", return_value={"github": {"owner": "earljonas", "repository": "contnental-gym", "branch": "main"}}), \
-             patch("app.main.verify_github_repository", new=AsyncMock(return_value={"login": "tester", "repository_identity": "earljonas/contnental-gym", "branch": "main", "commit_sha": COMMIT})):
+             patch("app.main.repository_config", return_value={"github": {"owner": "Cevastien", "repository": "contnental-gym", "branch": "main"}}), \
+             patch("app.main.verify_github_repository", new=AsyncMock(return_value={"login": "tester", "repository_identity": "Cevastien/contnental-gym", "branch": "main", "commit_sha": COMMIT})):
             response = asyncio.run(github_login(body, request, self.session))
             result = __import__("json").loads(response.body)
             row = self.session.get(GithubConnection, "verified@example.com")
@@ -159,7 +161,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
              patch("app.main.auth_configuration", return_value={"secret": "bridge"}), \
              patch("app.main.httpx.AsyncClient", StubOAuthClient), \
              patch("app.main.github_identity", new=AsyncMock(return_value={"id": 124, "login": "classmate", "name": "Class Mate", "email": ""})), \
-             patch("app.main.repository_config", return_value={"github": {"owner": "earljonas", "repository": "contnental-gym", "branch": "main"}}), \
+             patch("app.main.repository_config", return_value={"github": {"owner": "Cevastien", "repository": "contnental-gym", "branch": "main"}}), \
              patch("app.main.verify_github_repository", new=AsyncMock(side_effect=PermissionError("no access"))):
             response = asyncio.run(github_login(body, request, self.session))
             result = __import__("json").loads(response.body)
@@ -176,12 +178,33 @@ class GithubRepositoryContextTests(unittest.TestCase):
                 branch="main", pinned_commit_sha=COMMIT,
             ))
         self.assertEqual(context["context_status"], "MATCHED")
-        self.assertEqual(context["repository_identity"], "earljonas/contnental-gym")
+        self.assertEqual(context["repository_identity"], "Cevastien/contnental-gym")
         self.assertEqual(context["source_commit"], COMMIT)
         excerpt = context["matching_source_files"]["app/(auth)/register/page.tsx"]
         self.assertIn("1: export default function RegisterPage()", excerpt)
+        self.assertIn("app/admin/page.tsx", context["repository_file_paths"])
+        self.assertIn("middleware.ts", context["repository_file_paths"])
         self.assertTrue(any(call[2].get("Authorization") == "Bearer saved-github-token" for call in StubGithubClient.calls))
         self.assertTrue(any(call[0].endswith(f"/git/trees/{COMMIT}") for call in StubGithubClient.calls))
+
+    def test_legacy_connection_is_re_pinned_to_current_configured_repo(self):
+        from types import SimpleNamespace
+
+        connection = SimpleNamespace(
+            repository_identity="earljonas/contnental-gym", branch="main", commit_sha=COMMIT,
+            github_login="tester", connection_status="connected", updated_at=None,
+        )
+        db = SimpleNamespace(commit=lambda: None)
+        verified = {"login": "tester", "repository_identity": "Cevastien/contnental-gym",
+                    "branch": "main", "commit_sha": "b" * 40}
+        with patch("app.main.repository_config", return_value={"github": {"owner": "Cevastien", "repository": "contnental-gym", "branch": "main"}}), \
+             patch("app.main.verify_github_repository", new=AsyncMock(return_value=verified)) as verify:
+            token = asyncio.run(refresh_stale_github_repository_pin(connection, "saved-oauth-token", db))
+
+        verify.assert_awaited_once_with("saved-oauth-token", "Cevastien", "contnental-gym", "main")
+        self.assertEqual(token, "saved-oauth-token")
+        self.assertEqual(connection.repository_identity, "Cevastien/contnental-gym")
+        self.assertEqual(connection.commit_sha, "b" * 40)
 
     def test_context_maps_home_login_admin_register_and_api_routes(self):
         route_examples = {
@@ -222,6 +245,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
         self.assertNotIn("should-not-appear", flattened)
         self.assertNotIn("public/site.woff2", context["context_files"])
         self.assertNotIn("package-lock.json", context["context_files"])
+        self.assertNotIn("keys/deploy.pem", context["repository_file_paths"])
         self.assertNotIn("app/login/large-helper.ts", context["context_files"])
         self.assertLessEqual(context["context_budget"]["chars_included"], context["context_budget"]["max_total_chars"])
         self.assertLessEqual(context["context_budget"]["files_included"], context["context_budget"]["max_files"])
@@ -238,14 +262,14 @@ class GithubRepositoryContextTests(unittest.TestCase):
         with patch.dict("os.environ", {"AUTH_SESSION_SECRET": "test-secret-value-that-is-long-enough-123"}):
             encrypted_token = encrypt_github_token("saved-github-token")
         connection = GithubConnection(user_email="tester@umindanao.edu.ph", github_login="tester",
-                                      repository_identity="earljonas/contnental-gym", branch="main", commit_sha=COMMIT,
+                                      repository_identity="Cevastien/contnental-gym", branch="main", commit_sha=COMMIT,
                                       encrypted_access_token=encrypted_token)
         self.session.add_all([target, scan, finding, connection])
         self.session.commit()
         request = Request({"type": "http", "method": "POST", "scheme": "https", "path": "/findings/finding-1/repository-context",
                            "headers": [], "query_string": b"", "server": ("test", 443), "client": ("test", 1), "root_path": ""})
         context = {"context_status": "MATCHED", "repository_status": "Matched",
-                   "repository_identity": "earljonas/contnental-gym", "branch": "main", "source_commit": COMMIT,
+                   "repository_identity": "Cevastien/contnental-gym", "branch": "main", "source_commit": COMMIT,
                    "route": "/register", "scan_timestamp": "2026-12-15T00:00:00Z",
                    "matching_source_files": {"app/(auth)/register/page.tsx": "1: export default function RegisterPage() {\n2:   return <form />;\n3: }"}}
         async def matching_context(*_args, **kwargs):
@@ -258,7 +282,7 @@ class GithubRepositoryContextTests(unittest.TestCase):
             result = asyncio.run(refresh_finding_repository_context(finding.id, request, self.session))
         saved = self.session.get(Finding, finding.id)
         self.assertEqual(saved.repository_context["status"], "MATCHED")
-        self.assertEqual(result["repository_identity"], "earljonas/contnental-gym")
+        self.assertEqual(result["repository_identity"], "Cevastien/contnental-gym")
         self.assertEqual(result["repository_context"]["files"][0]["path"], "app/(auth)/register/page.tsx")
         self.assertTrue(result["repository_context"]["files"][0]["lines"][0].startswith("1:"))
         self.assertEqual(result["repository_context"]["files"][0]["line_range"], "1-3")

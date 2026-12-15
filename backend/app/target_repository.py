@@ -12,6 +12,7 @@ import httpx
 
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "target_context", "repository.json")
+EXPECTED_GITHUB_BINDING = ("Cevastien", "contnental-gym", "main")
 MAX_TREE_FILES = 240
 MAX_CONTEXT_FILES = 32
 MAX_CONTEXT_FILE_BYTES = 32_000
@@ -21,6 +22,7 @@ IGNORED_DIRS = {"node_modules", ".next", "dist", "build", "out", "coverage", ".g
 SECRET_NAMES = {".env", ".env.local", ".env.production", ".npmrc", "credentials.json", "service-account.json"}
 LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "poetry.lock", "pipfile.lock", "cargo.lock", "composer.lock"}
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp4", ".mov", ".webm", ".mp3", ".wav", ".pdf", ".zip", ".gz", ".7z", ".tar", ".exe", ".dll", ".so", ".bin", ".wasm", ".jar", ".db", ".sqlite", ".psd", ".map"}
+SECRET_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".asc", ".der"}
 MAX_TREE_DEPTH = 3
 
 def redact_repository_source(value: str) -> str:
@@ -38,13 +40,19 @@ def redact_repository_source(value: str) -> str:
 def repository_config() -> dict:
     with open(CONFIG_PATH, encoding="utf-8") as stream:
         config = json.load(stream)
-    expected = ("earljonas", "contnental-gym", "main")
+    github = config.get("github") if isinstance(config, dict) else None
+    if not isinstance(github, dict):
+        raise ValueError("The approved GitHub repository binding is missing.")
+    binding = (str(github.get("owner", "")).strip(), str(github.get("repository", "")).strip(),
+               str(github.get("branch", "")).strip())
+    if tuple(value.casefold() for value in binding) != tuple(value.casefold() for value in EXPECTED_GITHUB_BINDING):
+        raise ValueError("Configured GitHub identity does not match the approved Contnental repository.")
     configured = (
-        os.getenv("TARGET_GITHUB_OWNER", expected[0]).strip(),
-        os.getenv("TARGET_GITHUB_REPOSITORY", expected[1]).strip(),
-        os.getenv("TARGET_GITHUB_BRANCH", expected[2]).strip(),
+        os.getenv("TARGET_GITHUB_OWNER", EXPECTED_GITHUB_BINDING[0]).strip(),
+        os.getenv("TARGET_GITHUB_REPOSITORY", EXPECTED_GITHUB_BINDING[1]).strip(),
+        os.getenv("TARGET_GITHUB_BRANCH", EXPECTED_GITHUB_BINDING[2]).strip(),
     )
-    if configured != expected:
+    if tuple(value.casefold() for value in configured) != tuple(value.casefold() for value in EXPECTED_GITHUB_BINDING):
         raise ValueError("Configured GitHub identity does not match the approved Contnental repository.")
     return config
 
@@ -162,7 +170,7 @@ def _is_lockfile(path: str) -> bool:
 
 
 def _is_context_text_file(path: str) -> bool:
-    if _ignored_repo_path(path) or _is_lockfile(path):
+    if _ignored_repo_path(path) or _is_lockfile(path) or os.path.splitext(path)[1].casefold() in SECRET_SUFFIXES:
         return False
     suffix = os.path.splitext(path)[1].casefold()
     return suffix not in BINARY_SUFFIXES
@@ -235,7 +243,7 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
         return {**metadata, "context_status": "UNVERIFIED", "context_error": "The ZAP URL is outside the approved Contnental domain or registered scope."}
 
     owner, name, configured_branch = repo["owner"], repo["repository"], repo["branch"]
-    expected_identity = f"{owner}/{name}".casefold()
+    expected_identity = f"{owner}/{name}"
     metadata["repository_identity"] = expected_identity
     if not github_token:
         return {**metadata, "repository_status": "UNVERIFIED repository", "context_status": "UNVERIFIED", "matching_source_found": False,
@@ -255,7 +263,7 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
             if repo_response.status_code in {401, 403, 404}:
                 raise PermissionError("The connected GitHub account cannot access the configured repository.")
             repo_response.raise_for_status()
-            if str(repo_response.json().get("full_name", "")).casefold() != expected_identity:
+            if str(repo_response.json().get("full_name", "")).casefold() != expected_identity.casefold():
                 raise PermissionError("GitHub returned a repository outside the configured Contnental identity.")
             if pinned_commit_sha:
                 commit_response = await client.get(f"{api_base}/git/commits/{quote(pinned_commit_sha, safe='')}")
@@ -401,6 +409,7 @@ async def build_repository_context(url: str, target: dict | None = None, *, gith
                 **metadata, "source_commit": commit, "context_status": status, "repository_status": "Matched",
                 "context_supports_fix": context_supports_fix, "matching_source_found": route_source_found,
                 "static_artifact": static_artifact, "route": selected_route or endpoint_path,
+                "repository_file_paths": sorted(paths),
                 "tree_top_levels": tree_top, "tree_truncated": tree_top_truncated,
                 "config_deployment_files": config_files, "repo_guides": guides,
                 "matching_source_files": numbered_route_files,

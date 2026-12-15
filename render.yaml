@@ -19,6 +19,12 @@ services:
         value: groq
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
+      - key: TARGET_GITHUB_OWNER
+        value: Cevastien
+      - key: TARGET_GITHUB_REPOSITORY
+        value: contnental-gym
+      - key: TARGET_GITHUB_BRANCH
+        value: main
       - key: TARGET_APPROVED_DOMAINS
         value: contnental-fitness-gym-iota.vercel.app
       - key: FRONTEND_ORIGINS

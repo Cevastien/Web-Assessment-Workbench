@@ -51,7 +51,7 @@ class SavedGroqAssessmentTests(unittest.TestCase):
         self.target = Target(id=str(uuid.uuid4()), name="Contnental", url="https://contnental-fitness-gym-iota.vercel.app/register",
                              owner_contact="owner", in_scope=["https://contnental-fitness-gym-iota.vercel.app/"], out_of_scope=[])
         self.scan = Scan(id=str(uuid.uuid4()), target_id=self.target.id, source="OWASP ZAP JSON import", status="complete",
-                         configuration={"repository_identity": "earljonas/contnental-gym", "repository_branch": "main"}, raw_output={})
+                         configuration={"repository_identity": "Cevastien/contnental-gym", "repository_branch": "main"}, raw_output={})
         self.finding = Finding(
             id=str(uuid.uuid4()), scan_id=self.scan.id, title="Re-examine Cache-control Directives",
             url="https://contnental-fitness-gym-iota.vercel.app/register", target_url="https://contnental-fitness-gym-iota.vercel.app/register",
@@ -92,7 +92,7 @@ class SavedGroqAssessmentTests(unittest.TestCase):
                            "root_path": ""})
 
         async def unverified_context(_url, _target, **_kwargs):
-            return {"repository": "Contnental Fitness Gym", "repository_identity": "earljonas/contnental-gym",
+            return {"repository": "Contnental Fitness Gym", "repository_identity": "Cevastien/contnental-gym",
                     "branch": "main", "context_status": "UNVERIFIED", "repository_status": "UNVERIFIED repository",
                     "matching_source_found": False, "context_error": "No test GitHub session was supplied."}
 
@@ -104,7 +104,7 @@ class SavedGroqAssessmentTests(unittest.TestCase):
 
         saved = self.session.get(Finding, self.finding.id)
         self.assertEqual(len(StubGroqClient.calls), 1)
-        self.assertEqual(StubGroqClient.calls[0][1]["json"]["max_completion_tokens"], 4096)
+        self.assertEqual(StubGroqClient.calls[0][1]["json"]["max_completion_tokens"], 1600)
         self.assertEqual(saved.ai_analysis["provider"], "Groq")
         self.assertEqual(saved.ai_analysis["result"]["explanation"], "This alert concerns the cache policy returned by the register route.")
         self.assertEqual(saved.ai_analysis["result"]["fix_status"], "NO_FIX")

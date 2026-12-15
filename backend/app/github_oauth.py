@@ -76,8 +76,8 @@ async def verify_github_repository(token: str, owner: str, repository: str, bran
             raise PermissionError("This GitHub account cannot access the configured Contnental repository.")
         repo_response.raise_for_status()
         repo = repo_response.json()
-        expected = f"{owner}/{repository}".casefold()
-        if str(repo.get("full_name", "")).casefold() != expected:
+        expected = f"{owner}/{repository}"
+        if str(repo.get("full_name", "")).casefold() != expected.casefold():
             raise PermissionError("GitHub returned a repository outside the configured Contnental identity.")
         branch_response = await client.get(base + "/branches/" + quote(branch, safe=""), headers=github_headers(token))
         if branch_response.status_code in {401, 403, 404}:
