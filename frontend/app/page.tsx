@@ -51,9 +51,6 @@ const severityChipClass = (severity: string) => {
 };
 const displaySeverityLabel = (severity: string) => severity.toLowerCase() === "info" ? "Informational" : severity.charAt(0).toUpperCase() + severity.slice(1);
 
-const SETUP_DONE_SESSION_KEY = "web-assessment-first-run-complete-v1";
-const SETUP_STEP_SESSION_KEY = "web-assessment-first-run-step-v1";
-
 async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const response = await fetch(input, { ...init, credentials: "same-origin" });
   if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("assessment-session-expired"));
@@ -469,16 +466,9 @@ export default function Home() {
   const findingSearchRef = useRef<HTMLInputElement>(null);
   const visitLoggedRef = useRef(false);
   const [settingsView, setSettingsView] = useState("Target & scope");
-  const [groqSetupComplete, setGroqSetupComplete] = useState(false);
-  const [setupStep, setSetupStep] = useState(1);
-  const [setupZapInstalled, setSetupZapInstalled] = useState(false);
-  const [setupAuthorized, setSetupAuthorized] = useState(false);
-  const [setupJsonReady, setSetupJsonReady] = useState(false);
-  const [setupImportOpen, setSetupImportOpen] = useState(false);
   const [groqTestBusy, setGroqTestBusy] = useState(false);
   const [groqTestResult, setGroqTestResult] = useState("");
   const [groqTestError, setGroqTestError] = useState("");
-  const [aiSettingsReady, setAiSettingsReady] = useState(false);
   const [selectedFindingId, setSelectedFindingId] = useState("");
   const [findingActionMeta, setFindingActionMeta] = useState<Record<string, FindingActionMeta>>({});
   const [findingActionMetaOwner, setFindingActionMetaOwner] = useState("");
@@ -522,20 +512,6 @@ export default function Home() {
   useEffect(() => {
     if (userEmail && findingActionMetaOwner === userEmail.toLowerCase()) window.localStorage.setItem(`finding-actions:${userEmail.toLowerCase()}`, JSON.stringify(findingActionMeta));
   }, [findingActionMeta, findingActionMetaOwner, userEmail]);
-
-  useEffect(() => {
-    try {
-      const completed = window.sessionStorage.getItem(SETUP_DONE_SESSION_KEY) === "true";
-      const savedStep = Number(window.sessionStorage.getItem(SETUP_STEP_SESSION_KEY) || "1");
-      setGroqSetupComplete(completed);
-      setSetupStep(Math.min(3, Math.max(1, Number.isFinite(savedStep) ? savedStep : 1)));
-      setSetupZapInstalled(window.sessionStorage.getItem("web-assessment-zap-installed") === "true");
-      setSetupAuthorized(window.sessionStorage.getItem("web-assessment-test-authorized") === "true");
-      setSetupJsonReady(window.sessionStorage.getItem("web-assessment-zap-json-ready") === "true");
-    } finally {
-      setAiSettingsReady(true);
-    }
-  }, []);
 
   useEffect(() => {
     const focusCurrentSearch = (event: KeyboardEvent) => {
@@ -598,9 +574,7 @@ export default function Home() {
     }).finally(() => { if (active) setAuthLoading(false); });
     const expired = () => {
       setAuthenticated(false); setLoginError("Your sign-in expired. Please sign in again.");
-      try { [SETUP_DONE_SESSION_KEY, SETUP_STEP_SESSION_KEY, "web-assessment-zap-installed", "web-assessment-test-authorized", "web-assessment-zap-json-ready"].forEach((key) => window.sessionStorage.removeItem(key)); } catch { /* The setup gate will reset on the next sign-in. */ }
-      setGroqSetupComplete(false);
-      setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setUserSurname("");
+      setActivities([]); setUserSurname("");
       setTargets([]); setScans([]); setFindings([]); setRegistered(null); setHealth(null);
     };
     window.addEventListener("assessment-session-expired", expired);
@@ -609,9 +583,7 @@ export default function Home() {
 
   async function signOut() {
     try { await fetch(`${API}/auth/logout`, { method: "POST", credentials: "same-origin" }); } catch { /* Clear the local view even if the server is unavailable. */ }
-    try { [SETUP_DONE_SESSION_KEY, SETUP_STEP_SESSION_KEY, "web-assessment-zap-installed", "web-assessment-test-authorized", "web-assessment-zap-json-ready"].forEach((key) => window.sessionStorage.removeItem(key)); } catch { /* Clear setup state on the next sign-in. */ }
-    setGroqSetupComplete(false);
-    setSetupStep(1); setSetupZapInstalled(false); setSetupAuthorized(false); setSetupJsonReady(false); setSetupImportOpen(false); setActivities([]); setUserSurname("");
+    setActivities([]); setUserSurname("");
     setAuthenticated(false);
     setTargets([]); setScans([]); setFindings([]);
   }
@@ -907,13 +879,6 @@ export default function Home() {
       setNoticeError(false);
       setShowForm(false);
       await loadWorkspace();
-      if (setupImportOpen) {
-        window.sessionStorage.setItem(SETUP_DONE_SESSION_KEY, "true");
-        window.sessionStorage.removeItem(SETUP_STEP_SESSION_KEY);
-        setGroqSetupComplete(true);
-        setSetupImportOpen(false);
-        setNotice(`Your ZAP report was uploaded by ${userSurname || "you"}. It is now visible in Pentest activity.`);
-      }
       setProcessingDataReady(true);
     } catch (error) {
       setSection(returnSection);
@@ -1011,25 +976,6 @@ export default function Home() {
     }
   }
 
-  function saveAiProviderSettings(): boolean {
-    if (health?.services?.ai?.status !== "configured") {
-      setNoticeError(true);
-      setNotice("The server-side GROQ_API_KEY is not configured yet. Add it to the backend environment, then refresh service status.");
-      return false;
-    }
-    try {
-      window.sessionStorage.setItem(SETUP_DONE_SESSION_KEY, "true");
-      setAiError("");
-      setNoticeError(false);
-      setNotice("The server-side Groq connection is ready. AI reviews run through the backend.");
-      return true;
-    } catch {
-      setNoticeError(true);
-      setNotice("This browser could not save the setup state.");
-      return false;
-    }
-  }
-
   function updateGroqApiKey(value: string) {
     void value;
   }
@@ -1052,24 +998,6 @@ export default function Home() {
     } finally {
       setGroqTestBusy(false);
     }
-  }
-
-  async function finishGroqSetup() {
-    if (await testGroqConnection() && saveAiProviderSettings()) {
-      setGroqTestError("");
-      setSetupStep(2);
-      window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, "2");
-    }
-  }
-
-  function openSetupImport() {
-    setTarget({ name: "", url: "", application_description: "", owner_contact: userSurname, authorized: false, in_scope: "", out_of_scope: "" });
-    setAssessmentTargetId("new");
-    setAssessmentFile(null);
-    setFormMode("assessment");
-    setNotice("");
-    setShowForm(true);
-    setSetupImportOpen(true);
   }
 
   async function completePentest(scan: Scan) {
@@ -1873,14 +1801,14 @@ export default function Home() {
               </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconGlobe /></div><h2>No websites added</h2><p>Add your website before uploading a report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Add website</button></section>}
           </>}
           {settingsView === "Connected services" && <><div className="service-toolbar"><p>Status updates every 15 seconds.</p><button className="secondary" onClick={() => void refreshHealth()}><IconRefresh size={15} /> Refresh</button></div><div className="service-grid">{services.map((service) => { const value = health?.services[service.key]; return <article className="service" key={service.key}><service.icon size={18} /><div className="servicetext"><b>{service.name}</b><small>{value?.detail ?? "Checking connection…"}</small></div><span className={`status ${value?.status ?? "starting"}`}><i />{value?.status === "ready" ? "Ready for JSON Import" : value?.status ?? "starting"}</span></article>; })}</div><div className="footnote"><IconLock size={16} /><span>A green status means the service responded recently.</span></div></>}
-          {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Groq</h2><p>Groq runs on the backend with the server-side GROQ_API_KEY. This browser does not store the key.</p><div className="service"><div><b>Server connection</b><small>{health?.services?.ai?.detail ?? "Checking connection…"}</small></div><span className="status">{health?.services?.ai?.status ?? "starting"}</span></div><div className="btn-row"><button type="button" className="secondary" disabled={groqTestBusy} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Checking Groq…" : "Check server connection"}</button><button type="button" className="primary" disabled={!aiSettingsReady || health?.services?.ai?.status !== "configured"} onClick={saveAiProviderSettings}>Save setup</button></div>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<div className="footnote groq-key-guide"><IconLock size={16} /><span>Add or update GROQ_API_KEY in the backend service environment. It is never sent to the browser.</span></div></section>}
+        {settingsView === "AI provider" && <section className="panel ai-provider-settings"><div className="eyebrow">AI REVIEW SETTINGS</div><h2>Groq</h2><p>Groq runs on the backend with the server-side GROQ_API_KEY. This browser does not store the key.</p><div className="service"><div><b>Server connection</b><small>{health?.services?.ai?.detail ?? "Checking connection…"}</small></div><span className="status">{health?.services?.ai?.status ?? "starting"}</span></div><div className="btn-row"><button type="button" className="secondary" disabled={groqTestBusy} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Checking Groq…" : "Check server connection"}</button></div>{groqTestResult && <p className="groq-test-result success" role="status">{groqTestResult}</p>}{groqTestError && <p className="groq-test-result error" role="alert">{groqTestError}</p>}<div className="footnote groq-key-guide"><IconLock size={16} /><span>Add or update GROQ_API_KEY in the backend service environment. It is never sent to the browser.</span></div></section>}
         </>}
       </div>
     </main>
 
     {showForm && <div className="modal-backdrop" role="presentation">
       <form className={`modal ${formMode === "assessment" ? "assessment-modal" : ""}`} autoComplete="off" onSubmit={formMode === "assessment" ? submitAssessment : submit}>
-        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New report" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => { setShowForm(false); if (setupImportOpen) setSetupImportOpen(false); }}><IconX /></button></div>
+        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New report" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setShowForm(false)}><IconX /></button></div>
         {formMode === "assessment" ? <p className="formintro">Choose a website and upload its ZAP report.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Add the website details and choose which pages to check.</p>}
         {formMode === "assessment" && targets.length > 0 && <label>Website<select value={assessmentTargetId} onChange={(event) => {
           const id = event.target.value;
@@ -1899,7 +1827,7 @@ export default function Home() {
         </>}
         {formMode === "assessment" && <><section className="assessment-target-summary"><IconBrandGithub size={20} /><div><b>Repository context · {githubConnection.status === "connected" ? "Connected" : "UNVERIFIED repository"}</b><span>{githubConnection.status === "connected" ? `${githubConnection.repository_identity} · ${githubConnection.branch} · ${githubConnection.commit_sha}` : "Connect GitHub in Settings to attach verified source context to AI reviews."}</span></div>{githubConnection.status !== "connected" && <button type="button" className="textbutton" onClick={() => { setShowForm(false); setSection("Settings"); setSettingsView("Repository access"); }}>Manage</button>}</section><label className="report-picker"><span>OWASP ZAP JSON report <small>Choose a .json file exported from ZAP.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label></>}
         {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The report can still be imported and findings reviewed." : notice}</div>}
-        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setShowForm(false); if (setupImportOpen) setSetupImportOpen(false); }}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
+        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
       </form>
     </div>}
 
@@ -1981,22 +1909,5 @@ export default function Home() {
       </section>
     </div>}
 
-    {aiSettingsReady && !groqSetupComplete && !setupImportOpen && <div className="groq-onboarding-backdrop">
-      <section className="groq-onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="groq-setup-title" aria-describedby="groq-setup-description">
-        <div className="eyebrow">FIRST-TIME SETUP · STEP {setupStep} OF 3</div>
-        <h2 id="groq-setup-title">{setupStep === 1 ? "Connect to Groq" : setupStep === 2 ? "Prepare your ZAP report" : "Import your report"}</h2>
-        <p id="groq-setup-description">Complete each step in order. Your progress is saved for this browser session.</p>
-        <div className="setup-progress" aria-label={`Step ${setupStep} of 3`}><span className={setupStep === 1 ? "current" : setupStep > 1 ? "done" : ""}>{setupStep > 1 ? "✓" : "1."} Groq service</span><span className={setupStep === 2 ? "current" : setupStep > 2 ? "done" : ""}>{setupStep > 2 ? "✓" : "2."} ZAP JSON</span><span className={setupStep === 3 ? "current" : ""}>3. Upload</span></div>
-        {setupStep === 1 && <div className="groq-setup-steps single-step">
-          <article><b>1. Connect to Groq</b><p>The project maintainer configures GROQ_API_KEY on the backend. The key is not entered into this page or sent to your browser.</p><div className="service"><div><b>Server connection</b><small>{health?.services?.ai?.detail ?? "Checking connection…"}</small></div><span className="status">{health?.services?.ai?.status ?? "starting"}</span></div><button type="button" className="secondary" disabled={groqTestBusy} onClick={() => void testGroqConnection()}>{groqTestBusy ? "Checking…" : "Check Groq connection"}</button></article>
-        </div>}
-        {setupStep === 2 && <div className="groq-setup-steps single-step"><article><b>2. Install ZAP and export your own JSON</b><p><a href="https://www.zaproxy.org/download/" target="_blank" rel="noreferrer">Download OWASP ZAP Desktop ↗</a>. In ZAP choose <b>Quick Start → Automated Scan</b>, enter only a website you own or have explicit written permission to test, click <b>Attack</b>, and wait for the scan.</p><p>Then choose <b>Report → Generate Report… → Traditional JSON Report</b>, select the site, choose a save location, and generate the report. <a href="https://www.zaproxy.org/docs/desktop/addons/report-generation/" target="_blank" rel="noreferrer">Open the ZAP report guide ↗</a></p><label className="setup-check"><input type="checkbox" checked={setupZapInstalled} onChange={(event) => { setSetupZapInstalled(event.target.checked); window.sessionStorage.setItem("web-assessment-zap-installed", String(event.target.checked)); }} /> I installed or already have OWASP ZAP.</label><label className="setup-check"><input type="checkbox" checked={setupAuthorized} onChange={(event) => { setSetupAuthorized(event.target.checked); window.sessionStorage.setItem("web-assessment-test-authorized", String(event.target.checked)); }} /> I have permission to test the website I will report.</label><label className="setup-check"><input type="checkbox" checked={setupJsonReady} onChange={(event) => { setSetupJsonReady(event.target.checked); window.sessionStorage.setItem("web-assessment-zap-json-ready", String(event.target.checked)); }} /> I exported my own ZAP JSON report.</label></article></div>}
-        {setupStep === 3 && <div className="groq-setup-steps single-step"><article><b>3. Upload and confirm</b><p>Your own report will be recorded under your school email surname (<b>{userSurname || "your surname"}</b>). After import, use <b>Pentest activity</b> in the sidebar to track your upload, vulnerability categories, review progress, and completion.</p><p>The workspace is shared: other signed-in testers can see uploaded reports and activity. Do not upload private or unauthorized data.</p><div className="setup-confirmation"><IconCircleCheck size={18} /> Groq service checked · ZAP report checklist completed</div></article></div>}
-        {groqTestError && <p className="groq-onboarding-error" role="alert">{groqTestError}</p>}
-        {setupStep === 1 ? <button type="button" className="primary groq-onboarding-continue" disabled={groqTestBusy || health?.services?.ai?.status !== "configured"} onClick={() => void finishGroqSetup()}>{groqTestBusy ? "Checking your key…" : "Test service and continue"}</button> : setupStep === 2 ? <button type="button" className="primary groq-onboarding-continue" disabled={!setupZapInstalled || !setupAuthorized || !setupJsonReady} onClick={() => { setSetupStep(3); window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, "3"); }}>Continue to upload</button> : <button type="button" className="primary groq-onboarding-continue" onClick={openSetupImport}>Choose my ZAP JSON report</button>}
-        {setupStep > 1 && <button type="button" className="secondary setup-back" onClick={() => { const previous = setupStep - 1; setSetupStep(previous); window.sessionStorage.setItem(SETUP_STEP_SESSION_KEY, String(previous)); }}>Back</button>}
-        <p className="groq-onboarding-privacy">The Groq API key stays in the backend environment. This browser never receives or stores it.</p>
-      </section>
-    </div>}
   </div>;
 }
