@@ -51,10 +51,8 @@ const severityChipClass = (severity: string) => {
 };
 const displaySeverityLabel = (severity: string) => severity.toLowerCase() === "info" ? "Informational" : severity.charAt(0).toUpperCase() + severity.slice(1);
 
-const THEME_STORAGE_KEY = "web-assessment-theme";
 const SETUP_DONE_SESSION_KEY = "web-assessment-first-run-complete-v1";
 const SETUP_STEP_SESSION_KEY = "web-assessment-first-run-step-v1";
-type ThemePreference = "light" | "dark" | "system";
 
 async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const response = await fetch(input, { ...init, credentials: "same-origin" });
@@ -456,7 +454,6 @@ export default function Home() {
   const findingSearchRef = useRef<HTMLInputElement>(null);
   const visitLoggedRef = useRef(false);
   const [settingsView, setSettingsView] = useState("Target & scope");
-  const [themePreference, setThemePreference] = useState<ThemePreference>("dark");
   const [groqSetupComplete, setGroqSetupComplete] = useState(false);
   const [setupStep, setSetupStep] = useState(1);
   const [setupZapInstalled, setSetupZapInstalled] = useState(false);
@@ -542,31 +539,6 @@ export default function Home() {
     window.addEventListener("keydown", focusCurrentSearch);
     return () => window.removeEventListener("keydown", focusCurrentSearch);
   }, [section, selectedFindingId]);
-
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (saved === "light" || saved === "dark" || saved === "system") setThemePreference(saved);
-    } catch { /* Keep the dark default if browser storage is unavailable. */ }
-  }, []);
-
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      document.documentElement.dataset.theme = themePreference === "system"
-        ? media.matches ? "dark" : "light"
-        : themePreference;
-    };
-    apply();
-    if (themePreference !== "system") return;
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, [themePreference]);
-
-  function chooseTheme(preference: ThemePreference) {
-    setThemePreference(preference);
-    try { window.localStorage.setItem(THEME_STORAGE_KEY, preference); } catch { /* Apply for this visit even if storage is blocked. */ }
-  }
 
   useEffect(() => {
     let active = true;
@@ -1850,7 +1822,7 @@ export default function Home() {
         {section === "Settings" && <>
           <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI keys</button><button className={settingsView === "Repository access" ? "selected" : ""} onClick={() => setSettingsView("Repository access")}>Repository access</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
           {settingsView === "Repository access" && <section className="panel ai-provider-settings"><div className="eyebrow">TARGET REPOSITORY</div><h2>GitHub access</h2><p>Connect the account that can read the approved Contnental Gym repository. The access token stays encrypted in the backend and is never sent to Groq.</p><div className="service"><div><b>{githubConnection.status === "connected" ? githubConnection.github_login : githubConnection.status === "unverified" ? "UNVERIFIED repository" : "Not connected"}</b><small>{githubConnection.status === "connected" ? `${githubConnection.repository_identity} · ${githubConnection.branch} · ${githubConnection.commit_sha}` : githubConnection.detail ?? "Source context requires verified access to earljonas/contnental-gym on main."}</small></div><span className={`status ${githubConnection.status === "connected" ? "connected" : githubConnection.status === "unverified" ? "error" : "starting"}`}><i />{githubConnection.status === "connected" ? "Connected" : githubConnection.status === "unverified" ? "UNVERIFIED repository" : "Not connected"}</span></div><div className="btn-row">{githubConnection.status === "connected" ? <button type="button" className="secondary" disabled={githubBusy} onClick={() => void disconnectGithub()}>{githubBusy ? "Disconnecting…" : "Disconnect GitHub"}</button> : <button type="button" className="primary" disabled={!githubOAuthReady || githubBusy} onClick={() => window.location.assign("/api/auth/github/start")}>{githubOAuthReady ? "Connect GitHub" : "GitHub OAuth not configured"}</button>}<button type="button" className="secondary" onClick={() => void refreshGithubConnection()}>Refresh status</button></div>{githubError && <p className="groq-test-result error" role="alert">{githubError}</p>}</section>}
-          {settingsView === "Appearance" && <section className="panel appearance-settings"><div className="eyebrow">DISPLAY</div><h2>Theme</h2><p>Choose light, dark, or match your device.</p><div className="theme-toggle" role="group" aria-label="Color theme">{(["light", "dark", "system"] as const).map((preference) => <button key={preference} type="button" className={themePreference === preference ? "selected" : ""} aria-pressed={themePreference === preference} onClick={() => chooseTheme(preference)}>{preference[0].toUpperCase() + preference.slice(1)}</button>)}</div></section>}
+          {settingsView === "Appearance" && <section className="panel appearance-settings"><div className="eyebrow">DISPLAY</div><h2>Workspace appearance</h2><p>The navigation stays dark, and the workspace uses a light theme for easier reading.</p><div className="appearance-preview"><span className="appearance-preview-sidebar">Dark navigation</span><span className="appearance-preview-content">Light workspace</span></div></section>}
           {settingsView === "Target & scope" && <>
             {targets.length > 1 && <label className="target-selector">Selected target<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
             {registered ? <><section className="panel target-card"><div className="target-card-head"><div className="target-symbol"><img className="logo-avatar" src="/brand/continental-avatar.svg" alt="" /></div><div><h2>{registered.name}</h2><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><span className="status connected"><i />Authorization recorded</span></div><div className="target-details">{!DEMO_MODE && <div><b>CONTACT</b><span>{registered.owner_contact}</span></div>}{registered.application_description && <div><b>WEBSITE</b><span>{registered.application_description}</span></div>}{registered.repository_identity && <div><b>BOUND REPOSITORY</b><span>{registered.repository_identity} · {registered.repository_branch ?? "main"}</span></div>}{registered.approved_domains?.length ? <div><b>APPROVED DOMAINS</b><span>{registered.approved_domains.join(", ")}</span></div> : null}<div><b>PAGES TO CHECK</b><span>{registered.in_scope.join(", ")}</span></div>{registered.out_of_scope.length > 0 && <div><b>PAGES TO SKIP</b><span>{registered.out_of_scope.join(", ")}</span></div>}</div><div className="target-callout"><IconLock size={15} />Only the pages listed above are included. ZAP findings outside approved domains or registered scope are retained as UNVERIFIED.</div>{registered.testing_boundaries?.length ? <ul className="target-boundaries">{registered.testing_boundaries.map((boundary) => <li key={boundary}>{boundary}</li>)}</ul> : null}</section>
