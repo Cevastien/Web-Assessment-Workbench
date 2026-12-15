@@ -58,9 +58,14 @@ def repository_config() -> dict:
 
 
 def approved_domains(config: dict | None = None) -> set[str]:
+    """Return only the deployment hosts approved by the pinned repo config.
+
+    Do not allow a stale service-level environment override to widen or redirect
+    target scope independently of the repository binding. The repository config
+    is versioned with that binding and is the source of truth for accepted hosts.
+    """
     config = config or repository_config()
-    configured = os.getenv("TARGET_APPROVED_DOMAINS")
-    domains = configured.split(",") if configured is not None else config.get("approved_domains", [])
+    domains = config.get("approved_domains", [])
     return {str(value).strip().lower().rstrip(".") for value in domains if str(value).strip()}
 
 
