@@ -206,6 +206,535 @@
   margin-bottom: 0;
 }
 
+.shell .finding-detail-component {
+  gap: 16px;
+}
+
+.shell .finding-detail-header {
+  padding-bottom: 20px;
+}
+
+.shell .finding-detail-header h1 {
+  font-size: clamp(22px, 2.2vw, 28px);
+  line-height: 1.25;
+}
+
+.shell .finding-detail-section {
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.shell .finding-detail-section h2,
+.shell .finding-detail-ai h2,
+.shell .finding-detail-decision h2 {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.shell .finding-detail-section > p {
+  margin: 7px 0 0;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.shell .finding-detail-ai {
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.shell .finding-detail-ai-heading {
+  align-items: flex-start;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.shell .finding-detail-ai-heading > svg,
+.shell .finding-ai-mark {
+  color: var(--accent);
+}
+
+.shell .finding-detail-ai-heading p {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.shell .finding-groq-actions {
+  gap: 0;
+}
+
+.shell .finding-groq-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.shell .finding-groq-section:first-child {
+  border-top: 0;
+}
+
+.shell .finding-groq-action-copy {
+  min-width: 0;
+}
+
+.shell .finding-groq-section .finding-groq-action-copy h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.shell .finding-groq-action-copy p {
+  margin: 3px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.shell .finding-review-open {
+  flex: none;
+  min-width: 148px;
+  min-height: 40px;
+  height: 40px;
+  justify-content: center;
+}
+
+.shell .finding-detail-decision {
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.shell .finding-detail-decision label {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.shell .finding-detail-decision textarea {
+  min-height: 92px;
+  padding: 11px 12px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.shell .finding-detail-decision-actions {
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.shell .finding-detail-decision-actions button {
+  min-height: 40px;
+  padding-inline: 15px;
+  font-size: 14px;
+}
+
+.finding-ai-modal-backdrop {
+  position: fixed;
+  z-index: 1600;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow-y: auto;
+  background: rgb(18 22 30 / 58%);
+  backdrop-filter: blur(3px);
+}
+
+.finding-ai-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: min(86dvh, 850px);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 70px rgb(19 25 38 / 24%);
+}
+
+.finding-ai-modal-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px 18px;
+  padding: 22px 26px 17px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.finding-ai-modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.finding-ai-mark {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--accent-soft);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+.finding-ai-kicker {
+  margin-bottom: 3px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .08em;
+}
+
+.finding-ai-modal-header h2 {
+  margin: 0;
+  color: var(--text);
+  font: 600 20px/1.35 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+.finding-ai-modal-close {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.finding-ai-modal-close:hover {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.finding-ai-modal-close:focus-visible,
+.finding-ai-modal button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.finding-ai-guidance-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.finding-ai-guidance-label svg {
+  color: var(--accent);
+}
+
+.finding-ai-modal-content {
+  min-height: 160px;
+  padding: 24px 26px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.finding-ai-loading {
+  display: flex;
+  min-height: 150px;
+  align-items: center;
+  justify-content: center;
+  gap: 13px;
+  color: var(--accent);
+}
+
+.finding-ai-loading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.finding-ai-loading b {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.finding-ai-loading span {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.finding-ai-response {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.finding-ai-response-summary,
+.finding-ai-response-note p {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.finding-ai-response-steps {
+  display: grid;
+  gap: 11px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: none;
+}
+
+.finding-ai-response-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+
+.finding-ai-response-steps li > span {
+  display: grid;
+  width: 25px;
+  height: 25px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.finding-ai-response-steps li > p {
+  margin: 1px 0 0;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.finding-ai-response-note {
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.finding-ai-response-note h3 {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.finding-ai-proposal-status,
+.finding-ai-file-reference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 10px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.finding-ai-proposal-status b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.finding-ai-file-reference code {
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 12px/1.5 var(--font-mono, monospace);
+  overflow-wrap: anywhere;
+}
+
+.finding-ai-code {
+  max-width: 100%;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: #f1f3f6;
+  color: #202631;
+  font: 12px/1.65 var(--font-mono, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.finding-ai-unverified {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-soft);
+  border-left: 3px solid var(--warn-text);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--warn-soft) 62%, var(--surface));
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.finding-ai-unverified b {
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
+.finding-ai-modal-error {
+  padding: 14px 16px;
+  border: 1px solid var(--err-soft);
+  border-left: 3px solid var(--err);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--err-soft) 55%, var(--surface));
+}
+
+.finding-ai-modal-error b {
+  color: var(--err);
+  font-size: 14px;
+}
+
+.finding-ai-modal-error p {
+  margin: 5px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.finding-ai-modal .finding-groq-citations {
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.finding-ai-modal .finding-groq-citations summary {
+  padding: 10px 12px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.finding-ai-modal .finding-groq-citations ul {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0 14px 12px 30px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.finding-ai-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 26px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.finding-ai-modal-footer > span {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.finding-ai-modal-footer > div {
+  display: flex;
+  flex: none;
+  gap: 9px;
+}
+
+.finding-ai-modal-footer button {
+  min-height: 40px;
+  height: 40px;
+  padding-inline: 14px;
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .shell .finding-groq-section {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .shell .finding-review-open {
+    width: 100%;
+  }
+
+  .finding-ai-modal-backdrop {
+    align-items: end;
+    padding: 8px;
+  }
+
+  .finding-ai-modal {
+    width: 100%;
+    max-height: min(92dvh, 850px);
+    border-radius: 15px;
+  }
+
+  .finding-ai-modal-header,
+  .finding-ai-modal-content {
+    padding-right: 17px;
+    padding-left: 17px;
+  }
+
+  .finding-ai-modal-header h2 {
+    font-size: 18px;
+  }
+
+  .finding-ai-modal-footer {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 13px 17px;
+  }
+
+  .finding-ai-modal-footer > div {
+    width: 100%;
+  }
+
+  .finding-ai-modal-footer button {
+    flex: 1;
+  }
+}
+
 .shell .settings-tabs {
   gap: 18px;
   margin: 0 0 20px;
