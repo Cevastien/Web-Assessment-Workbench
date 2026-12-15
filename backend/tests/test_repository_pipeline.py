@@ -1,9 +1,10 @@
+import re
 import unittest
 from unittest.mock import patch
 
 import httpx
 
-from app.main import GROQ_ESTIMATED_CHARS_PER_TOKEN, GROQ_MAX_INPUT_CHARS, build_groq_request_messages, groq_remediation_schema, validate_groq_remediation
+from app.main import GROQ_ESTIMATED_CHARS_PER_TOKEN, GROQ_MAX_INPUT_CHARS, build_groq_request_messages, groq_remediation_schema, repository_context_for_ui, validate_groq_remediation
 from app.target_repository import target_url_matches, _route_from_page, _route_matches, _resolve_import
 
 
@@ -82,14 +83,15 @@ class GroqSchemaTests(unittest.TestCase):
             "parameter": "", "evidence": "", "zap_original_solution": "Use frame protection.", "cwe": "CWE-1021",
             "description": "Missing clickjacking response protection.",
         }
-        route_files = {f"app/register/part-{index}.tsx": (f"export const source{index} = true;\n" * 800) for index in range(5)}
+        route_files = {f"app/register/part-{index}.tsx": (f"{line}: export const source{index} = true;\n" for line in range(1, 801)) for index in range(5)}
+        route_files = {path: "".join(lines) for path, lines in route_files.items()}
         target_context = {
             "repository_identity": "earljonas/contnental-gym", "branch": "main", "source_commit": "a" * 40,
             "repository_status": "Matched", "context_status": "MATCHED", "route": "/register",
             "matching_source_files": route_files,
-            "config_deployment_files": {"vercel.json": '{"headers":[]}' * 300},
+            "config_deployment_files": {"vercel.json": "".join(f"{line}: {{\"headers\":[]}}\n" for line in range(1, 301))},
             "middleware_and_header_files": {"middleware.ts": "export function middleware() {}\n" * 300},
-            "context_files": {**route_files, "vercel.json": '{"headers":[]}' * 300},
+            "context_files": {**route_files, "vercel.json": "".join(f"{line}: {{\"headers\":[]}}\n" for line in range(1, 301))},
             "live_response": {"status": "available", "url": zap["affected_url_endpoint"], "status_code": 200,
                               "headers": {"x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'",
                                           "set-cookie": "private=do-not-send", "server": "not-needed"}},
@@ -98,10 +100,16 @@ class GroqSchemaTests(unittest.TestCase):
         serialized = __import__("json").dumps({"messages": messages}, ensure_ascii=False, separators=(",", ":"))
         user = __import__("json").loads(messages[1]["content"])
         sources = user["TARGET CONTEXT"]["source_files"]
+        ui_sources = repository_context_for_ui(target_context, zap)["files"]
         matching = [item["path"] for item in sources if item["path"].startswith("app/register/")]
         self.assertLessEqual(len(serialized), GROQ_MAX_INPUT_CHARS)
-        self.assertLessEqual((len(serialized) + GROQ_ESTIMATED_CHARS_PER_TOKEN - 1) // GROQ_ESTIMATED_CHARS_PER_TOKEN, 4_000)
-        self.assertLessEqual(len(matching), 2)
+        estimate = int((len(serialized) + GROQ_ESTIMATED_CHARS_PER_TOKEN - 1) / GROQ_ESTIMATED_CHARS_PER_TOKEN)
+        self.assertLessEqual(estimate + 1_600, 7_600)
+        self.assertEqual(len(matching), 5)
+        self.assertEqual(len(sources), 6)
+        self.assertTrue(all(item["excerpt"] and re.search(r"\d+:", item["excerpt"]) for item in sources))
+        self.assertEqual([item["path"] for item in sources], [item["path"] for item in ui_sources])
+        self.assertEqual([item["excerpt"] for item in sources], [item["snippet"] for item in ui_sources])
         self.assertIn("live_response", user["TARGET CONTEXT"])
         self.assertNotIn("set-cookie", serialized.lower())
         self.assertNotIn("do-not-send", serialized)
