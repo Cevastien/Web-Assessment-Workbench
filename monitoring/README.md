@@ -15,10 +15,10 @@ Export JSONL access logs from the Gym's server or hosting platform. Each row nee
 Run on the same computer as the Workbench:
 
 ```powershell
-python scripts/forward_access_logs.py --file C:\path\gym-access.jsonl --env-file C:\Users\username\.codex\runtime\Web-Assessment-Workbench\local.env
+python scripts/forward_access_logs.py --file C:\path\gym-access.jsonl --env-file .env --receiver http://localhost:8011/monitoring/ingest
 ```
 
-Add `--follow` for an actively written local log file. Imports are signed, timestamp checked and deduplicated. The receiver accepts only the configured website. Request data is retained for 30 days. UI totals are bounded at 20,000 events / 1,000 alerts per selected period, and the traffic table/CSV show the most recent 100 events.
+Add `--follow` for an actively written local log file. Imports are signed, timestamp checked and deduplicated. The receiver accepts only the configured website. Request data is retained for 30 days. Chart totals are bounded at 20,000 events / 1,000 alerts per selected period. Traffic history is server-paginated with exact filtered counts; CSV exports contain the currently displayed page.
 
 ## Server integration
 

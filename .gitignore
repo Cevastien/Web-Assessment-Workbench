@@ -1,5 +1,6 @@
 .env
-.env.example
+.env.*
+!.env.example
 .venv/
 .next/
 .next-build/
