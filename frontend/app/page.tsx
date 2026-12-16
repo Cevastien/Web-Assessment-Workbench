@@ -1,4 +1,5 @@
 "use client";
+import { MetricCard } from "@/components/metric-card";
 import { WorkbenchSelect } from "@/components/workbench-select";
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -1621,9 +1622,11 @@ export default function Home() {
 
         {section === "Dashboard" && <>
           <div className="stat-grid dashboard-stats">
-            <article className="stat"><div><IconListDetails size={17} />TOTAL SCANS</div><strong>{assessmentCounts.All}</strong><small>Saved assessments</small></article>
-            <article className="stat stat-review" data-active={overviewStats.needsReview > 0}><div><IconAlertTriangle size={17} />NEEDS REVIEW</div><strong>{overviewStats.needsReview}</strong><small>Awaiting your decision</small></article>
-            <article className="stat stat-verified" data-active={overviewStats.solved > 0}><div><IconCircleCheck size={17} />VERIFIED FIXES</div><strong>{overviewStats.solved}</strong><small>Confirmed by a passed retest</small></article><article className="stat stat-attention" data-active={overviewStats.criticalHigh > 0}><div><IconRadar size={17} />CRITICAL & HIGH</div><strong>{overviewStats.criticalHigh}</strong><small>Recorded observations</small></article>
+            <MetricCard label="TOTAL SCANS" value={assessmentCounts.All} description="Saved assessments" icon={<IconListDetails size={17}/>}/>
+            <MetricCard label="NEEDS REVIEW" value={overviewStats.needsReview} description="Awaiting your decision" icon={<IconAlertTriangle size={17}/>} className="stat-review" active={overviewStats.needsReview>0}/>
+            <MetricCard label="VERIFIED FIXES" value={overviewStats.solved} description="Confirmed by a passed retest" icon={<IconCircleCheck size={17}/>} className="stat-verified" active={overviewStats.solved>0}/>
+            <MetricCard label="CRITICAL & HIGH" value={overviewStats.criticalHigh} description="Recorded observations" icon={<IconRadar size={17}/>} className="stat-attention" active={overviewStats.criticalHigh>0}/>
+
           </div>
           <div className="sectionrow assessment-toolbar"><div><h2>Recent assessments</h2></div><button className="textbutton" onClick={() => setSection("Assessments")}>See all <IconChevronRight size={15} /></button></div>
           <p className="section-description">Your three latest runs. Open an assessment for findings, AI analysis, and exports.</p>
