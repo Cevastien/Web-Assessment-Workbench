@@ -10,8 +10,8 @@ from sqlalchemy.pool import StaticPool
 from starlette.requests import Request
 
 from app.database import Base
-from app.main import GroqSectionRequest, review_finding_section
-from app.models import Finding, Scan, Target
+from app.main import GroqSectionRequest, _collect_groq_review_context, live_response_headers_for_url, review_finding_section
+from app.models import Finding, GithubConnection, Scan, Target
 
 
 class StubResponse:
@@ -70,15 +70,75 @@ class GroqSplitRetryTests(unittest.TestCase):
         Base.metadata.drop_all(self.engine)
         self.engine.dispose()
 
+    def _add_connection(self):
+        self.session.add(GithubConnection(
+            user_email="reviewer@example.test", github_login="reviewer",
+            encrypted_access_token="unused", repository_identity="example/test",
+            branch="main", commit_sha="a" * 40,
+        ))
+        self.session.commit()
+
+    @patch("app.main.live_response_headers_for_url", return_value={"status": "unavailable"})
+    @patch("app.main.request_identity", return_value={"email": "reviewer@example.test"})
+    def test_check_skips_github_and_keeps_existing_evidence(self, _identity, _live):
+        self._add_connection()
+        self.finding.repository_context = {"status": "MATCHED", "files": [{"path": "example"}]}
+        with patch("app.main.decrypt_github_token") as decrypt, \
+             patch("app.main.refresh_stale_github_repository_pin") as refresh, \
+             patch("app.main.build_repository_context") as build:
+            _, context, _ = asyncio.run(_collect_groq_review_context(
+                self.finding, None, self.session, include_repository=False))
+        decrypt.assert_not_called()
+        refresh.assert_not_awaited()
+        build.assert_not_awaited()
+        self.assertEqual(context, {})
+        self.assertEqual(self.finding.repository_context["status"], "MATCHED")
+
+    @patch("app.main.live_response_headers_for_url", return_value={"status": "unavailable"})
+    @patch("app.main.request_identity", return_value={"email": "reviewer@example.test"})
+    @patch("app.main.decrypt_github_token", return_value="mock")
+    def test_pin_failure_does_not_forward_token_or_block_review(self, _decrypt, _identity, _live):
+        self._add_connection()
+        with patch("app.main.repository_config", side_effect=ValueError("invalid binding")), \
+             patch("app.main.build_repository_context") as build:
+            zap, context, _ = asyncio.run(_collect_groq_review_context(self.finding, None, self.session))
+        build.assert_not_awaited()
+        self.assertEqual(zap["title"], self.finding.title)
+        self.assertEqual(context["context_status"], "UNVERIFIED")
+        self.assertEqual(self.finding.repository_context["files"], [])
+
+    def test_missing_allowlist_does_not_make_network_request(self):
+        with patch("app.main.approved_domains", side_effect=OSError()), \
+             patch("app.main.httpx.AsyncClient") as client:
+            result = asyncio.run(live_response_headers_for_url(self.finding.url))
+        self.assertEqual(result["status"], "unavailable")
+        client.assert_not_called()
+
+    @patch("app.main.live_response_headers_for_url", return_value={"status": "unavailable"})
+    @patch("app.main.request_identity", return_value={"email": "reviewer@example.test"})
+    def test_slow_repository_does_not_block_or_disconnect_review(self, _identity, _live):
+        self._add_connection()
+
+        async def stalled_read(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        with patch("app.main.REPOSITORY_TIMEOUT_SECONDS", 0.01), \
+             patch("app.main.decrypt_github_token", return_value="mock"), \
+             patch("app.main.refresh_stale_github_repository_pin", return_value="mock"), \
+             patch("app.main.build_repository_context", side_effect=stalled_read) as build:
+            zap, context, _ = asyncio.run(asyncio.wait_for(
+                _collect_groq_review_context(self.finding, None, self.session), timeout=1))
+        build.assert_awaited_once()
+        self.assertEqual(context["context_status"], "UNVERIFIED")
+        self.assertIn("timed out", context["context_error"])
+        self.assertEqual(zap["title"], self.finding.title)
+        self.assertEqual(self.session.get(GithubConnection, "reviewer@example.test").connection_status, "connected")
+
     def test_each_split_action_retries_truncated_json_and_saves_valid_output(self):
         request = Request({"type": "http", "http_version": "1.1", "method": "POST", "scheme": "http",
                            "path": f"/findings/{self.finding.id}/review/check", "raw_path": b"/review/check",
                            "query_string": b"", "headers": [], "server": ("test", 80),
                            "client": ("test", 1), "root_path": ""})
-        zap = {"title": self.finding.title, "rule_id": "rule", "risk": "Medium",
-               "url": "https://example.test/path", "method": "GET", "evidence": "Observed evidence"}
-        context = {"repository_status": "UNVERIFIED repository", "context_status": "UNVERIFIED",
-                   "repository_file_paths": [], "context_files": {}}
         live = {"status": "available", "status_code": 200, "headers": {"cache-control": "public"}}
         valid_output = json.dumps({"summary": "A concise, evidence-based review.",
                                    "steps": ["Inspect the supplied evidence."], "expected_result": "Compare the observation.",
@@ -94,15 +154,14 @@ class GroqSplitRetryTests(unittest.TestCase):
                 ]
                 with patch.dict("os.environ", {"GROQ_API_KEY": "stub-groq-key", "AI_PROVIDER": "groq"}), \
                      patch("app.main.request_identity", return_value={"email": "reviewer@example.test"}), \
-                     patch("app.main._collect_groq_review_context", return_value=None) as collect, \
+                     patch("app.main.live_response_headers_for_url", return_value=live), \
+                     patch("app.main.build_repository_context", side_effect=OSError("offline")) as build, \
                      patch("app.main.httpx.AsyncClient", StubGroqClient), \
                      patch("app.main.finding_payload", side_effect=lambda finding, _db: {"ai_review_sections": finding.ai_review_sections}):
-                    async def context_result(*_args, **_kwargs):
-                        return zap, context, live
-                    collect.side_effect = context_result
                     returned = asyncio.run(review_finding_section(
                         self.finding.id, section, GroqSectionRequest(refresh=True), request, self.session
                     ))
+                self.assertEqual(build.await_count, 0 if section == "check" else 1)
                 self.assertEqual(len(StubGroqClient.calls), 2)
                 self.assertEqual(StubGroqClient.calls[0][1]["json"]["max_completion_tokens"], 1400)
                 retry_body = StubGroqClient.calls[1][1]["json"]

@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -6,7 +7,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.main import TargetRequest, validate_target, validate_public_http_url
+from app.main import TargetRequest, list_targets, validate_target, validate_public_http_url
+from app.models import Target
 
 class TargetValidationTests(unittest.TestCase):
     @classmethod
@@ -68,6 +70,19 @@ class TargetValidationTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as raised:
                 validate_target(target, self.db)
         self.assertEqual(raised.exception.status_code, 422)
+
+    def test_approved_target_precedes_newer_historical_records(self):
+        now = datetime.now(timezone.utc)
+        hosts = ["site.test", "old.test", "other.site.test"]
+        for i, host in enumerate(hosts):
+            url = f"https://{host}/"
+            self.db.add(Target(id=host, name=host, url=url, owner_contact="owner",
+                               in_scope=[url], out_of_scope=[], created_at=now + timedelta(days=i)))
+        self.db.flush()
+        with patch("app.main.approved_domains", return_value={"site.test"}):
+            records = list_targets(self.db)
+        self.assertEqual([record["id"] for record in records],
+                         ["site.test", "other.site.test", "old.test"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,11 +20,14 @@ class RepositoryFileGroundingTests(unittest.TestCase):
         aliases = repository_path_aliases({"next.config.ts", "app/admin/page.tsx"})
 
         normalized, unknown = normalize_repository_file_references(
-            {"summary": "Edit vercel.js", "code": "// vercel.js"}, aliases
+            {"summary": "Check vercel.js configuration.", "file_path": "vercel.js", "code": "// vercel.js",
+             "legacy": "[file not present in pinned repository]"}, aliases
         )
 
-        self.assertEqual(normalized["summary"], "Edit [file not present in pinned repository]")
-        self.assertEqual(normalized["code"], "// [file not present in pinned repository]")
+        self.assertEqual(normalized["summary"], "Check configuration.")
+        self.assertEqual(normalized["code"], "//")
+        self.assertEqual(normalized["file_path"], "")
+        self.assertEqual(normalized["legacy"], "")
         self.assertEqual(unknown, {"vercel.js"})
 
 

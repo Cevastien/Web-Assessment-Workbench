@@ -25,9 +25,12 @@ from sqlalchemy.orm import Session
 from .database import Base, SessionLocal, engine
 from .models import ActivityEvent, EvidenceArtifact, Finding, GithubConnection, Scan, Target
 from .github_oauth import decrypt_github_token, encrypt_github_token, verify_github_repository, github_identity
-from .target_repository import repository_config, target_url_matches, build_repository_context, approved_domains
+from .target_repository import (
+    approved_domains, build_repository_context, normalize_host_url, repository_config, target_url_matches,
+)
 
 app = FastAPI(title="Web Assessment Workbench API", version="0.1.0")
+REPOSITORY_TIMEOUT_SECONDS = 15
 SCAN_LOCK = asyncio.Lock()
 AUTH_COOKIE = "assessment_session"
 SESSION_TTL_SECONDS = 12 * 60 * 60
@@ -385,6 +388,37 @@ async def refresh_stale_github_repository_pin(connection: GithubConnection, toke
     db.commit()
     return token
 
+
+async def optional_repository_context(url: str, target: dict | None, connection: GithubConnection | None,
+                                      db: Session) -> dict:
+    """Keep GitHub optional, with a single deadline for pin verification and file reads."""
+    token = None
+    try:
+        async with asyncio.timeout(REPOSITORY_TIMEOUT_SECONDS):
+            if connection:
+                try:
+                    token = decrypt_github_token(connection.encrypted_access_token)
+                except RuntimeError:
+                    connection.connection_status = "unverified"
+                else:
+                    token = await refresh_stale_github_repository_pin(connection, token, db)
+            context = await build_repository_context(
+                url, target, github_token=token,
+                branch=connection.branch if token and connection else None,
+                pinned_commit_sha=connection.commit_sha if token and connection else None,
+            )
+            if connection and not token:
+                context.update(repository_status="UNVERIFIED repository", context_status="UNVERIFIED",
+                               context_error="Reconnect GitHub to restore repository access.")
+            return context
+    except TimeoutError:
+        reason = "Repository evidence timed out. You can retry it separately."
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, httpx.HTTPError):
+        reason = "Repository evidence is unavailable. Check the GitHub connection and repository settings."
+    return {"repository_status": "UNVERIFIED repository", "context_status": "UNVERIFIED",
+            "matching_source_found": False, "context_error": reason}
+
+
 @app.post("/findings/{finding_id}/repository-context")
 async def refresh_finding_repository_context(finding_id: str, request: Request, db: Session = Depends(get_db)):
     finding = db.get(Finding, finding_id)
@@ -395,18 +429,7 @@ async def refresh_finding_repository_context(finding_id: str, request: Request, 
     target_data = {"url": target.url, "in_scope": target.in_scope, "out_of_scope": target.out_of_scope} if target else None
     identity = request_identity(request)
     connection = db.get(GithubConnection, identity["email"])
-    token = None
-    if connection:
-        try:
-            token = decrypt_github_token(connection.encrypted_access_token)
-            token = await refresh_stale_github_repository_pin(connection, token, db)
-        except RuntimeError:
-            connection.connection_status = "unverified"
-    context = await build_repository_context(
-        finding.url, target_data, github_token=token,
-        branch=connection.branch if token and connection else None,
-        pinned_commit_sha=connection.commit_sha if token and connection else None,
-    )
+    context = await optional_repository_context(finding.url, target_data, connection, db)
     finding.repository_status = str(context.get("repository_status") or "UNVERIFIED repository")
     finding.repository_context_status = str(context.get("context_status") or "UNVERIFIED")
     finding.repository_commit = str(context.get("source_commit") or "")
@@ -416,8 +439,6 @@ async def refresh_finding_repository_context(finding_id: str, request: Request, 
         "alert_rule_name": finding.title, "risk": finding.scanner_severity, "affected_url_endpoint": finding.url,
         "evidence": finding.evidence, "description": finding.description,
     })
-    if connection and finding.repository_context_status == "UNVERIFIED":
-        connection.connection_status = "unverified"
     db.commit()
     return finding_payload(finding, db)
 
@@ -1123,7 +1144,15 @@ def list_targets(db: Session = Depends(get_db)):
         current = unique.get(key)
         if current is None or (scan_counts.get(item.id, 0), item.created_at) > (scan_counts.get(current.id, 0), current.created_at):
             unique[key] = item
-    return [target_payload(item) for item in sorted(unique.values(), key=lambda item: item.created_at, reverse=True)]
+    # The workspace initially selects the first record. Keep old reports available
+    # without allowing a newer retired host to displace the approved website.
+    targets = [target_payload(item) for item in sorted(unique.values(), key=lambda item: item.created_at, reverse=True)]
+
+    def approved_target(row: dict) -> bool:
+        root = normalize_host_url(row["url"])
+        return bool(row["authorization_confirmed"] and root and root[0] in row["approved_domains"])
+
+    return sorted(targets, key=approved_target, reverse=True)
 
 @app.get("/scans")
 def list_scans(target_id: str | None = None, db: Session = Depends(get_db)):
@@ -1549,7 +1578,7 @@ async def live_response_headers_for_url(url: str) -> dict:
                     "status_code": response.status_code,
                     "headers": headers,
                 }
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, OSError, ValueError) as exc:
         return {"status": "unavailable", "reason": f"Live response headers could not be fetched ({type(exc).__name__})."}
 
 _VERCEL_DASHBOARD_HEADERS_RE = re.compile(
@@ -1988,46 +2017,33 @@ def _finding_zap_context(finding: Finding) -> dict:
 
 async def _collect_groq_review_context(finding: Finding, request: Request, db: Session,
                                       include_repository: bool = True) -> tuple[dict, dict, dict]:
+    identity = request_identity(request)
+    zap = _finding_zap_context(finding)
+    if not include_repository:
+        return zap, {}, await live_response_headers_for_url(zap["url"])
+
     scan = db.get(Scan, finding.scan_id)
     target = db.get(Target, scan.target_id) if scan else None
     target_data = {"url": target.url, "in_scope": target.in_scope, "out_of_scope": target.out_of_scope} if target else None
-    identity = request_identity(request)
     connection = db.get(GithubConnection, identity["email"])
-    token = None
-    if connection:
-        try:
-            token = decrypt_github_token(connection.encrypted_access_token)
-            token = await refresh_stale_github_repository_pin(connection, token, db)
-        except RuntimeError:
-            connection.connection_status = "unverified"
-    zap = _finding_zap_context(finding)
-    context = await build_repository_context(
-        zap["url"], target_data, github_token=token,
-        branch=connection.branch if token and connection else None,
-        pinned_commit_sha=connection.commit_sha if token and connection else None,
-    ) if include_repository else {}
-    if include_repository and connection and not token:
-        context.update(repository_status="UNVERIFIED repository", context_status="UNVERIFIED",
-                       context_error="Reconnect GitHub to restore repository access.")
-    if include_repository:
-        finding.repository_status = str(context.get("repository_status") or "UNVERIFIED repository")
-        finding.repository_context_status = str(context.get("context_status") or "UNVERIFIED")
-        finding.repository_commit = str(context.get("source_commit") or "")
-        finding.repository_branch = str(context.get("branch") or "")
-        finding.repository_context = repository_context_for_ui(context, zap)
-    if include_repository and connection and context.get("context_status") == "UNVERIFIED":
-        connection.connection_status = "unverified"
+    context = await optional_repository_context(zap["url"], target_data, connection, db)
+    finding.repository_status = str(context.get("repository_status") or "UNVERIFIED repository")
+    finding.repository_context_status = str(context.get("context_status") or "UNVERIFIED")
+    finding.repository_commit = str(context.get("source_commit") or "")
+    finding.repository_branch = str(context.get("branch") or "")
+    finding.repository_context = repository_context_for_ui(context, zap)
     live = await live_response_headers_for_url(zap["url"])
-    if include_repository and scan:
+    if scan:
+        matched = connection is not None and context.get("repository_status") == "Matched"
         scan.configuration = {**(scan.configuration or {}),
                               "repository_context_status": context.get("context_status"),
                               "repository_identity": context.get("repository_identity"),
                               "repository_branch": context.get("branch"),
                               "repository_commit": context.get("source_commit"),
-                              "repository_access_status": "Connected" if token and context.get("repository_status") == "Matched" else "UNVERIFIED repository",
+                              "repository_access_status": "Connected" if matched else "UNVERIFIED repository",
                               "deployment_environment": context.get("deployment_environment"),
                               "target_url": zap["url"], "context_collected_at": context.get("scan_timestamp"),
-                              "repository_github_login": connection.github_login if token and connection else ""}
+                              "repository_github_login": connection.github_login if matched else ""}
     db.commit()
     return zap, context, live
 
@@ -2494,31 +2510,17 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
     target_data = {"url": target.url, "in_scope": target.in_scope, "out_of_scope": target.out_of_scope} if target else None
     identity = request_identity(http_request)
     github_connection = db.get(GithubConnection, identity["email"])
-    github_token = None
-    if github_connection:
-        try:
-            github_token = decrypt_github_token(github_connection.encrypted_access_token)
-        except RuntimeError:
-            github_connection.connection_status = "unverified"
-            db.commit()
-    target_context = await build_repository_context(
-        zap_finding["affected_url_endpoint"], target_data,
-        github_token=github_token,
-        branch=github_connection.branch if github_token and github_connection else None,
-        pinned_commit_sha=github_connection.commit_sha if github_token and github_connection else None,
+    target_context = await optional_repository_context(
+        zap_finding["affected_url_endpoint"], target_data, github_connection, db,
     )
-    if github_connection and not github_token:
-        target_context["repository_status"] = "UNVERIFIED repository"
-        target_context["context_status"] = "UNVERIFIED"
-        target_context["context_error"] = "Reconnect GitHub to restore repository access."
-    if github_connection and target_context.get("context_status") == "UNVERIFIED":
-        github_connection.connection_status = "unverified"
     finding.repository_status = str(target_context.get("repository_status") or "UNVERIFIED repository")
     finding.repository_context_status = str(target_context.get("context_status") or "UNVERIFIED")
     finding.repository_commit = str(target_context.get("source_commit") or "")
     finding.repository_branch = str(target_context.get("branch") or "")
     finding.repository_context = repository_context_for_ui(target_context, zap_finding)
-    if target_context.get("repository_status") == "Matched" and target_context.get("context_status") in {"MATCHED", "PARTIAL"}:
+    matched = (github_connection is not None and target_context.get("repository_status") == "Matched"
+               and target_context.get("context_status") in {"MATCHED", "PARTIAL"})
+    if matched:
         target_context["available_files"] = repository_paths_for_prompt(target_context)
         target_context["live_response"] = await live_response_headers_for_url(zap_finding["affected_url_endpoint"])
     else:
@@ -2529,11 +2531,11 @@ async def analyze_finding(finding_id: str, http_request: Request, request: AiAna
                               "repository_identity": target_context.get("repository_identity"),
                               "repository_branch": target_context.get("branch"),
                               "repository_commit": target_context.get("source_commit"),
-                              "repository_access_status": "Connected" if github_token and target_context.get("repository_status") == "Matched" and target_context.get("context_status") in {"MATCHED", "PARTIAL"} else "UNVERIFIED repository",
+                              "repository_access_status": "Connected" if matched else "UNVERIFIED repository",
                               "deployment_environment": target_context.get("deployment_environment"),
                               "target_url": zap_finding["affected_url_endpoint"],
                               "context_collected_at": target_context.get("scan_timestamp"),
-                              "repository_github_login": github_connection.github_login if github_token and github_connection else ""}
+                              "repository_github_login": github_connection.github_login if matched else ""}
     # Keep full bounded evidence available even if the later model call is rejected.
     db.commit()
     system = (
