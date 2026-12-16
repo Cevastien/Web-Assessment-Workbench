@@ -4,7 +4,6 @@ import base64
 import hashlib
 import hmac
 import ipaddress
-import io
 import json
 import os
 import posixpath
@@ -19,12 +18,13 @@ import httpx
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Body, Request, Response, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, inspect as sa_inspect, select, text
+from sqlalchemy import delete, func, inspect as sa_inspect, literal_column, select, text
 from sqlalchemy.orm import Session
 
 from .database import Base, SessionLocal, engine
 from .models import ActivityEvent, EvidenceArtifact, Finding, GithubConnection, Scan, Target
 from .github_oauth import decrypt_github_token, encrypt_github_token, verify_github_repository, github_identity
+from .assessment_metrics import ai_reviewed, assessment_summary, decision_for, effective_severity, is_solved, report_method
 from .target_repository import (
     approved_domains, build_repository_context, normalize_host_url, repository_config, target_url_matches,
 )
@@ -134,7 +134,10 @@ async def require_login(request: Request, call_next):
         request_origin = request.headers.get("origin", "").rstrip("/")
         if not request_origin or request_origin not in allowed_origins():
             return Response("Request origin was not recognized.", status_code=403, media_type="text/plain")
-    return await call_next(request)
+    response = await call_next(request)
+    if request.method == "GET":
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 class GithubLoginRequest(BaseModel):
     code: str = Field(min_length=8, max_length=2048)
@@ -507,7 +510,7 @@ def initialize_database():
                 raw_description = CASE WHEN raw_description = '' THEN description ELSE raw_description END,
                 evidence_url = CASE WHEN evidence_url = '' THEN url ELSE evidence_url END,
                 status = CASE verification WHEN 'confirmed' THEN 'Confirmed' WHEN 'rejected' THEN 'Rejected' ELSE 'Needs Review' END,
-                severity_override = assessor_severity
+                severity_override = COALESCE(NULLIF(severity_override, ''), assessor_severity)
             WHERE vuln_name = '' OR raw_description = '' OR evidence_url = ''
                OR status = 'Needs Review' OR severity_override IS NULL
         """))
@@ -849,15 +852,22 @@ def _sanitize_repository_guidance(value: object, repository_context: dict, groun
     return text.strip()
 
 
-def finding_payload(finding: Finding, db: Session | None = None) -> dict:
-    ai_result = (finding.ai_analysis or {}).get("result", {})
+def finding_payload(finding: Finding, db: Session | None = None, *, scan_row: dict | None = None,
+                    duplicate_owners: dict | None = None) -> dict:
+    ai_result = finding.ai_analysis.get("result") if isinstance(finding.ai_analysis, dict) else None
+    if not isinstance(ai_result, dict):
+        ai_result = {}
     repository_context = finding.repository_context if isinstance(finding.repository_context, dict) else {}
     ai_analysis = _sanitize_repository_guidance(finding.ai_analysis, repository_context)
     ai_review_sections = _sanitize_repository_guidance(finding.ai_review_sections, repository_context)
     uploader = {}
     repository_identity = ""
     repository_snapshot = {}
-    if db:
+    if scan_row is not None:
+        repository_snapshot = scan_row.get("configuration") or {}
+        repository_identity = str(repository_snapshot.get("repository_identity") or repository_context.get("repository_identity") or "")
+        uploader = {key: scan_row.get(key) or "" for key in ("uploaded_by_email", "uploaded_by_surname")}
+    elif db:
         scan = db.get(Scan, finding.scan_id)
         if scan:
             repository_snapshot = scan.configuration or {}
@@ -875,7 +885,9 @@ def finding_payload(finding: Finding, db: Session | None = None) -> dict:
                 uploaded_by_surname = surname_from_email(uploaded_by_email)
             uploader = {"uploaded_by_email": uploaded_by_email, "uploaded_by_surname": uploaded_by_surname}
     duplicate_uploaders = []
-    if db and finding.duplicate_fingerprint:
+    if duplicate_owners is not None and finding.duplicate_fingerprint:
+        owners = duplicate_owners.get(finding.duplicate_fingerprint, {})
+    elif db and finding.duplicate_fingerprint:
         matches = db.execute(select(Scan.uploaded_by_email, Scan.uploaded_by_surname).join(Finding, Finding.scan_id == Scan.id)
                              .where(Finding.duplicate_fingerprint == finding.duplicate_fingerprint)).all()
         owners = {}
@@ -885,29 +897,35 @@ def finding_payload(finding: Finding, db: Session | None = None) -> dict:
                 key = "unknown:" + str(finding.scan_id)
             if key:
                 owners[key] = surname or "Unknown"
+    else:
+        owners = {}
+    if owners:
         current_key = ((uploader.get("uploaded_by_email") or "").strip().casefold()
                        or (uploader.get("uploaded_by_surname") or "Unknown").strip().casefold())
         duplicate_uploaders = sorted({name for key, name in owners.items() if key != current_key and name})
-    lifecycle = finding.lifecycle_status or "Detected"
-    if finding.retested_at and finding.retest_status == "passed": lifecycle = "Retested"
-    elif finding.fix_implemented_at: lifecycle = "Fix implemented"
-    elif finding.verified_at: lifecycle = "Human reviewed"
-    elif finding.ai_analysis: lifecycle = "Remediation generated"
+    decision = decision_for(finding)
+    reviewed = ai_reviewed(finding)
+    lifecycle = "Detected"
+    if is_solved(finding): lifecycle = "Retested"
+    elif decision == "confirmed" and finding.fix_implemented_at: lifecycle = "Fix implemented"
+    elif decision != "needs_review": lifecycle = "Human reviewed"
+    elif reviewed: lifecycle = "Remediation generated" if finding.ai_analysis or (finding.ai_review_sections or {}).get("fix") else "AI reviewed"
     elif finding.repository_context_status in {"MATCHED", "PARTIAL"}: lifecycle = "Context collected"
-    return {"id": finding.id, "scan_id": finding.scan_id, **uploader, "title": finding.title, "url": finding.url,
+    return {"id": finding.id, "scan_id": finding.scan_id, **uploader, "title": finding.title or finding.vuln_name or "Untitled finding", "url": finding.url or "",
+            "effective_severity": effective_severity(finding), "is_solved": is_solved(finding), "ai_reviewed": reviewed,
             "target_url": finding.target_url, "vuln_name": finding.vuln_name or finding.title,
             "risk_level": finding.risk_level or finding.scanner_severity, "raw_description": finding.raw_description or finding.description,
             "evidence_url": finding.evidence_url or finding.url,
             "ai_explanation": _sanitize_repository_guidance(finding.ai_explanation or ai_result.get("explanation"), repository_context),
             "ai_remediation": _sanitize_repository_guidance(finding.ai_remediation or ai_result.get("remediation"), repository_context),
-            "status": finding.status or {"needs_review": "Needs Review", "confirmed": "Confirmed", "rejected": "Rejected"}.get(finding.verification, finding.verification),
+            "status": {"needs_review": "Needs Review", "confirmed": "Confirmed", "rejected": "Rejected"}[decision],
             "severity_override": finding.severity_override or finding.assessor_severity,
             "category": finding.category, "scanner_severity": finding.scanner_severity,
             "description": finding.description, "remediation": finding.remediation, "evidence": finding.evidence,
             "classification": finding.classification, "scanner_observation": finding.scanner_observation,
             "ai_analysis": ai_analysis,
             "ai_review_sections": ai_review_sections,
-            "verification": finding.verification, "assessor_severity": finding.assessor_severity,
+            "verification": decision, "assessor_severity": finding.assessor_severity,
             "assessor_comment": finding.assessor_comment,
             "verified_at": finding.verified_at.isoformat() if finding.verified_at else None,
             "duplicate_fingerprint": finding.duplicate_fingerprint,
@@ -928,11 +946,10 @@ def finding_payload(finding: Finding, db: Session | None = None) -> dict:
             "retest_notes": finding.retest_notes,
             "created_at": finding.created_at.isoformat() if finding.created_at else None}
 
-def scan_payload(scan: Scan, db: Session) -> dict:
-    findings = db.scalars(select(Finding).where(Finding.scan_id == scan.id)).all()
-    severity_counts: dict[str, int] = {}
-    for finding in findings:
-        severity_counts[finding.risk_level or finding.scanner_severity] = severity_counts.get(finding.risk_level or finding.scanner_severity, 0) + 1
+def scan_payload(scan: Scan, db: Session, *, findings: list[Finding] | None = None) -> dict:
+    if findings is None:
+        findings = db.scalars(select(Finding).where(Finding.scan_id == scan.id)).all()
+    summary = assessment_summary(scan, findings)
     uploaded_by_email = scan.uploaded_by_email
     uploaded_by_surname = scan.uploaded_by_surname
     if not uploaded_by_email:
@@ -946,7 +963,7 @@ def scan_payload(scan: Scan, db: Session) -> dict:
         uploaded_by_surname = surname_from_email(uploaded_by_email)
     return {"id": scan.id, "target_id": scan.target_id, "source": scan.source, "status": scan.status,
             "configuration": scan.configuration, "created_at": scan.created_at.isoformat() if scan.created_at else None,
-            "findings_count": len(findings), "severity_counts": severity_counts,
+            "findings_count": summary["total"], "severity_counts": summary["severity_counts"], "summary": summary,
             "vulnerability_types": sorted({finding.category for finding in findings if finding.category})[:20],
             "uploaded_by_email": uploaded_by_email, "uploaded_by_surname": uploaded_by_surname,
             "pentest_completed_by_email": scan.pentest_completed_by_email,
@@ -1176,6 +1193,57 @@ def list_activity(limit: int = 300, db: Session = Depends(get_db)):
              "details": event.details or {}, "created_at": event.created_at.isoformat() if event.created_at else None}
             for event in events]
 
+def _consistent_read(db: Session) -> None:
+    """Pin all queries for a workspace load or report to the same committed version."""
+    if db.in_transaction():
+        return
+    if db.get_bind().dialect.name == "postgresql":
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    elif db.get_bind().dialect.name == "sqlite":
+        db.execute(text("BEGIN"))
+
+
+def _workspace_revision(db: Session) -> str:
+    # PostgreSQL updates xmin on every written row. Include IDs so deletes are
+    # visible too, without reading the report bodies on every background check.
+    if db.get_bind().dialect.name != "postgresql":
+        return ""  # Local SQLite always returns a fresh snapshot.
+    digest = hashlib.sha256(os.getenv("RENDER_GIT_COMMIT", "").encode())
+    for model in (Target, Scan, Finding, ActivityEvent):
+        digest.update(model.__tablename__.encode())
+        query = select(model.id, literal_column("xmin::text")).order_by(model.id)
+        for row_id, version in db.execute(query):
+            digest.update(f"{row_id}:{version};".encode())
+    return digest.hexdigest()
+
+
+@app.get("/workspace")
+def workspace_snapshot(revision: str = "", db: Session = Depends(get_db)):
+    _consistent_read(db)
+    current = _workspace_revision(db)
+    if current and current == revision:
+        return Response(status_code=204)
+    scans = db.scalars(select(Scan).order_by(Scan.created_at.desc(), Scan.id)).all()
+    rows = db.scalars(select(Finding).order_by(Finding.created_at.desc(), Finding.id)).all()
+    groups = {scan.id: [] for scan in scans}
+    for item in rows:
+        if item.scan_id in groups:
+            groups[item.scan_id].append(item)
+    by_id = {scan.id: scan_payload(scan, db, findings=groups[scan.id]) for scan in scans}
+    owners = {}
+    for item in rows:
+        if item.duplicate_fingerprint and item.scan_id in by_id:
+            scan = by_id[item.scan_id]
+            key = (scan["uploaded_by_email"] or scan["uploaded_by_surname"] or "unknown:" + item.scan_id).strip().casefold()
+            owners.setdefault(item.duplicate_fingerprint, {})[key] = scan["uploaded_by_surname"] or "Unknown"
+    return {
+        "revision": current, "targets": list_targets(db), "scans": list(by_id.values()),
+        "findings": [finding_payload(item, scan_row=by_id[item.scan_id], duplicate_owners=owners)
+                     for item in rows if item.scan_id in by_id],
+        "activities": list_activity(db=db),
+    }
+
+
 @app.post("/activity/visit")
 def log_workspace_visit(request: Request, db: Session = Depends(get_db)):
     identity = request_identity(request)
@@ -1220,7 +1288,7 @@ def complete_pentest(scan_id: str, request: Request, db: Session = Depends(get_d
         raise HTTPException(status_code=404, detail="Assessment report not found.")
     target = db.get(Target, scan.target_id)
     findings = db.scalars(select(Finding).where(Finding.scan_id == scan_id)).all()
-    pending = sum(finding.verification == "needs_review" for finding in findings)
+    pending = sum(decision_for(finding) == "needs_review" for finding in findings)
     if pending:
         raise HTTPException(status_code=409, detail=f"Review or dismiss all findings before completing this pentest. {pending} remain.")
     if not scan.pentest_completed_at:
@@ -2971,21 +3039,16 @@ def verify_finding(finding_id: str, decision: VerificationRequest, request: Requ
         raise HTTPException(status_code=409, detail="Run an AI review and check its evidence and fix guidance before confirming this finding.")
     actor = request_identity(request) if isinstance(request, Request) else {"email": "assessor@example.invalid", "surname": "Assessor"}
     finding.verification = decision.verification
-    # Keep accepting the legacy optional field for older clients. New reviews leave
-    # severity to Groq and use the assessor decision only to confirm/reject evidence.
-    # Severity is assessed by Groq; the human decision records whether the
-    # evidence and proposed fix were verified, never a manual score.
-    finding.assessor_severity = None
+    # Decisions do not change a previously saved severity adjustment.
     finding.assessor_comment = decision.comment
     finding.verified_at = datetime.now(timezone.utc)
     finding.verified_by_email = actor["email"]
     finding.verified_by_surname = actor["surname"]
     finding.status = {"needs_review": "Needs Review", "confirmed": "Confirmed", "rejected": "Rejected"}[decision.verification]
-    finding.severity_override = finding.assessor_severity
     scan = db.get(Scan, finding.scan_id)
     target = db.get(Target, scan.target_id) if scan else None
     record_activity(db, actor, "finding_reviewed", scan=scan, finding=finding, target=target,
-                    details={"decision": decision.verification, "risk": finding.risk_level})
+                    details={"decision": decision.verification, "risk": effective_severity(finding)})
     db.commit()
     return finding_payload(finding, db)
 
@@ -3014,9 +3077,7 @@ def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, reques
     if decision.action == "Confirm" and not (finding.ai_analysis or finding.ai_review_sections):
         raise HTTPException(status_code=409, detail="Run an AI review and check its evidence and fix guidance before confirming this finding.")
     finding.verification = "confirmed" if decision.action == "Confirm" else "rejected"
-    finding.assessor_severity = None
     finding.status = "Confirmed" if decision.action == "Confirm" else "Rejected"
-    finding.severity_override = finding.assessor_severity
     finding.verified_at = datetime.now(timezone.utc)
     actor = request_identity(request) if isinstance(request, Request) else {"email": "assessor@example.invalid", "surname": "Assessor"}
     finding.verified_by_email = actor["email"]
@@ -3024,7 +3085,7 @@ def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, reques
     scan = db.get(Scan, finding.scan_id)
     target = db.get(Target, scan.target_id) if scan else None
     record_activity(db, actor, "finding_reviewed", scan=scan, finding=finding, target=target,
-                    details={"decision": finding.verification, "risk": finding.risk_level})
+                    details={"decision": finding.verification, "risk": effective_severity(finding)})
     db.commit()
     return {"message": "Finding " + finding.verification, "finding": finding_payload(finding, db)}
 
@@ -3120,14 +3181,21 @@ def download_finding_evidence(finding_id: str, artifact_id: str, db: Session = D
     return Response(content=artifact.content, media_type=artifact.content_type,
                     headers={"Content-Disposition": f'attachment; filename="{artifact.filename.replace(chr(34), "")}"', "X-Content-Type-Options": "nosniff"})
 
+def _report_findings(scan_id: str, db: Session) -> list[Finding]:
+    return list(db.scalars(select(Finding).where(Finding.scan_id == scan_id)
+                           .order_by(Finding.created_at, Finding.id)
+                           .execution_options(populate_existing=True)))
+
+
 @app.get("/reports/{scan_id}")
 def assessment_report(scan_id: str, db: Session = Depends(get_db)):
-    scan = db.get(Scan, scan_id)
+    _consistent_read(db)
+    scan = db.get(Scan, scan_id, populate_existing=True)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found.")
-    target = db.get(Target, scan.target_id)
-    findings = db.scalars(select(Finding).where(Finding.scan_id == scan_id).order_by(Finding.created_at)).all()
-    confirmed = [item for item in findings if item.verification == "confirmed"]
+    target = db.get(Target, scan.target_id, populate_existing=True)
+    findings = _report_findings(scan_id, db)
+    confirmed = [item for item in findings if decision_for(item) == "confirmed"]
     def html_ai_steps(title: str, steps: list) -> str:
         if not steps:
             return ""
@@ -3143,11 +3211,12 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
 
     rows_list = []
     for item in confirmed:
-        result = (item.ai_analysis or {}).get("result", {})
+        result = item.ai_analysis.get("result", {}) if isinstance(item.ai_analysis, dict) else {}
         if not isinstance(result, dict):
             result = {}
         rows_list.append(
-            "<article><h2>" + html.escape(item.title) + "</h2><p><b>AI suggested severity:</b> "
+            "<article><h2>" + html.escape(item.title) + "</h2><p><b>Current severity:</b> "
+            + effective_severity(item).capitalize() + " · <b>AI suggested severity:</b> "
             + html.escape(str(result.get("suggested_severity") or "Unavailable")) + " · <b>Evidence assessment:</b> "
             + html.escape(str(result.get("evidence_assessment") or "Unavailable")) + " · <b>ZAP severity:</b> "
             + html.escape(item.scanner_severity) + " · <b>URL:</b> " + html.escape(item.url)
@@ -3162,18 +3231,9 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
     rows = "".join(rows_list)
     in_scope = "".join("<li>" + html.escape(item) + "</li>" for item in target.in_scope)
     out_scope = "".join("<li>" + html.escape(item) + "</li>" for item in target.out_of_scope)
-    mode = scan.configuration.get("mode")
-    if mode in {"recon_passive", "bounded_spider_and_passive_checks"}:
-        method = "OWASP ZAP spider reconnaissance and passive checks ran on the hosted scanner, constrained to the registered ZAP context. No active attack scan was run."
-        limitations = "This report contains crawler results, passive observations, and assessor decisions only. No active scan or independent technical validation was performed. Findings require assessor review."
-    elif mode == "recon_passive_active":
-        method = "OWASP ZAP spider reconnaissance, passive checks, and a controlled active scan constrained to the registered ZAP context and limited to 2 minutes."
-        limitations = "Active scanner requests can affect the tested application. Results require assessor review; this report does not establish exploitability by itself. AI analysis and independent technical validation are separate."
-    else:
-        method = "Legacy OWASP ZAP report import. No scanner run was initiated by this platform for this historical record."
-        limitations = "This historical report includes previously uploaded ZAP observations and assessor decisions only. AI analysis and independent technical validation were not performed by this version."
+    method, limitations = report_method(scan)
     discovered_rows = "".join("<li>" + html.escape(item) + "</li>" for item in (scan.raw_output or {}).get("discovered_endpoints", []))
-    uploader = scan_payload(scan, db)
+    uploader = scan_payload(scan, db, findings=findings)
     uploader_label = uploader.get("uploaded_by_surname") or "Unknown"
     if uploader.get("uploaded_by_email"):
         uploader_label += " (" + uploader["uploaded_by_email"] + ")"
@@ -3198,92 +3258,28 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
         "This result is limited to the recorded scanner output and assessor review.</p></html>"
     )
     from fastapi.responses import HTMLResponse
-    return HTMLResponse(report, headers={"Content-Disposition":"attachment; filename=assessment-" + scan_id + ".html"})
+    return HTMLResponse(report, headers={"Cache-Control": "private, no-store", "Content-Disposition":"attachment; filename=assessment-" + scan_id + ".html"})
 
 @app.get("/reports/{scan_id}/pdf")
 def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db)):
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import letter
-    from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.lib.units import inch
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-    from xml.sax.saxutils import escape
+    from .report_pdf import render_assessment_pdf
 
-    scan = db.get(Scan, scan_id)
+    _consistent_read(db)
+    scan = db.get(Scan, scan_id, populate_existing=True)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found.")
-    target = db.get(Target, scan.target_id)
-    findings = db.scalars(select(Finding).where(Finding.scan_id == scan_id).order_by(Finding.created_at)).all()
-    confirmed = [item for item in findings if item.verification == "confirmed"]
-    uploader = scan_payload(scan, db)
-    styles = getSampleStyleSheet()
-    styles["Title"].textColor = colors.HexColor("#e85002")
-    buffer = io.BytesIO()
-    document = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=0.7*inch, leftMargin=0.7*inch,
-                                 topMargin=0.65*inch, bottomMargin=0.65*inch, title="Security Assessment Report")
-    story = [Paragraph("Security Assessment Report", styles["Title"]), Spacer(1, 12)]
-
-    def add(label: str, value: str):
-        story.append(Paragraph("<b>" + escape(label) + ":</b> " + escape(value or "Not provided"), styles["BodyText"]))
-        story.append(Spacer(1, 6))
-
-    add("Target", target.name + " (" + target.url + ")")
-    add("Application", target.application_description)
-    add("Authorized contact", target.owner_contact)
-    add("Assessment date", scan.created_at.isoformat())
-    uploader_label = uploader.get("uploaded_by_surname") or "Unknown"
-    if uploader.get("uploaded_by_email"):
-        uploader_label += " (" + uploader["uploaded_by_email"] + ")"
-    add("Uploaded by", uploader_label)
-    story.extend([Paragraph("Assessment scope", styles["Heading2"]), Paragraph("In scope", styles["Heading3"])])
-    for url in target.in_scope:
-        story.append(Paragraph("• " + escape(url), styles["BodyText"]))
-    story.append(Paragraph("Out of scope", styles["Heading3"]))
-    for url in target.out_of_scope:
-        story.append(Paragraph("• " + escape(url), styles["BodyText"]))
-    story.extend([Paragraph("Methodology", styles["Heading2"]), Paragraph(
-        ("OWASP ZAP spider reconnaissance and passive checks ran on the hosted scanner. No active attack scan was run. "
-         "Findings below are included only after human confirmation." if scan.configuration.get("mode") == "bounded_spider_and_passive_checks"
-         else "Legacy OWASP ZAP report imported from a local workstation. The platform did not run that historical scan. Findings below are included only after human confirmation."), styles["BodyText"]),
-        Paragraph("Confirmed findings (" + str(len(confirmed)) + ")", styles["Heading2"])])
-    for item in confirmed:
-        story.append(Paragraph(escape(item.title), styles["Heading3"]))
-        result = (item.ai_analysis or {}).get("result", {}) if item.ai_analysis else {}
-        if not isinstance(result, dict):
-            result = {}
-        add("AI suggested severity", str(result.get("suggested_severity") or "Unavailable"))
-        add("Evidence assessment", str(result.get("evidence_assessment") or "Unavailable"))
-        add("Scanner severity", item.scanner_severity)
-        add("Affected URL", item.url)
-        add("Description", item.description)
-        add("Evidence", item.evidence)
-        add("AI explanation", str(result.get("explanation") or item.ai_explanation or "AI analysis unavailable"))
-        add("Remediation summary", str(result.get("remediation") or item.ai_remediation or "No AI recommendation recorded"))
-        for label, key in (("Investigation steps", "investigation_steps"), ("Developer fix steps", "fix_steps"), ("Fix verification steps", "verification_steps")):
-            steps = result.get(key, [])
-            if steps:
-                story.append(Paragraph(escape(label), styles["Heading3"]))
-                for step in steps:
-                    if not isinstance(step, dict):
-                        continue
-                    add("Tool and location", str(step.get("tool") or "Manual review") + " — " + str(step.get("where") or ""))
-                    for action in step.get("steps", []):
-                        story.append(Paragraph("• " + escape(str(action)), styles["BodyText"]))
-                    if step.get("expected_result"):
-                        add("Expected result", str(step["expected_result"]))
-        if result.get("requires_active_test") and result.get("active_test_note"):
-            add("Authorized active test note", str(result["active_test_note"]))
-        add("Assessor notes", item.assessor_comment)
-    if not confirmed:
-        story.append(Paragraph("No findings have been confirmed by an assessor.", styles["BodyText"]))
-    story.extend([Paragraph("Limitations", styles["Heading2"]), Paragraph(
-        "This report reflects uploaded scanner observations and assessor decisions only. AI explanations are advisory; "
-        "they do not establish exploitability or replace human verification.", styles["BodyText"])])
-    document.build(story)
-    from fastapi.responses import Response
-    return Response(buffer.getvalue(), media_type="application/pdf", headers={
-        "Content-Disposition": "attachment; filename=assessment-" + scan_id + ".pdf"
+    target = db.get(Target, scan.target_id, populate_existing=True)
+    findings = _report_findings(scan.id, db)
+    metadata = scan_payload(scan, db, findings=findings)
+    metadata["method"], metadata["limitations"] = report_method(scan)
+    summary = {**metadata["summary"], "generated_at": datetime.now(timezone.utc).isoformat()}
+    rows = [finding_payload(item, scan_row=metadata) for item in findings]
+    pdf = render_assessment_pdf(metadata, target_payload(target) if target else None, rows, summary)
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": "attachment; filename=assessment-" + scan.id + ".pdf",
+        "Cache-Control": "private, no-store",
     })
+
 
 @app.get("/api/reports/generate")
 def generate_report_api(scan_id: str | None = None, db: Session = Depends(get_db)):

@@ -1,6 +1,9 @@
 "use client";
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  effectiveSeverity, hasAnyGroqReview, indexAssessments, isSolved, needsReview, severityOrder, summarizeFindings,
+} from "@/lib/assessment-stats";
 import { Logo } from "./components/Logo";
 import { GridBackground } from "./components/GridBackground";
 import { Button } from "./components/ui/button";
@@ -52,7 +55,7 @@ const severityChipClass = (severity: string) => {
 const displaySeverityLabel = (severity: string) => severity.toLowerCase() === "info" ? "Informational" : severity.charAt(0).toUpperCase() + severity.slice(1);
 
 async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
-  const response = await fetch(input, { ...init, credentials: "same-origin" });
+  const response = await fetch(input, { ...init, credentials: "same-origin", cache: init.cache ?? "no-store" });
   if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("assessment-session-expired"));
   return response;
 }
@@ -106,6 +109,9 @@ type Finding = {
   url: string;
   category: string;
   scanner_severity: string;
+  effective_severity?: string;
+  is_solved?: boolean;
+  ai_reviewed?: boolean;
   risk_level?: string;
   description: string;
   remediation: string;
@@ -238,7 +244,6 @@ type ActivityEvent = {
   target_name: string; target_url: string; details: Record<string, unknown>; created_at: string | null;
 };
 type DemoState = { targets: RegisteredTarget[]; findings: Finding[]; scans: Scan[] };
-type AssessmentStatus = "Processing" | "Needs Review" | "Completed" | "Failed";
 
 function loadDemoState(): DemoState {
   try {
@@ -282,10 +287,6 @@ async function readApiJson(response: Response) {
     throw new Error(`HTTP ${response.status}: ${body || "The backend returned a non-JSON response."}`);
   }
   return response.json();
-}
-
-function severityRank(value: string) {
-  return value.toLowerCase() === "critical" || value.toLowerCase() === "high";
 }
 
 function vulnerabilityKey(value: string) {
@@ -647,16 +648,32 @@ export default function Home() {
       setScans(state.scans);
       return;
     }
+    const snapshotResponse = await apiFetch(`${API}/workspace`, { cache: "no-store" });
+    if (snapshotResponse.ok) {
+      if (snapshotResponse.status === 204) return;
+      const snapshot = await readApiJson(snapshotResponse) as {
+        targets?: RegisteredTarget[];
+        scans?: Scan[];
+        findings?: Finding[];
+        activities?: ActivityEvent[];
+      };
+      const targetRows = snapshot.targets ?? [];
+      setTargets(targetRows);
+      setRegistered((current) => current ? targetRows.find((row) => row.id === current.id) ?? current : targetRows[0] ?? null);
+      setScans(snapshot.scans ?? []);
+      setFindings(snapshot.findings ?? []);
+      setActivities(snapshot.activities ?? []);
+      return;
+    }
     const [targetResponse, scanResponse, findingResponse, activityResponse] = await Promise.all([
       apiFetch(`${API}/targets`),
       apiFetch(`${API}/scans`),
       apiFetch(`${API}/findings`),
       apiFetch(`${API}/activity`).catch(() => null),
     ]);
+    if (!targetResponse.ok || !scanResponse.ok || !findingResponse.ok) throw new Error("Workspace data could not be loaded.");
     const [targetRows, scanRows, findingRows, activityRows] = await Promise.all([
-      targetResponse.ok ? readApiJson(targetResponse) : [],
-      scanResponse.ok ? readApiJson(scanResponse) : [],
-      findingResponse.ok ? readApiJson(findingResponse) : [],
+      readApiJson(targetResponse), readApiJson(scanResponse), readApiJson(findingResponse),
       activityResponse?.ok ? readApiJson(activityResponse) : [],
     ]);
     setTargets(targetRows as RegisteredTarget[]);
@@ -698,6 +715,21 @@ export default function Home() {
   }, [authenticated]);
 
   useEffect(() => {
+    if (!authenticated || DEMO_MODE) return;
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") void loadWorkspace().catch(() => undefined);
+    };
+    const timer = window.setInterval(refresh, 15000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [authenticated]);
+
+  useEffect(() => {
     if (!authenticated) return;
     void loadWorkspace().catch(() => {
       setNoticeError(true);
@@ -708,10 +740,7 @@ export default function Home() {
   useEffect(() => {
     if (!authenticated || DEMO_MODE || !scans.some((scan) => scan.status === "running")) return;
     const timer = setInterval(() => {
-      void Promise.all([apiFetch(`${API}/scans`), apiFetch(`${API}/findings`)]).then(async ([scanResponse, findingResponse]) => {
-        if (scanResponse.ok) setScans((await readApiJson(scanResponse)) as Scan[]);
-        if (findingResponse.ok) setFindings((await readApiJson(findingResponse)) as Finding[]);
-      }).catch(() => undefined);
+      void loadWorkspace().catch(() => undefined);
     }, 3000);
     return () => clearInterval(timer);
   }, [authenticated, scans]);
@@ -1236,7 +1265,6 @@ export default function Home() {
     if (filter.startsWith("legacy:")) return !email && surname === filter.slice("legacy:".length);
     return email === filter;
   };
-  const uploaderFilterValue = (scan: Scan) => uploaderEmail(scan) || (uploaderName(scan) === "Unknown" ? "unknown" : `legacy:${uploaderName(scan).toLowerCase()}`);
   const visibleScans = scans.filter((scan) => matchesUploader(scan, uploaderFilter));
   const matchesActivityUploader = (event: ActivityEvent) => uploaderFilter === "all"
     || (uploaderFilter === "mine" ? Boolean(userEmail) && event.user_email.toLowerCase() === userEmail : uploaderFilter.startsWith("legacy:") ? event.user_surname.toLowerCase() === uploaderFilter.slice("legacy:".length) : event.user_email.toLowerCase() === uploaderFilter);
@@ -1248,40 +1276,14 @@ export default function Home() {
   const uploaderFilterControl = (value: string, onChange: (value: string) => void, label = "Uploaded by") => <label className="uploader-filter"><span className="uploader-filter-label">{label}</span><select className="uploader-select" aria-label={`${label} filter`} value={value} onChange={(event) => onChange(event.target.value)}><option value="all">All uploaders</option><option value="mine">My uploads</option>{uploaderMembers.map(([key, surname]) => <option key={key} value={key}>{surname}{key.startsWith("legacy:") ? " · historical record" : ` · ${key}`}</option>)}{scans.some((scan) => !uploaderEmail(scan) && uploaderName(scan) === "Unknown") && <option value="unknown">Unknown · uploader not recorded</option>}</select></label>;
   const deleteConfirmationName = deleteAuditTarget ? targetFor(deleteAuditTarget)?.name ?? deleteAuditTarget.source : "";
   const canClearAudit = clearAuditConfirmText.trim().toLocaleLowerCase() === deleteConfirmationName.trim().toLocaleLowerCase();
-  const findingsFor = (scanId: string) => findings.filter((item) => item.scan_id === scanId);
-  const statsFor = (scan: Scan) => {
-    const rows = findingsFor(scan.id);
-    const needsReview = rows.filter((item) => item.verification === "needs_review").length;
-    const analyzed = rows.filter((item) => Boolean(item.ai_analysis)).length;
-    const criticalHigh = rows.filter((item) => severityRank(item.ai_analysis?.result.suggested_severity ?? item.scanner_severity)).length;
-    let status: AssessmentStatus;
-    if (scan.status === "running") status = "Processing";
-    else if (scan.status === "failed") status = "Failed";
-    else if (needsReview > 0) status = "Needs Review";
-    else status = "Completed";
-    const aiStatus = rows.length === 0
-      ? "No findings"
-      : analyzed === rows.length
-        ? "Complete"
-        : analyzed > 0
-          ? `${analyzed} / ${rows.length} analyzed`
-          : aiError
-            ? "Unavailable"
-            : "Pending";
-    return { rows, needsReview, analyzed, criticalHigh, status, aiStatus };
-  };
-
-  const assessmentCounts = {
-    all: scans.length,
-    processing: scans.filter((scan) => statsFor(scan).status === "Processing").length,
-    needsReview: scans.filter((scan) => statsFor(scan).status === "Needs Review").length,
-    completed: scans.filter((scan) => statsFor(scan).status === "Completed").length,
-    failed: scans.filter((scan) => statsFor(scan).status === "Failed").length,
-  };
-  const findingsToReview = findings.filter((item) => item.verification === "needs_review").length;
+  const scanById = useMemo(() => new Map(scans.map((scan) => [scan.id, scan])), [scans]);
+  const assessments = useMemo(() => indexAssessments(scans, findings), [scans, findings]);
+  const findingsFor = (scanId: string) => assessments.get(scanId)?.rows ?? [];
+  const findingsToReview = findings.filter(needsReview).length;
+  const activityStats = summarizeFindings(visibleScans.flatMap((scan) => findingsFor(scan.id)));
   const candidateGroups = new Map<string, { key: string; ownerKey: string; ownerEmail: string; ownerSurname: string; title: string; fingerprint: string; instances: { finding: Finding; scan: Scan }[] }>();
   findings.forEach((finding) => {
-    const scan = scans.find((row) => row.id === finding.scan_id);
+    const scan = scanById.get(finding.scan_id);
     if (!scan) return;
     const ownerEmail = (scan.uploaded_by_email || finding.uploaded_by_email || "").toLowerCase();
     const ownerSurname = scan.uploaded_by_surname || finding.uploaded_by_surname || "Unknown";
@@ -1295,7 +1297,7 @@ export default function Home() {
   const presentationCandidates = [...candidateGroups.values()].map((candidate) => ({
     ...candidate,
     confirmedInstances: candidate.instances.filter(({ finding }) => finding.verification === "confirmed"),
-    openInstances: candidate.instances.filter(({ finding }) => finding.verification === "needs_review"),
+    openInstances: candidate.instances.filter(({ finding }) => needsReview(finding)),
   }));
   const selectionEvents = [...activities].filter((event) => event.action === "final_presentation_selected" || event.action === "final_presentation_deselected").sort((a, b) => Date.parse(a.created_at ?? "") - Date.parse(b.created_at ?? ""));
   const latestPresentationSelection = new Map<string, boolean>();
@@ -1358,23 +1360,22 @@ export default function Home() {
   const visiblePresentationCandidates = presentationCandidates.filter((candidate) => candidate.instances.some(({ scan }) => matchesUploader(scan, uploaderFilter)));
   const totalAssessmentEffort = [...effortByFinding.values()].reduce((total, seconds) => total + seconds, 0);
   const trackedMembers = new Set(presentationCandidates.filter((candidate) => !candidate.ownerKey.startsWith("unknown:")).map((candidate) => candidate.ownerKey)).size;
-  const filteredAssessments = scans.filter((scan) => {
-    const stats = statsFor(scan);
-    const query = assessmentSearch.trim().toLowerCase();
-    const targetInfo = targetFor(scan);
-    const searchable = `${targetInfo?.name ?? ""} ${targetInfo?.url ?? ""} ${scan.source}`.toLowerCase();
-    return matchesUploader(scan, uploaderFilter) && (assessmentFilter === "All" || stats.status === assessmentFilter) && (!query || searchable.includes(query));
-  });
-  const filteredReports = scans.filter((scan) => {
-    const query = reportSearch.trim().toLowerCase();
+  const assessmentQuery = assessmentSearch.trim().toLowerCase();
+  const matchingAssessments = visibleScans.filter((scan) => {
     const info = targetFor(scan);
-    return matchesUploader(scan, uploaderFilter) && (!query || `${info?.name ?? ""} ${info?.url ?? ""} ${scan.source} ${uploaderName(scan)} ${uploaderEmail(scan)}`.toLowerCase().includes(query));
+    const searchable = `${info?.name ?? ""} ${info?.url ?? ""} ${scan.source}`.toLowerCase();
+    return searchable.includes(assessmentQuery);
   });
+  const overviewStats = summarizeFindings(matchingAssessments.flatMap((scan) => findingsFor(scan.id)));
+  const assessmentCounts = { All: matchingAssessments.length, Processing: 0, "Needs Review": 0, Completed: 0, Failed: 0 };
+  for (const scan of matchingAssessments) assessmentCounts[assessments.get(scan.id)!.status]++;
+  const filteredAssessments = matchingAssessments.filter((scan) =>
+    assessmentFilter === "All" || assessments.get(scan.id)?.status === assessmentFilter);
 
   const filteredFindings = findings.filter((item) => {
     const query = findingSearch.trim().toLowerCase();
     const searchable = `${item.title} ${item.category} ${item.url} ${item.description}`.toLowerCase();
-    const sourceScan = scans.find((scan) => scan.id === item.scan_id);
+    const sourceScan = scanById.get(item.scan_id);
     const issueOwnerEmail = (item.uploaded_by_email || (sourceScan ? uploaderEmail(sourceScan) : "")).toLowerCase();
     const issueOwnerSurname = (item.uploaded_by_surname || (sourceScan ? uploaderName(sourceScan) : "Unknown")).toLowerCase();
     const matchesIssueUploader = issueUploaderFilter === "all"
@@ -1382,10 +1383,11 @@ export default function Home() {
     return matchesIssueUploader && (!findingPathFilter || endpointPath(item.url) === findingPathFilter)
       && (!findingScanFilter || item.scan_id === findingScanFilter)
       && (!query || searchable.includes(query))
-      && (findingSeverityFilter === "Any risk level" || (item.severity_override || item.ai_analysis?.result?.suggested_severity || item.scanner_severity).toLowerCase() === findingSeverityFilter.toLowerCase())
-      && (findingReviewFilter === "Any status" || item.verification === findingReviewFilter);
+      && (findingSeverityFilter === "Any risk level" || effectiveSeverity(item) === findingSeverityFilter.toLowerCase())
+      && (findingReviewFilter === "Any status" || (findingReviewFilter === "solved" ? isSolved(item)
+        : findingReviewFilter === "needs_review" ? needsReview(item) : item.verification === findingReviewFilter));
   });
-  const openFindingsForFilter = filteredFindings.filter((item) => item.verification === "needs_review");
+  const openFindingsForFilter = filteredFindings.filter(needsReview);
   const sharedOpenFindingsCount = openFindingsForFilter.filter((item) => workloadMatchesForFinding(item).length > 0).length;
   const uniqueOpenFindings = openFindingsForFilter.filter((item) => workloadMatchesForFinding(item).length === 0);
   const rankableFindings = uniqueOpenFindings.slice(0, 50);
@@ -1426,10 +1428,11 @@ export default function Home() {
   const selectedFinding = findings.find((item) => item.id === selectedFindingId);
   const autoFixFinding = findings.find((item) => item.id === autoFixFindingId);
   const repositoryEvidenceFinding = findings.find((item) => item.id === repositoryEvidenceModalId);
-  const solvedFindings = findings.filter((item) => item.retest_status === "passed").length;
+  const openedFindingLink = useRef("");
   useEffect(() => {
     const requestedFinding = new URLSearchParams(window.location.search).get("finding");
-    if (requestedFinding && findings.some((item) => item.id === requestedFinding)) {
+    if (requestedFinding && openedFindingLink.current !== requestedFinding && findings.some((item) => item.id === requestedFinding)) {
+      openedFindingLink.current = requestedFinding;
       setSection("Vulnerability Findings");
       setSelectedFindingId(requestedFinding);
     }
@@ -1437,33 +1440,36 @@ export default function Home() {
   const selectedAssessmentTarget = targets.find((item) => item.id === assessmentTargetId)
     ?? (registered?.id === assessmentTargetId ? registered : null);
   const processingPercent = processingPhase === "upload" ? 35 : processingPhase === "analysis" ? 78 : 100;
-  const processingFindings = findings.filter((item) => item.scan_id === processingScanId);
-  const reportSeverities = ["Critical", "High", "Medium", "Low", "Informational"];
-  const reportSeverityCounts = Object.fromEntries(reportSeverities.map((severity) => [severity, processingFindings.filter((item) => {
-    const scannerLabel = item.scanner_severity.toLowerCase();
-    return severity === "Informational" ? scannerLabel === "info" || scannerLabel === "informational" : scannerLabel === severity.toLowerCase();
-  }).length])) as Record<string, number>;
+  const processingFindings = findingsFor(processingScanId);
+  const reportDecisionSummary = summarizeFindings(processingFindings);
+  const reportValidatedSummary = summarizeFindings(processingFindings.filter((item) => item.verification === "confirmed"));
+  const reportSeverityCounts = reportValidatedSummary.severity;
+  const reportSeverities = severityOrder.filter((level) => level !== "unknown" || reportSeverityCounts.unknown > 0);
   const reportMaxSeverityCount = Math.max(1, ...Object.values(reportSeverityCounts));
-  const aiReviewedReportFindings = processingFindings.filter((item) => Boolean(item.ai_analysis?.result));
-  const hasAnyGroqReview = (item: Finding) => Boolean(item.ai_analysis?.result || Object.values(item.ai_review_sections || {}).some((result) => result?.summary));
-  const aiAnalyzedFindings = findings.filter(hasAnyGroqReview);
-  const aiPendingFindings = findings.filter((item) => !hasAnyGroqReview(item));
+  const aiReviewedReportFindings = processingFindings.filter(hasAnyGroqReview);
   const aiReviewQueue = [...findings].sort((a, b) => Number(hasAnyGroqReview(b)) - Number(hasAnyGroqReview(a)));
   const aiReviewQuery = aiReviewSearch.trim().toLowerCase();
   const filteredAiReviewQueue = aiReviewQueue.filter((item) => {
-    const scan = scans.find((row) => row.id === item.scan_id);
+    const scan = scanById.get(item.scan_id);
     const email = (item.uploaded_by_email || (scan ? uploaderEmail(scan) : "")).toLowerCase();
     const surname = (item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown")).toLowerCase();
     const matchesUploader = aiReviewUploaderFilter === "all"
       || (aiReviewUploaderFilter === "mine" ? Boolean(userEmail && email === userEmail.toLowerCase()) || (!email && Boolean(userSurname) && surname === userSurname.toLowerCase()) : aiReviewUploaderFilter === "unknown" ? !email && surname === "unknown" : aiReviewUploaderFilter.startsWith("legacy:") ? !email && surname === aiReviewUploaderFilter.slice("legacy:".length).toLowerCase() : email === aiReviewUploaderFilter.toLowerCase());
-    const searchable = `${item.title} ${item.category} ${item.url} ${email} ${surname} ${item.ai_analysis?.result?.explanation ?? ""}`.toLowerCase();
+    const searchable = `${item.title} ${item.category} ${item.url} ${email} ${surname} ${reviewSummary(item)}`.toLowerCase();
     return matchesUploader && (!aiReviewQuery || searchable.includes(aiReviewQuery));
   });
   const aiReviewPageCount = Math.max(1, Math.ceil(filteredAiReviewQueue.length / aiReviewPageSize));
   const currentAiReviewPage = Math.min(aiReviewPage, aiReviewPageCount);
   const paginatedAiReviewQueue = filteredAiReviewQueue.slice((currentAiReviewPage - 1) * aiReviewPageSize, currentAiReviewPage * aiReviewPageSize);
-  const aiRiskOrder: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, informational: 4, info: 4 };
-  const aiHighlightFinding = [...aiReviewedReportFindings].sort((a, b) => (aiRiskOrder[a.ai_analysis?.result.suggested_severity.toLowerCase() ?? ""] ?? 5) - (aiRiskOrder[b.ai_analysis?.result.suggested_severity.toLowerCase() ?? ""] ?? 5))[0];
+  const aiStats = summarizeFindings(filteredAiReviewQueue);
+  const aiHighlightFinding = aiReviewedReportFindings.sort((a, b) =>
+    severityOrder.indexOf(effectiveSeverity(a)) - severityOrder.indexOf(effectiveSeverity(b)))[0];
+
+  function reviewSummary(item: Finding) {
+    return item.ai_review_sections?.explain?.summary || item.ai_review_sections?.check?.summary ||
+      item.ai_review_sections?.fix?.summary || item.ai_analysis?.result?.explanation || "";
+  }
+
   const titles: Record<string, string> = {
     Dashboard: "Overview",
     "New Assessment": "Upload ZAP report",
@@ -1500,15 +1506,15 @@ export default function Home() {
           <thead><tr><th scope="col">Website</th><th scope="col">Uploaded by</th><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Findings</th>{!compact && <><th scope="col">High risk</th><th scope="col">AI</th><th scope="col">Review</th></>}<th scope="col">Actions</th></tr></thead>
           <tbody>{rows.map((scan) => {
             const info = targetFor(scan);
-            const summary = statsFor(scan);
+            const summary = assessments.get(scan.id)!;
             return <tr key={scan.id}>
               <td><b>{info?.name ?? "Registered target"}</b><small>{info?.url ? new URL(info.url).hostname : scan.source}</small></td>
               <td><b>{uploaderName(scan)}</b><small>{uploaderContact(scan)}</small></td>
               <td>{new Date(scan.created_at).toLocaleDateString()}</td>
               <td><span className={`pill ${summary.status.toLowerCase().replaceAll(" ", "-")}`}><i />{summary.status}</span></td>
-              <td>{scan.findings_count}</td>
-              {!compact && <><td>{summary.criticalHigh}</td><td><span className={`ai-state ${summary.aiStatus === "Complete" ? "complete" : summary.aiStatus === "Unavailable" ? "unavailable" : ""}`}>{summary.aiStatus}</span></td><td>{summary.needsReview ? `${summary.needsReview} need review` : "Reviewed"}</td></>}
-              <td><div className="row-actions"><button className="table-action" onClick={() => { setFindingPage(1); setFindingScanFilter(scan.id); setFindingPathFilter(""); setIssueUploaderFilter(uploaderFilterValue(scan)); setSection("Vulnerability Findings"); }}>Findings</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">PDF</a><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></div></td>
+              <td>{summary.total}</td>
+              {!compact && <><td>{summary.criticalHigh}</td><td><span className={`ai-state ${summary.aiStatus === "Complete" ? "complete" : summary.aiStatus === "Unavailable" ? "unavailable" : ""}`}>{summary.aiStatus}</span></td><td>{!summary.total ? "No findings" : summary.needsReview ? `${summary.needsReview} need review` : "Reviewed"}</td></>}
+              <td><div className="row-actions"><button className="table-action" onClick={() => openReportFindings(scan.id)}>Findings</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">PDF</a><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></div></td>
             </tr>;
           })}</tbody>
         </table>
@@ -1521,11 +1527,8 @@ export default function Home() {
     const scan = scans.find((candidate) => candidate.id === item.scan_id);
     const context = item.repository_context;
     // The detail header reflects ZAP/assessor severity; saved AI severity stays hidden until Groq is requested.
-    const severityValue = (item.severity_override || item.scanner_severity || '').toLowerCase();
-    const severity: FindingDetailModel['severity'] = ['critical', 'high', 'medium', 'low'].includes(severityValue)
-      ? severityValue as FindingDetailModel['severity']
-      : 'informational';
-    const backendStatus: FindingDetailModel['status'] = item.verification === 'confirmed'
+    const severity = effectiveSeverity(item);
+    const backendStatus: FindingDetailModel['status'] = isSolved(item) ? 'solved' : item.verification === 'confirmed'
       ? 'confirmed'
       : item.verification === 'rejected' ? 'false_positive' : 'to_review';
     const repositoryName = context?.repository_identity || item.repository_identity || githubConnection.repository_identity || findingTargetForFinding(scan)?.repository_identity;
@@ -1596,11 +1599,15 @@ export default function Home() {
     return scan ? targetFor(scan) : null;
   }
 
-  function openFindingReview(item: Finding) {
+  function openReportFindings(scanId: string, findingId = "") {
     setFindingPage(1);
-    setFindingScanFilter(item.scan_id);
+    setFindingScanFilter(scanId);
     setFindingPathFilter("");
-    setSelectedFindingId(item.id);
+    setIssueUploaderFilter("all");
+    setFindingSearch("");
+    setFindingSeverityFilter("Any risk level");
+    setFindingReviewFilter("Any status");
+    setSelectedFindingId(findingId);
     setSection("Vulnerability Findings");
   }
 
@@ -1652,21 +1659,21 @@ export default function Home() {
 
         {section === "Dashboard" && <>
           <div className="stat-grid dashboard-stats">
-            <article className="stat"><div>REPORTS <IconListDetails size={17} /></div><strong>{assessmentCounts.all}</strong></article>
-            <article className="stat"><div>TO REVIEW <IconAlertTriangle size={17} /></div><strong>{findingsToReview}</strong></article>
-            <article className="stat"><div>SOLVED <IconCircleCheck size={17} /></div><strong>{solvedFindings}</strong></article>
+            <article className="stat"><div>REPORTS <IconListDetails size={17} /></div><strong>{assessmentCounts.All}</strong></article>
+            <article className="stat"><div>TO REVIEW <IconAlertTriangle size={17} /></div><strong>{overviewStats.needsReview}</strong></article>
+            <article className="stat"><div>SOLVED <IconCircleCheck size={17} /></div><strong>{overviewStats.solved}</strong></article>
           </div>
           <div className="sectionrow assessment-toolbar"><div><h2>Recent reports</h2></div><button className="textbutton" onClick={() => setSection("Assessments")}>See all <IconChevronRight size={15} /></button></div>
-          <div className="table-tools"><InputGroup className="table-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search websites or reports" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search websites or reports" /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}<span className="result-count">{filteredAssessments.length} reports</span></div>
-          {assessmentTable(filteredAssessments, true)}
+          <div className="table-tools"><InputGroup className="table-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search websites or reports" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search websites or reports" /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}<span className="result-count">{matchingAssessments.length} reports</span></div>
+          {assessmentTable(matchingAssessments, true)}
         </>}
 
         {section === "Pentest activity" && <>
           <div className="stat-grid dashboard-stats activity-stats">
-            <article className="stat"><div>SEVERITY MIX <IconAlertTriangle size={17} /></div><strong className="severity-mix-stat">{["Critical", "High", "Medium", "Low"].map((severity) => <span key={severity} className={`severity-mix-item ${severity.toLowerCase()}`}>{severity[0]} {findings.filter((item) => (item.ai_analysis?.result?.suggested_severity ?? item.risk_level ?? item.scanner_severity).toLowerCase() === severity.toLowerCase()).length}</span>)}</strong></article>
-            <article className="stat"><div>NEW <IconListDetails size={17} /></div><strong>{findings.filter((item) => !item.ai_analysis && item.verification === "needs_review").length}</strong></article>
-            <article className="stat"><div>NEEDS REVIEW <IconUsers size={17} /></div><strong>{findings.filter((item) => item.verification === "needs_review").length}</strong></article>
-            <article className="stat"><div>VERIFIED / SOLVED <IconCircleCheck size={17} /></div><strong>{findings.filter((item) => item.verification === "confirmed" || item.retest_status === "passed").length}</strong></article>
+            <article className="stat"><div>SEVERITY MIX <IconAlertTriangle size={17} /></div><strong className="severity-mix-stat">{severityOrder.filter((severity) => severity !== "unknown" || activityStats.severity.unknown > 0).map((severity) => <span key={severity} title={displaySeverityLabel(severity)} className={`severity-mix-item ${severity}`}>{severity[0].toUpperCase()} {activityStats.severity[severity]}</span>)}</strong></article>
+            <article className="stat"><div>NEW <IconListDetails size={17} /></div><strong>{activityStats.needsReview - activityStats.awaitingDecision}</strong></article>
+            <article className="stat"><div>NEEDS REVIEW <IconUsers size={17} /></div><strong>{activityStats.needsReview}</strong></article>
+            <article className="stat"><div>VERIFIED / SOLVED <IconCircleCheck size={17} /></div><strong>{activityStats.confirmed}</strong></article>
           </div>
           <section className="panel activity-intro"><div className="eyebrow">TEAM PENTEST ACTIVITY</div><h2>Compare, track, and choose</h2><p>Start the work timer when you begin assessing a finding; stop it when you pause. Confirm findings in Findings, then select up to two types per uploader for the presentation.</p></section>
           {currentEffortTimer && <div className="active-effort-banner"><span><b>Work timer running:</b> {currentEffortTimer.finding_title}</span><button className="secondary" disabled={activityActionBusy !== ""} onClick={() => currentEffortTimer.finding_id && void setEffortTimer(currentEffortTimer.finding_id, "stop")}>Stop work timer</button></div>}
@@ -1692,7 +1699,7 @@ export default function Home() {
             const repositoryEvidence = firstInstance.finding.repository_context_status === "MATCHED" ? "Found" : firstInstance.finding.repository_context_status === "PARTIAL" ? "Partial" : "UNVERIFIED";
             return <article className="panel evidence-row vulnerability-activity-card" key={candidate.key}>
               <div className="evidence-main"><div><h3>{candidate.title}</h3><p>{target?.name === "Contnental" ? "Contnental Fitness Gym" : target?.name ?? "Assessment"} · {reportCount} report{reportCount === 1 ? "" : "s"}</p></div><span className={`decision ${confirmed ? "confirmed" : candidate.openInstances.length ? "needs_review" : "rejected"}`}>{firstInstance.finding.lifecycle_status ?? (confirmed ? "Human reviewed" : "Detected")}</span></div>
-              <div className="activity-vulnerability-tags"><span className={severityChipClass(aiResult?.suggested_severity ?? firstInstance.finding.risk_level ?? firstInstance.finding.scanner_severity)}>{displaySeverityLabel(aiResult?.suggested_severity ?? firstInstance.finding.risk_level ?? firstInstance.finding.scanner_severity)}</span><span className="activity-type">{firstInstance.finding.security_category ?? firstInstance.finding.category}</span><span className={`decision ${firstInstance.finding.repository_status === "Matched" ? "confirmed" : "needs_review"}`}>{firstInstance.finding.repository_status ?? "UNVERIFIED repository"}</span><span className={`decision ${repositoryEvidence === "Found" ? "confirmed" : "needs_review"}`}>Repo evidence: {repositoryEvidence}</span>{duplicateUploaders.length > 0 && <span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Also in {duplicateUploaders.map((uploader) => uploader.surname).join(", ")}</span>}</div>
+              <div className="activity-vulnerability-tags"><span className={severityChipClass(effectiveSeverity(firstInstance.finding))}>{displaySeverityLabel(effectiveSeverity(firstInstance.finding))}</span><span className="activity-type">{firstInstance.finding.security_category ?? firstInstance.finding.category}</span><span className={`decision ${firstInstance.finding.repository_status === "Matched" ? "confirmed" : "needs_review"}`}>{firstInstance.finding.repository_status ?? "UNVERIFIED repository"}</span><span className={`decision ${repositoryEvidence === "Found" ? "confirmed" : "needs_review"}`}>Repo evidence: {repositoryEvidence}</span>{duplicateUploaders.length > 0 && <span className="finding-duplicate-badge"><IconAlertTriangle size={12} />Also in {duplicateUploaders.map((uploader) => uploader.surname).join(", ")}</span>}</div>
               {aiResult?.reasoning && <p className="activity-risk-context">{aiResult.reasoning}</p>}
               <div className="vulnerability-activity-metrics"><div><b>UPLOADED BY</b><span>{candidate.ownerSurname}</span></div><div><b>HUMAN DIFFICULTY</b><span className={`difficulty-tag ${difficulty === "UNVERIFIED" ? "" : `difficulty-${difficulty.toLowerCase()}`}`}>{difficulty}</span></div><div><b>ESTIMATED / LOGGED</b><span>{estimateMinutes == null ? "UNVERIFIED" : `${estimateMinutes} min`} / {formatEffort(effortSeconds)}{timerActive && <i className="timer-live"> · running</i>}</span></div><div><b>FINDINGS / WORKFLOW</b><span>{candidate.instances.length} · {firstInstance.finding.lifecycle_status ?? "Detected"}</span></div></div>
               {firstInstance.finding.repository_commit && <p className="activity-repo-commit">contnental-gym · {firstInstance.finding.repository_branch || "main"} · {firstInstance.finding.repository_commit.slice(0, 12)}</p>}
@@ -1701,26 +1708,33 @@ export default function Home() {
             </article>;
           })}</div> : <section className="panel empty-state"><div className="empty-icon"><IconClipboardList /></div><h2>No vulnerability findings</h2><p>Import a ZAP JSON report to compare the team’s findings.</p><button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Import a report</button></section>}
           <div className="sectionrow activity-history-heading"><div><h2>Uploaded reports</h2><p>Who uploaded each ZAP report and how many findings it contains.</p></div><span className="result-count">{visibleScans.length} reports</span></div>
-          {visibleScans.length ? <div className="table-scroll"><table className="data-table activity-table"><caption className="sr-only">Pentest uploads, vulnerability types, and completion status</caption><thead><tr><th>Target</th><th>Uploaded by</th><th>Uploaded</th><th>Vulnerability types</th><th>Review progress</th><th>Completion</th></tr></thead><tbody>{visibleScans.map((scan) => { const info = targetFor(scan); const rows = findingsFor(scan.id); const reviewed = rows.filter((item) => item.verification !== "needs_review").length; const types = [...new Set(rows.map((item) => item.category).filter(Boolean))]; return <tr key={scan.id}><td><b>{info?.name === "Contnental" ? "Contnental Fitness Gym" : info?.name ?? "Assessment"}</b><small>{info?.url ? new URL(info.url).hostname : scan.source}</small></td><td><b>{scan.uploaded_by_surname || "Unknown"}</b><small>{scan.uploaded_by_email || "Uploader not recorded"}</small></td><td>{new Date(scan.created_at).toLocaleString()}</td><td><div className="activity-chips">{types.length ? types.slice(0, 5).map((type) => <span className="activity-type" key={type}>{type}</span>) : <span className="muted">No findings</span>}{types.length > 5 && <span className="activity-type">+{types.length - 5}</span>}</div></td><td>{reviewed} / {rows.length} reviewed</td><td>{scan.pentest_completed_at ? <><span className="pill completed"><i />Completed</span><small>by {scan.pentest_completed_by_surname || "Unknown"} · {new Date(scan.pentest_completed_at).toLocaleDateString()}</small></> : reviewed === rows.length ? <button className="table-action" onClick={() => void completePentest(scan)}>Mark complete</button> : <span className="pill needs-review"><i />In progress</span>}</td></tr>; })}</tbody></table></div> : <p className="activity-empty-note">No uploaded reports for this uploader.</p>}
+          {visibleScans.length ? <div className="table-scroll"><table className="data-table activity-table"><caption className="sr-only">Pentest uploads, vulnerability types, and completion status</caption><thead><tr><th>Target</th><th>Uploaded by</th><th>Uploaded</th><th>Vulnerability types</th><th>Review progress</th><th>Completion</th></tr></thead><tbody>{visibleScans.map((scan) => { const info = targetFor(scan); const rows = findingsFor(scan.id); const reviewed = rows.length - assessments.get(scan.id)!.needsReview; const types = [...new Set(rows.map((item) => item.category).filter(Boolean))]; return <tr key={scan.id}><td><b>{info?.name === "Contnental" ? "Contnental Fitness Gym" : info?.name ?? "Assessment"}</b><small>{info?.url ? new URL(info.url).hostname : scan.source}</small></td><td><b>{scan.uploaded_by_surname || "Unknown"}</b><small>{scan.uploaded_by_email || "Uploader not recorded"}</small></td><td>{new Date(scan.created_at).toLocaleString()}</td><td><div className="activity-chips">{types.length ? types.slice(0, 5).map((type) => <span className="activity-type" key={type}>{type}</span>) : <span className="muted">No findings</span>}{types.length > 5 && <span className="activity-type">+{types.length - 5}</span>}</div></td><td>{reviewed} / {rows.length} reviewed</td><td>{scan.pentest_completed_at && reviewed === rows.length ? <><span className="pill completed"><i />Completed</span><small>by {scan.pentest_completed_by_surname || "Unknown"} · {new Date(scan.pentest_completed_at).toLocaleDateString()}</small></> : reviewed === rows.length ? <button className="table-action" onClick={() => void completePentest(scan)}>Mark complete</button> : <span className="pill needs-review"><i />In progress</span>}</td></tr>; })}</tbody></table></div> : <p className="activity-empty-note">No uploaded reports for this uploader.</p>}
           <div className="sectionrow activity-history-heading"><div><h2>Recent activity</h2><p>Uploads, review decisions, work timers, and final-pool choices.</p></div><span className="result-count">{pentestActivityEvents.length} events</span></div>
           {pentestActivityEvents.length ? <><div className="table-scroll"><table className="data-table activity-events-table"><caption className="sr-only">Recent pentest uploads, reviews, effort timers, and presentation-pool choices</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / vulnerability</th><th>Details</th><th>When</th></tr></thead><tbody>{paginatedPentestActivityEvents.map((event) => { const actionNames: Record<string, string> = { report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested AI review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report", finding_effort_started: "Started work timer", finding_effort_stopped: "Stopped work timer", final_presentation_selected: "Selected final vulnerability", final_presentation_deselected: "Removed final vulnerability" }; const seconds = Number(event.details.duration_seconds ?? 0); return <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{actionNames[event.action] ?? event.action}</td><td><b>{event.target_name === "Contnental" ? "Contnental Fitness Gym" : event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "finding_effort_stopped" ? formatEffort(seconds) : event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "final_presentation_selected" ? `For ${String(event.details.owner_surname ?? "Unknown")} · max 2 per uploader` : event.action === "final_presentation_deselected" ? "Removed from final pool" : event.action === "finding_ai_reviewed" ? "Groq" : ""}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>; })}</tbody></table></div><div className="pagination activity-pagination" aria-label="Recent activity pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={activityPageSize} onChange={(event) => { setActivityPageSize(Number(event.target.value)); setActivityPage(1); }} aria-label="Recent activity rows per page">{[10, 25, 50].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {pentestActivityEvents.length ? (currentActivityPage - 1) * activityPageSize + 1 : 0}–{Math.min(currentActivityPage * activityPageSize, pentestActivityEvents.length)} of {pentestActivityEvents.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setActivityPage(Math.max(1, currentActivityPage - 1))} disabled={currentActivityPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentActivityPage} of {activityPageCount}</span><button className="secondary" onClick={() => setActivityPage(Math.min(activityPageCount, currentActivityPage + 1))} disabled={currentActivityPage === activityPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <p className="activity-empty-note">Uploads and review actions will appear here.</p>}
         </>}
 
         {section === "Assessment Progress" && <section className="panel assessment-progress">
-          <div className="progress-header"><div className={`progress-icon ${processingPhase === "complete" ? "complete" : "loading"}`}><IconActivity size={21} /></div><div className="progress-title"><div className="eyebrow">ZAP REPORT</div><h2>{processingPhase === "upload" ? "Importing your report" : processingPhase === "analysis" ? "Preparing your results" : "Assessment summary"}</h2><p>{processingTargetName} · {processingFindings.length || processingFindingCount} findings</p></div><span className={`pill ${processingPhase === "complete" ? "completed" : "processing"}`}><i />{processingPhase === "complete" ? "Ready to review" : "Processing"}</span></div>
+          <div className="progress-header"><div className={`progress-icon ${processingPhase === "complete" ? "complete" : "loading"}`}><IconActivity size={21} /></div><div className="progress-title"><div className="eyebrow">ZAP REPORT</div><h2>{processingPhase === "upload" ? "Importing your report" : processingPhase === "analysis" ? "Preparing your results" : "Assessment summary"}</h2><p>{processingTargetName} · {processingDataReady ? processingFindings.length : processingFindingCount} findings</p></div><span className={`pill ${processingPhase === "complete" ? "completed" : "processing"}`}><i />{processingPhase === "complete" ? "Ready to review" : "Processing"}</span></div>
           {processingPhase !== "complete" && <><div className="progress-summary"><span>{processingPhase === "upload" ? "Importing your report" : "Preparing your summary"}</span><b>{processingPercent}%</b></div><div className="assessment-progress-bar" role="progressbar" aria-valuenow={processingPercent} aria-valuemin={0} aria-valuemax={100}><span className="indeterminate" style={{ width: `${processingPercent}%` }} /></div><div className="progress-steps"><div className="progress-step done"><span>✓</span><div><b>Report imported</b></div><em>Done</em></div><div className="progress-step active"><span>2</span><div><b>Preparing summary</b></div><em>Working</em></div></div><div className="progress-note">This uses your uploaded report. It does not start a new website scan. AI runs only when you ask it to review an issue.</div></>}
           {processingPhase === "complete" && <>
-            <div className="report-severity-cards">{reportSeverities.map((severity) => <article className={`report-severity-card ${severity.toLowerCase()}`} key={severity}><strong>{reportSeverityCounts[severity]}</strong><span>{severity}</span></article>)}</div>
-            <div className="report-summary-grid">
-              <section className="report-summary-panel"><div className="eyebrow">ZAP SEVERITY DISTRIBUTION</div><h3>Findings by risk label</h3><div className="severity-chart" role="img" aria-label={reportSeverities.map((severity) => `${severity}: ${reportSeverityCounts[severity]}`).join(", ")}>
-                {reportSeverities.map((severity) => { const count = reportSeverityCounts[severity]; const height = count ? Math.max((count / reportMaxSeverityCount) * 100, 6) : 0; return <div className="severity-chart-column" key={severity}><span>{count}</span><div className="severity-chart-track"><i className={severity.toLowerCase()} style={{ height: `${height}%` }} /></div><small>{severity === "Informational" ? "Info" : severity}</small></div>; })}
-              </div></section>
-              <section className="report-summary-panel ai-report-highlight"><div className="eyebrow">AI REVIEW SNAPSHOT</div>{aiHighlightFinding ? <><h3>{aiHighlightFinding.title}</h3><p>{aiHighlightFinding.ai_analysis?.result.explanation}</p><small>{aiReviewedReportFindings.length} of {processingFindings.length} findings analyzed · AI suggestions need your review</small></> : <><h3>{aiError ? "AI review unavailable" : "No AI review available yet"}</h3><p>{processingFindings.length ? "Your ZAP results are ready. Open an issue to retry its AI review." : "This report contains no in-scope findings."}</p></>}</section>
+            <div className="report-severity-cards">
+              <article className="report-severity-card low"><strong>{reportDecisionSummary.confirmed}</strong><span>Confirmed</span></article>
+              <article className="report-severity-card medium"><strong>{reportDecisionSummary.needsReview}</strong><span>To review</span></article>
+              <article className="report-severity-card high"><strong>{processingFindings.filter((item) => item.verification === "rejected").length}</strong><span>False positive</span></article>
+              <article className="report-severity-card critical"><strong>{reportValidatedSummary.criticalHigh}</strong><span>Validated high or critical</span></article>
+              <article className="report-severity-card informational"><strong>{reportValidatedSummary.confirmed}</strong><span>Validated total</span></article>
+              <article className="report-severity-card low"><strong>{reportValidatedSummary.validatedRiskScore}</strong><span>Validated risk score</span></article>
             </div>
-            <p className="report-summary-note">Counts come from the uploaded ZAP report. No numeric risk score was included in this report.</p>
+            <div className="report-summary-grid">
+              <section className="report-summary-panel"><div className="eyebrow">VALIDATED SEVERITY DISTRIBUTION</div><h3>Confirmed findings by risk label</h3><div className="severity-chart" role="img" aria-label={reportSeverities.map((severity) => `${displaySeverityLabel(severity)}: ${reportSeverityCounts[severity]}`).join(", ")}>
+                {reportSeverities.map((severity) => { const count = reportSeverityCounts[severity]; const height = count ? Math.max((count / reportMaxSeverityCount) * 100, 6) : 0; return <div className="severity-chart-column" key={severity}><span>{count}</span><div className="severity-chart-track"><i className={severity.toLowerCase()} style={{ height: `${height}%` }} /></div><small>{severity === "informational" ? "Info" : displaySeverityLabel(severity)}</small></div>; })}
+              </div></section>
+              <section className="report-summary-panel ai-report-highlight"><div className="eyebrow">AI REVIEW SNAPSHOT</div>{aiHighlightFinding ? <><h3>{aiHighlightFinding.title}</h3><p>{plainText(reviewSummary(aiHighlightFinding))}</p><small>{aiReviewedReportFindings.length} of {processingFindings.length} findings analyzed · AI suggestions need your review</small></> : <><h3>{aiError ? "AI review unavailable" : "No AI review available yet"}</h3><p>{processingFindings.length ? "Your results are ready. Open a finding to request an AI review." : "This report contains no in-scope findings."}</p></>}</section>
+            </div>
+            <p className="report-summary-note">Counts reflect the latest assessor decisions. False positives are excluded from validated vulnerability totals, and pending findings remain visible until reviewed.</p>
           </>}
           {aiError && processingPhase === "complete" && <div className="progress-ai-note">AI could not review every finding. The ZAP results are still available.</div>}
-          <div className="result-actions"><button className="secondary" onClick={() => { setSection("Dashboard"); setProcessingScanId(""); setProcessingDataReady(false); }}>Dashboard</button><button className="primary progress-review" onClick={() => { setFindingPage(1); setFindingScanFilter(processingScanId); setFindingPathFilter(""); setSelectedFindingId(""); setSection("Vulnerability Findings"); setProcessingScanId(""); setProcessingDataReady(false); }} disabled={!processingScanId}>Review findings</button></div>
+          <div className="result-actions"><button className="secondary" onClick={() => { setSection("Dashboard"); setProcessingScanId(""); setProcessingDataReady(false); }}>Dashboard</button><button className="primary progress-review" onClick={() => { openReportFindings(processingScanId); setProcessingScanId(""); setProcessingDataReady(false); }} disabled={!processingScanId}>Review findings</button></div>
         </section>}
 
         {section === "New Assessment" && <>
@@ -1733,13 +1747,13 @@ export default function Home() {
         </>}
 
         {section === "Assessments" && <>
-          <div className="assessment-controls"><div className="filter-tabs" aria-label="Filter assessments">{["All", "Processing", "Needs Review", "Completed", "Failed"].map((filter) => <button key={filter} className={assessmentFilter === filter ? "selected" : ""} onClick={() => setAssessmentFilter(filter)}>{filter}{filter === "All" ? ` (${assessmentCounts.all})` : ` (${filter === "Needs Review" ? assessmentCounts.needsReview : filter === "Processing" ? assessmentCounts.processing : filter === "Completed" ? assessmentCounts.completed : assessmentCounts.failed})`}</button>)}</div><InputGroup className="target-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search targets" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search target..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}</div>
+          <div className="assessment-controls"><div className="filter-tabs" aria-label="Filter assessments">{Object.entries(assessmentCounts).map(([filter, count]) => <button key={filter} className={assessmentFilter === filter ? "selected" : ""} onClick={() => setAssessmentFilter(filter)}>{filter} ({count})</button>)}</div><InputGroup className="target-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search targets" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search target..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}</div>
           {assessmentTable(filteredAssessments)}
-          <div className="table-footer">Showing {filteredAssessments.length} of {scans.length} reports</div>
+          <div className="table-footer">Showing {filteredAssessments.length} of {matchingAssessments.length} reports</div>
         </>}
 
         {section === "Vulnerability Findings" && <>
-          {!selectedFinding && <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...["Critical", "High", "Medium", "Low", "Informational"].map((risk) => ({ label: risk, value: risk }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Not an issue", value: "rejected" }]} /></div>}
+          {!selectedFinding && <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...severityOrder.map((risk) => ({ label: displaySeverityLabel(risk), value: displaySeverityLabel(risk) }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Solved", value: "solved" }, { label: "Not an issue", value: "rejected" }]} /></div>}
           {!selectedFinding && (findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
           {!selectedFinding && showFindingPriority && <section className="finding-priority-strip finding-priority-compact" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{findingPriorityBusy ? <p>Ranking unique findings…</p> : topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ~{topFindingPriority.estimated_minutes} min · {topFindingPriority.rationale}</p> : <p>{findingPriorityError || `No unique findings to rank (${sharedOpenFindingsCount} shared).`}</p>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>More about this ranking</summary><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="textbutton" onClick={() => setShowFindingPriority(false)}>Hide</button></div></section>}
           {selectedFinding ? renderFindingCard(selectedFinding) : filteredFindings.length ? <>
@@ -1748,16 +1762,15 @@ export default function Home() {
                 <caption className="sr-only">Website findings and review status</caption>
                 <thead><tr><th scope="col">Type</th><th scope="col">Name</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Fix time</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
                 <tbody>{paginatedFindings.map((item) => {
-                  const suggestedSeverity = item.ai_analysis?.result.suggested_severity;
-                  const displaySeverity = item.severity_override || (suggestedSeverity && suggestedSeverity !== "unknown" ? suggestedSeverity : item.scanner_severity);
+                  const displaySeverity = effectiveSeverity(item);
                   const displaySeverityText = displaySeverityLabel(displaySeverity);
-                  const sourceScan = scans.find((scan) => scan.id === item.scan_id);
+                  const sourceScan = scanById.get(item.scan_id);
                   const duplicates = workloadMatchesForFinding(item);
                   const sourceFile = item.repository_context?.files?.[0]?.path || item.ai_analysis?.result?.exact_file_path;
                   const fixMinutes = item.estimated_fix_minutes ?? item.ai_analysis?.result?.estimated_fix_minutes ?? null;
                   const fixTimeText = fixMinutes == null ? "—" : fixMinutes >= 60 ? `${Math.floor(fixMinutes / 60)} hr${fixMinutes % 60 ? ` ${fixMinutes % 60} min` : ""}` : `${fixMinutes} min`;
                   const targetName = item.repository_identity || item.repository_context?.repository_identity || (sourceScan ? targetFor(sourceScan)?.name : null) || "Target website";
-                  const findingStatus = item.retest_status === "passed" ? "Solved" : item.verification === "rejected" ? "Not an issue" : item.verification === "confirmed" ? "Confirmed" : item.ai_analysis ? "View Fix →" : /to review/i.test(item.lifecycle_status ?? "") ? "To Review" : "New";
+                  const findingStatus = isSolved(item) ? "Solved" : item.verification === "rejected" ? "Not an issue" : item.verification === "confirmed" ? "Confirmed" : item.ai_review_sections?.fix?.summary || item.ai_analysis?.result ? "View Fix →" : hasAnyGroqReview(item) || /to review/i.test(item.lifecycle_status ?? "") ? "To Review" : "New";
                   return <tr key={item.id}>
                     <td><span className="finding-type-cell" title={item.category} role="img" aria-label={`${item.category} vulnerability`}><span className="finding-type-icon" aria-hidden="true"><IconAlertTriangle size={17} /></span></span></td>
                     <td className="finding-name-cell"><b title={item.title}>{item.title}</b><small className="finding-file" title={sourceFile || (item.repository_context?.static_artifact ? "Static asset / config" : "Source file not matched")}>{sourceFile || (item.repository_context?.static_artifact ? "Static asset / config" : "Source file not matched")}</small></td>
@@ -1789,10 +1802,10 @@ export default function Home() {
         </>}
 
         {section === "AI Review" && <>
-          <div className="stat-grid dashboard-stats ai-review-stats"><article className="stat"><div>REVIEWED BY AI <IconBrain size={17} /></div><strong>{aiAnalyzedFindings.length}</strong></article><article className="stat"><div>WAITING FOR AI <IconBrain size={17} /></div><strong>{aiPendingFindings.length}</strong></article><article className="stat"><div>NEEDS YOUR DECISION <IconAlertTriangle size={17} /></div><strong>{findings.filter((item) => item.ai_analysis?.result && item.verification === "needs_review").length}</strong></article></div>
+          <div className="stat-grid dashboard-stats ai-review-stats"><article className="stat"><div>REVIEWED BY AI <IconBrain size={17} /></div><strong>{aiStats.analyzed}</strong></article><article className="stat"><div>WAITING FOR AI <IconBrain size={17} /></div><strong>{aiStats.total - aiStats.analyzed}</strong></article><article className="stat"><div>NEEDS YOUR DECISION <IconAlertTriangle size={17} /></div><strong>{aiStats.awaitingDecision}</strong></article></div>
           {!DEMO_MODE && health?.services?.ai?.status !== "configured" && <div className="ai-review-key-note"><p>Groq is not configured on the backend yet.</p><button className="textbutton" onClick={() => { setSettingsView("AI provider"); setSection("Settings"); }}>View Groq service status</button></div>}
           <div className="ai-review-controls"><InputGroup className="ai-review-search-field"><InputGroupInput type="search" aria-label="Search AI findings" value={aiReviewSearch} onChange={(event) => { setAiReviewPage(1); setAiReviewSearch(event.target.value); }} placeholder="Search findings..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon></InputGroup>{uploaderFilterControl(aiReviewUploaderFilter, (value) => { setAiReviewPage(1); setAiReviewUploaderFilter(value); }, "Uploaded by")}<span className="result-count">{filteredAiReviewQueue.length} findings</span></div>
-          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scans.find((row) => row.id === item.scan_id); const analysis = item.ai_analysis?.result; const focusedReview = Object.values(item.ai_review_sections || {}).some((result) => result?.summary); const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = analysis?.suggested_severity ?? item.scanner_severity; const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">{focusedReview ? "Focused Groq guidance available" : "Not reviewed by AI"}</span>}</td><td><span className={`decision ${item.verification}`}>{item.verification === "needs_review" ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => openFindingReview(item)}>Review</button> : <button className="table-action" onClick={() => openFindingReview(item)}>Review</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Upload ZAP report</button>}</section>}
+          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scanById.get(item.scan_id); const analysis = item.ai_analysis?.result; const focusedReview = Object.values(item.ai_review_sections || {}).some((result) => result?.summary); const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = effectiveSeverity(item); const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">{focusedReview ? "Focused Groq guidance available" : "Not reviewed by AI"}</span>}</td><td><span className={`decision ${item.verification}`}>{isSolved(item) ? "Solved" : needsReview(item) ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => openReportFindings(item.scan_id, item.id)}>Review</button> : <button className="table-action" onClick={() => openReportFindings(item.scan_id, item.id)}>Review</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Upload ZAP report</button>}</section>}
         </>}
 
         {section === "Settings" && <>
@@ -1853,7 +1866,7 @@ export default function Home() {
         const fixSection = autoFixFinding.ai_review_sections?.fix;
         const explainSection = autoFixFinding.ai_review_sections?.explain;
         const context = autoFixFinding.repository_context;
-        const severity = analysis?.suggested_severity || autoFixFinding.scanner_severity;
+        const severity = effectiveSeverity(autoFixFinding);
         const findingScan = scans.find((candidate) => candidate.id === autoFixFinding.scan_id);
         const findingTarget = findingScan ? targetFor(findingScan) : null;
         let findingHost = "";
@@ -1906,7 +1919,7 @@ export default function Home() {
     {deleteAuditTarget && <div className="modal-backdrop" role="presentation">
       <section className="modal" role="alertdialog" aria-modal="true" aria-labelledby="clear-audit-title">
         <div className="modalhead"><div><div className="eyebrow">DELETE UPLOADED REPORT</div><h2 id="clear-audit-title">Delete this report and its findings?</h2></div><button type="button" className="close" aria-label="Close" onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}><IconX /></button></div>
-        <p className="formintro">This permanently deletes the uploaded report and its <b>{deleteAuditTarget.findings_count} findings</b> from {targetFor(deleteAuditTarget)?.name ?? "the selected website"}, including AI explanations and review decisions. Uploaded by <b>{uploaderName(deleteAuditTarget)}</b>{deleteAuditTarget.uploaded_by_email ? ` (${deleteAuditTarget.uploaded_by_email})` : "; uploader email not recorded"}. It does not remove the target or other audits.</p>
+        <p className="formintro">This permanently deletes the uploaded report and its <b>{findingsFor(deleteAuditTarget.id).length} findings</b> from {targetFor(deleteAuditTarget)?.name ?? "the selected website"}, including AI explanations and review decisions. Uploaded by <b>{uploaderName(deleteAuditTarget)}</b>{deleteAuditTarget.uploaded_by_email ? ` (${deleteAuditTarget.uploaded_by_email})` : "; uploader email not recorded"}. It does not remove the target or other audits.</p>
         <label className="clear-confirm-label">Type the website name <strong>{deleteConfirmationName}</strong> to confirm<input autoComplete="off" spellCheck={false} value={clearAuditConfirmText} onChange={(event) => setClearAuditConfirmText(event.target.value)} /></label>
         {noticeError && notice && <div className="formerror" role="alert">{notice}</div>}
         <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => { setDeleteAuditTarget(null); setClearAuditConfirmText(""); }}>Cancel</button><button type="button" className="clear-audit" disabled={busy || !canClearAudit} onClick={() => void clearAudit(deleteAuditTarget)}>{busy ? "Deleting…" : "Delete report and findings"}</button></div>

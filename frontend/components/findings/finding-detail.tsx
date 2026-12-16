@@ -3,6 +3,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronLeft, Copy, LoaderCircle, Sparkles, X } from "lucide-react";
+import type { Severity } from "@/lib/assessment-stats";
 
 export type Decision = "confirmed" | "false_positive" | "accepted_risk" | "needs_info";
 
@@ -42,8 +43,8 @@ export type FindingReviewSection = {
 export type Finding = {
   id: string;
   title: string;
-  severity: "informational" | "low" | "medium" | "high" | "critical";
-  status: "to_review" | Decision;
+  severity: Severity;
+  status: "to_review" | "solved" | Decision;
   url: string;
   summary: string;
   repository?: string;
@@ -57,7 +58,8 @@ export type Finding = {
   assessorNote?: string;
 };
 
-const decisionLabels: Record<Decision, string> = {
+const decisionLabels: Record<Decision | "solved", string> = {
+  solved: "Solved",
   confirmed: "Confirmed",
   false_positive: "False positive",
   accepted_risk: "Accepted risk",

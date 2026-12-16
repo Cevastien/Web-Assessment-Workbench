@@ -614,6 +614,10 @@ h1 { font-size: clamp(25px, 2.4vw, 30px); line-height: 1.2; font-weight: 650; le
 .severity-chart-track i.medium { background: var(--yellow); }
 .severity-chart-track i.low { background: #2878a8; }
 .severity-chart-track i.informational { background: #68748a; }
+.severity-chart:has(.unknown) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (min-width: 721px) {
+  .report-severity-cards:has(.unknown) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
 .severity-chart-column small { align-self: center; color: var(--muted); font-size: 10px; text-align: center; }
 .ai-report-highlight { display: flex; flex-direction: column; align-items: flex-start; }
 .ai-report-highlight>p { margin-top: 9px; color: var(--muted); font-size: 13px; line-height: 1.6; }
