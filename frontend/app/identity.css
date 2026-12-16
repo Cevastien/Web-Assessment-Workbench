@@ -408,3 +408,14 @@ body { font-variant-numeric: tabular-nums; }
 .finding-confidence { gap:5px; }.finding-confidence svg { color:var(--link); flex-shrink:0; }
 .finding-confidence-explanation { display:grid; gap:8px; margin-top:18px; border-top:1px solid var(--border); padding-top:16px; }
 .finding-confidence-explanation p { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:0; color:var(--text-muted); font-size:13px; line-height:1.6; }.finding-confidence-explanation p svg { color:var(--link); }.finding-confidence-explanation small { font-size:11px; line-height:1.6; color:var(--text-muted); }
+
+/* Portalled selects must sit above all assessment dialogs. */
+:root[data-theme] .workbench-select-menu { z-index:2000; }
+:root[data-theme] .shell .finding-action-dialog>label { display:grid; gap:8px; margin:18px 0; }
+:root[data-theme] .shell .finding-action-dialog .workbench-select { width:100%; min-height:44px; }
+
+.copyable-code { border:1px solid var(--border); border-radius:12px; background:var(--surface); overflow:hidden; margin:16px 0; }
+.copyable-code>header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 16px; border-bottom:1px solid var(--border); }.copyable-code>header>div { display:grid; gap:7px; min-width:0; }.copyable-code>header b { font-size:13px; color:var(--text); font-weight:500; }.copyable-code>header button { display:inline-flex; align-items:center; gap:6px; flex-shrink:0; min-height:34px!important; padding:6px 12px!important; }
+.code-origin { display:inline-flex; align-items:center; gap:6px; color:var(--text-muted); font-size:11px; }.code-origin svg { color:var(--link); }.copyable-code>p { padding:0 16px; font-size:12px; line-height:1.6; color:var(--text-muted); }
+.copyable-code .code-language { padding:10px 16px 0; color:var(--text-muted); font:11px/1.5 var(--font-mono); }.copyable-code pre { margin:0; padding:12px 16px 16px; max-height:320px; overflow:auto; background:var(--surface-2); color:var(--text); white-space:pre; font:12px/1.65 var(--font-mono); }.copyable-code pre code { font:inherit; }.copyable-code pre:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+@media(max-width:520px) { .copyable-code>header { align-items:flex-start; gap:10px; flex-wrap:wrap; } }

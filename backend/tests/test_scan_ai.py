@@ -23,7 +23,7 @@ class ScanAiTests(unittest.IsolatedAsyncioTestCase):
                 "group_id":"g1", "plain_english":"A browser protection is missing.", "technical_details":"The response header is absent.",
                 "how_to_check":[{"action":"Inspect response headers", "expected_result":"Header is missing"}],
                 "how_to_fix":["Configure the response header"], "verify_fix":[{"action":"Request the page again", "expected_result":"Header is present"}],
-                "false_positive_notes":"A different response can have different headers.", "evidence_to_record":["URL and redacted response headers"]}]}
+                "false_positive_notes":"A different response can have different headers.", "evidence_to_record":["URL and redacted response headers"], "code_examples":[{"kind":"check","label":"Inspect headers","language":"powershell","code":"curl.exe -I 'https://example.test/page0'","where_to_use":"Read-only command on your local computer.","expected_result":"Inspect the response headers.","file_path":"invented.conf"}]}]}
         # Match the strict provider wire format: keyed groups with single check objects.
         advice=payload["guidance"][0]
         advice.pop("group_id")
@@ -42,8 +42,10 @@ class ScanAiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "complete")
         self.assertEqual(result["coverage"], {"total_findings": 80, "total_groups": 1, "groups_analyzed": 1})
         self.assertEqual(result["priorities"][0]["title"], "Missing header")
-        self.assertEqual(result["schema_version"], 3)
+        self.assertEqual(result["schema_version"], 4)
         self.assertEqual(result["guidance"][0]["title"], "Missing header")
+        self.assertEqual(result["guidance"][0]["code_examples"][0]["code"], "curl.exe -I 'https://example.test/page0'")
+        self.assertIsNone(result["guidance"][0]["code_examples"][0]["file_path"])
         self.assertTrue(all(row.verification == "needs_review" for row in rows))
 
     async def test_input_is_bounded_and_reports_unanalyzed_groups(self):
@@ -64,3 +66,13 @@ class ScanAiTests(unittest.IsolatedAsyncioTestCase):
             report = await scan_ai.analyze_scan([observation(1)], main.sanitize_json)
         self.assertEqual(report["status"], "unavailable")
         client.assert_not_called()
+
+    def test_code_examples_reject_invented_scope_and_unwarranted_fixes(self):
+        example={"kind":"check","code":"curl.exe 'https://example.test/invented'","language":"powershell","where_to_use":"Terminal"}
+        group={"sample_urls":["https://example.test/"],"severity":"informational"}
+        self.assertEqual(scan_ai.constrain_code_examples([example],group),[])
+        self.assertEqual(scan_ai.constrain_code_examples([{**example,"kind":"fix"}],group),[])
+        fix={**example,"kind":"fix","language":"json","code":'"headers": []'}
+        result=scan_ai.constrain_code_examples([fix],{**group,"severity":"low"})
+        self.assertEqual(json.loads(result[0]["code"]),{"headers":[]})
+        self.assertIn("Conditional template",result[0]["where_to_use"])

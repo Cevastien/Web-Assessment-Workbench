@@ -13,7 +13,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.platypus import CondPageBreak, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import CondPageBreak, LongTable, PageBreak, Paragraph, Preformatted, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .assessment_metrics import SEVERITIES
 from .report_branding import draw_logo
@@ -139,7 +139,7 @@ def _register(findings, width):
 
 
 def _add(story, label, value):
-    story.append(Paragraph(f"<b>{label}</b> &nbsp;{_safe(value)}", _BODY))
+    story.append(Paragraph(f"<b>{_safe(label)}</b> &nbsp;{_safe(value)}", _BODY))
 
 
 def _steps(story, section):
@@ -298,6 +298,10 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
             for label, key in (("How to check", "how_to_check"), ("Verify the fix", "verify_fix")):
                 _add(story, label, "\n".join(str(step.get("action", "")) + " Expected: " + str(step.get("expected_result", "")) for step in advice.get(key, [])))
             _add(story, "How to fix", "\n".join(advice.get("how_to_fix", [])))
+            for example in advice.get("code_examples", []):
+                _add(story, "AI example / " + str(example.get("label", "Code")), "Suggested template; verify before use. " + str(example.get("where_to_use", "")))
+                story.append(Preformatted(str(example.get("code", "")), ParagraphStyle("Code", fontName="Courier", fontSize=8, leading=11, spaceAfter=6), maxLineLength=95))
+                _add(story, "Expected result", example.get("expected_result"))
             _add(story, "Possible false positive", advice.get("false_positive_notes"))
             _add(story, "Evidence to record", "\n".join(advice.get("evidence_to_record", [])))
         _add(story, "Next steps", "\n".join(ai.get("next_steps", [])))

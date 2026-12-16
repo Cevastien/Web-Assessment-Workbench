@@ -23,7 +23,7 @@ export function ScanResults({ scan, target, findings, previous, onBack, onOpen, 
 }) {
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (!autoStarted.current && scan.status === "complete" && (!scan.ai_report || ["complete","failed"].includes(scan.ai_report.status) && (scan.ai_report.schema_version ?? 1) < 3 || !scan.ai_confidence)) {
+    if (!autoStarted.current && scan.status === "complete" && (!scan.ai_report || ["complete","failed"].includes(scan.ai_report.status) && (scan.ai_report.schema_version ?? 1) < 4 && !scan.ai_report.code_upgrade_failed || !scan.ai_confidence)) {
       autoStarted.current = true; onAnalyze();
     }
   }, [scan.id, scan.status, scan.ai_report, scan.ai_confidence, onAnalyze]);

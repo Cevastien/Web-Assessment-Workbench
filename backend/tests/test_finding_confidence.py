@@ -46,7 +46,7 @@ class FindingConfidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(profiles),2)
 
     async def test_confidence_upgrade_reuses_saved_report_and_preserves_assessor_decisions(self):
-        cached={"status":"complete","schema_version":3,"summary":"Existing saved guidance"}
+        cached={"status":"complete","schema_version":4,"summary":"Existing saved guidance"}
         scan=SimpleNamespace(id="scan",raw_output={"ai_report":cached})
         db=Mock();db.scalars.return_value.all.return_value=[row("a")]
         progress=Mock()
@@ -57,3 +57,16 @@ class FindingConfidenceTests(unittest.IsolatedAsyncioTestCase):
         output=progress.call_args.args[2]
         self.assertEqual(output["ai_report"],cached);self.assertEqual(output["ai_confidence"],result)
         self.assertEqual(db.scalars.return_value.all.return_value[0].verification,"needs_review")
+
+    async def test_code_upgrade_preserves_prior_report_on_provider_failure(self):
+        cached={"status":"complete","schema_version":3,"summary":"Saved working guidance"}
+        confidence={"status":"complete","estimates":{"a":{"percent":71,"reason":"Saved estimate"}}}
+        scan=SimpleNamespace(id="scan",raw_output={"ai_report":cached,"ai_confidence":confidence})
+        db=Mock();db.scalars.return_value.all.return_value=[row("a")];progress=Mock()
+        with patch("app.scan_ai.analyze_scan",new_callable=AsyncMock,return_value={"status":"failed","schema_version":4,"detail":"Provider unavailable"}),patch("app.main.asyncio.sleep",new_callable=AsyncMock),patch("app.finding_confidence.estimate_confidence",new_callable=AsyncMock) as confidence_call:
+            await main.finish_scan_ai(scan,db,progress)
+        confidence_call.assert_not_called()
+        output=progress.call_args.args[2]
+        self.assertEqual(output["ai_report"]["summary"],cached["summary"])
+        self.assertTrue(output["ai_report"]["code_upgrade_failed"])
+        self.assertEqual(output["ai_confidence"],confidence)

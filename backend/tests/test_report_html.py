@@ -16,3 +16,10 @@ class HtmlReportTests(unittest.TestCase):
         report=render_assessment_html({"id":"empty"},None,[],{})
         self.assertIn("No findings recorded",report)
         self.assertIn("No findings have been confirmed",report)
+
+    def test_ai_code_is_printable_and_escaped(self):
+        scan={"id":"code","ai_report":{"status":"complete","guidance":[{"title":"Header","code_examples":[{"label":"Inspect","code":"<script>example</script>","where_to_use":"Local terminal","expected_result":"Check headers"}]}]}}
+        report=render_assessment_html(scan,None,[],{})
+        self.assertIn("&lt;script&gt;example&lt;/script&gt;",report)
+        self.assertIn("Suggested template; verify before use.",report)
+        self.assertNotIn("<script>example",report)

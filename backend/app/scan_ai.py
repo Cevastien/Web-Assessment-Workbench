@@ -1,8 +1,10 @@
 """One bounded AI report per scan, with no changes to assessor decisions."""
 import json
 import os
+import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
+from typing import Literal
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -19,6 +21,15 @@ class CheckStep(BaseModel):
     action: str = Field(min_length=1, max_length=700)
     expected_result: str = Field(min_length=1, max_length=700)
 
+class CodeExample(BaseModel):
+    kind: Literal["check", "fix", "verify"]
+    label: str = Field(min_length=1, max_length=120)
+    language: str = Field(min_length=1, max_length=30)
+    code: str = Field(min_length=1, max_length=4000)
+    where_to_use: str = Field(min_length=1, max_length=450)
+    expected_result: str = Field(min_length=1, max_length=500)
+    file_path: str | None = Field(default=None, max_length=300)
+
 class Guidance(BaseModel):
     group_id: str = Field(max_length=30)
     plain_english: str = Field(min_length=1, max_length=1200)
@@ -28,6 +39,7 @@ class Guidance(BaseModel):
     verify_fix: list[CheckStep] = Field(min_length=1, max_length=3)
     false_positive_notes: str = Field(min_length=1, max_length=1000)
     evidence_to_record: list[str] = Field(min_length=1, max_length=4)
+    code_examples: list[CodeExample] = Field(min_length=1, max_length=3)
 
 class Report(BaseModel):
     summary: str = Field(min_length=1, max_length=5000)
@@ -47,6 +59,9 @@ def build_scan_context(findings, sanitize):
         group = groups.setdefault(key, {"group_id": f"g{len(groups)+1}", "title": row.title,
             "severity": severity, "count": 0, "sample_urls": [],
             "description": row.description[:220], "remediation": row.remediation[:220]})
+        source=getattr(row,"repository_context",None) or {}
+        if source.get("repository_status")=="Matched" and source.get("context_status") in {"MATCHED","PARTIAL"} and not group.get("matched_source"):
+            group["matched_source"]=[{"path":str(item.get("path", ""))[:200],"snippet":str(item.get("snippet", ""))[:1000]} for item in source.get("files",[])[:2] if isinstance(item,dict) and item.get("path") and item.get("snippet")]
         group["count"] += 1
         parsed = urlsplit(row.url)
         # Request values, credentials, headers and raw evidence never enter this report prompt.
@@ -68,12 +83,39 @@ def build_scan_context(findings, sanitize):
     return sanitize({"total_findings": len(findings), "severity_counts": counts,
         "total_groups": len(groups), "groups_analyzed": len(selected), "groups": selected})
 
+def constrain_code_examples(examples, group):
+    """Keep suggested snippets within the supplied scope; never invent source evidence."""
+    allowed=set(group.get("sample_urls", []))
+    hosts={urlsplit(url).hostname for url in allowed}
+    result=[]
+    for raw in examples:
+        example=dict(raw)
+        if group.get("severity") in {"informational","info"} and example["kind"]=="fix":
+            continue
+        urls=re.findall(r"https?://[^\s'\"<>]+",example["code"])
+        if example["kind"] in {"check","verify"}:
+            if any(url not in allowed for url in urls):
+                # Reject invented routes and parameter values rather than rewriting commands.
+                continue
+        elif any(urlsplit(url).hostname not in hosts for url in urls):
+            continue
+        if example["kind"]=="fix":
+            if example["language"].lower()=="json":
+                try: parsed=json.loads(example["code"])
+                except ValueError:
+                    try: parsed=json.loads("{"+example["code"]+"}")
+                    except ValueError: continue
+                example["code"]=json.dumps(parsed,indent=2)
+            example["where_to_use"]="Conditional template: confirm the technology and merge with existing configuration; do not replace the file. "+example["where_to_use"]
+        result.append(example)
+    return result
+
 async def analyze_scan(findings, sanitize):
     context = build_scan_context(findings, sanitize)
     coverage = {key: context[key] for key in ("total_findings", "total_groups", "groups_analyzed")}
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if os.getenv("AI_PROVIDER", "groq").lower() != "groq" or not api_key:
-        return {"status": "unavailable", "schema_version": 3, "detail": "Configure the backend Groq key to generate a consolidated scan report.", "coverage": coverage}
+        return {"status": "unavailable", "schema_version": 4, "detail": "Configure the backend Groq key to generate a consolidated scan report.", "coverage": coverage}
     model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     system = (
         "You are reviewing one authorized website security scan. Return one consolidated JSON report, not separate explain/check/fix requests. "
@@ -87,11 +129,22 @@ async def analyze_scan(findings, sanitize):
         "Use framework-specific code or file names only if the supplied evidence identifies them; otherwise describe the relevant hosting/application setting. "
         "For Windows examples use curl.exe and quote the complete URL. Distinguish HTML-document protections from static-image headers. "
         "For CSP changes, first inventory required resources and use a report-only policy; do not prescribe a blanket enforcing policy that could break the application. "
-        "Keep each group's guidance concise (about 75 words); do not omit groups or manufacture a fix. "
+        "Include one to three short COPYABLE code_examples for EVERY group: a scoped read-only check command and a minimal fix/configuration template when a change is appropriate, and optionally one retest command. "
+        "For informational findings with no warranted fix, give only a read-only verification command. "
+        "Each example needs kind (check/fix/verify), label, language, code, where_to_use (prerequisites and applicability), expected_result, and nullable file_path. "
+        "Use PowerShell for check/verify commands: curl.exe with the COMPLETE supplied sample URL in single quotes; use Select-String instead of grep. Never invent endpoint paths or query values. "
+        "Configuration fixes must be CONDITIONAL fragments to MERGE into the existing project after confirming technology, never instructions to replace a complete configuration file. "
+        "Never describe a missing defense as proof of XSS or successful data exposure. Expected results must distinguish what would support the scanner claim from what would refute it. "
+        "A cached public image/script is normal: do not give a cache-disabling fix or blanket /_next/image override without evidence of sensitive content. Unknown CSP dependencies must remain placeholders, not invented trusted domains. "
+        "Examples are AI-proposed templates, NOT observed source evidence. Never invent exact files: file_path must be null unless it appears in matched_source. "
+        "If the hosting/framework is unverified, label configuration examples as conditional templates and explain which technology they require. "
+        "Preserve existing behavior: do not suggest disabling security, deleting data or blanket cache/CSP changes. Use placeholders, never credentials. "
+        "Make code executable syntax or an exact configuration fragment, without markdown fences or prose inside the code field. "
+        "Keep each group's guidance concise (about 75 words) plus short code examples; do not omit groups or manufacture a fix. "
         "Use only supplied group_id values. Return {summary:string, priorities:[{group_id:string,title:string,reason:string,recommended_action:string}], "
         "next_steps:[string], limitations:[string], guidance:[{group_id:string,plain_english:string,technical_details:string,"
         "how_to_check:[{action:string,expected_result:string}],how_to_fix:[string],verify_fix:[{action:string,expected_result:string}],"
-        "false_positive_notes:string,evidence_to_record:[string]}]}. At most 4 priorities, 4 next steps and 4 limitations. Use exactly one check step, one verify-fix step and one or two fix steps per group. No markdown fences."
+        "false_positive_notes:string,evidence_to_record:[string],code_examples:[{kind:string,label:string,language:string,code:string,where_to_use:string,expected_result:string,file_path:string|null}]}]}. At most 4 priorities, 4 next steps and 4 limitations. Use exactly one check step, one verify-fix step and one or two fix steps per group. No markdown fences."
     )
     try:
         response_format = {"type": "json_object"}
@@ -127,9 +180,9 @@ async def analyze_scan(findings, sanitize):
                 headers={"Authorization": "Bearer " + api_key},
                 json={"model": model, "messages": [{"role": "system", "content": system},
                     {"role": "user", "content": json.dumps(context)}], "temperature": 0.2,
-                    "max_completion_tokens": 4000, "response_format": response_format, **options})
+                    "max_completion_tokens": 8000, "response_format": response_format, **options})
             if not response.is_success:
-                return {"status": "failed", "schema_version": 3,
+                return {"status": "failed", "schema_version": 4,
                     "failure_code": "provider_rate_limit" if response.status_code == 429 else "provider_error",
                     "retry_after_seconds": 60 if response.status_code == 429 else 2,
                     "detail": "AI provider rate limit reached; waiting before an automatic retry. Scanner results are saved." if response.status_code == 429 else f"AI provider returned HTTP {response.status_code}. Scanner results are saved.", "coverage": coverage}
@@ -158,13 +211,19 @@ async def analyze_scan(findings, sanitize):
             for advice in result["guidance"]:
                 advice["title"] = group_labels[advice["group_id"]]
                 advice["severity"] = next(group["severity"] for group in context["groups"] if group["group_id"] == advice["group_id"])
+                group=next(group for group in context["groups"] if group["group_id"]==advice["group_id"])
+                advice["code_examples"]=constrain_code_examples(advice["code_examples"],group)
+                known_paths={item["path"] for item in group.get("matched_source",[])}
+                for example in advice["code_examples"]:
+                    if example.get("file_path") not in known_paths: example["file_path"]=None
+
             if not result["priorities"]:
                 advice_by_id = {item["group_id"]:item for item in result["guidance"]}
                 result["priorities"] = [{"group_id":group["group_id"], "title":group["title"],
                     "reason":advice_by_id[group["group_id"]]["plain_english"],
                     "recommended_action":" ".join(advice_by_id[group["group_id"]]["how_to_fix"])} for group in context["groups"][:4]]
-            return sanitize({**result, "schema_version": 3, "status": "complete", "provider": "Groq", "model": model,
+            return sanitize({**result, "schema_version": 4, "status": "complete", "provider": "Groq", "model": model,
                 "generated_at": datetime.now(timezone.utc).isoformat(), "coverage": coverage})
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
         code = "schema_validation" if isinstance(exc, ValidationError) else "provider_timeout" if isinstance(exc, httpx.TimeoutException) else "invalid_provider_output"
-        return {"status": "failed", "schema_version": 3, "failure_code": code, "detail": "AI analysis could not return a valid complete report. Scanner results are saved.", "coverage": coverage}
+        return {"status": "failed", "schema_version": 4, "failure_code": code, "detail": "AI analysis could not return a valid complete report. Scanner results are saved.", "coverage": coverage}

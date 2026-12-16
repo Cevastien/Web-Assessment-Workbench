@@ -59,3 +59,10 @@ class AssessmentPdfTests(unittest.TestCase):
         self.assertIn(b"DESCRIPTION_END", pdf)
         self.assertIn(b"Record 39", pdf)
         self.assertIn(b"Review is still required.", pdf)
+
+    def test_ai_code_is_selectable_print_text(self):
+        scan={"id":"code","ai_report":{"status":"complete","guidance":[{"title":"Header","code_examples":[{"label":"Inspect","code":"curl.exe -I 'https://example.test/'","where_to_use":"Local terminal","expected_result":"Check headers"}]}]}}
+        with patch.object(rl_config,"pageCompression",0):
+            pdf=render_assessment_pdf(scan,None,[],{})
+        self.assertIn(b"curl.exe -I",pdf)
+        self.assertIn(b"Suggested template; verify before use.",pdf)

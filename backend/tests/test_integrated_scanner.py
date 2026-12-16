@@ -238,3 +238,9 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as error:
             await main.start_passive_scan(self.target.id, main.ScanRequest(active_scan=True), self.request, BackgroundTasks(), self.db)
         self.assertEqual(error.exception.status_code, 400)
+
+    async def test_report_upgrade_request_keeps_saved_confidence(self):
+        scan=Scan(id=str(uuid.uuid4()),target_id=self.target.id,status="complete",source="test",configuration={},raw_output={"ai_report":{"status":"complete","schema_version":3},"ai_confidence":{"status":"complete","estimates":{"saved":{"percent":71}}}})
+        self.db.add(scan);self.db.commit()
+        await main.create_scan_ai_report(scan.id,self.request,BackgroundTasks(),self.db)
+        self.assertEqual(scan.raw_output["ai_confidence"]["estimates"]["saved"]["percent"],71)

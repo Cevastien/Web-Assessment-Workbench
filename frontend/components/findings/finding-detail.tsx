@@ -3,6 +3,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronLeft, Copy, LoaderCircle, Sparkles, X } from "lucide-react";
+import { CopyableCode } from "../copyable-code";
 import { aiConfidenceExplanation } from "@/lib/finding-confidence";
 import { InlineGuidance } from "@/components/scans/inline-guidance";
 import type { ScanAiReport } from "@/lib/scan-results";
@@ -261,7 +262,7 @@ export function FindingDetail({
         <p>Read the consolidated scan AI analysis for priorities and next steps, then review the recorded evidence before making an assessor decision.</p>
       </section>
 
-      <section className="finding-observed-evidence"><h2>Recorded scanner evidence</h2><p>{finding.url}</p><pre>{finding.evidence||"No additional raw evidence was supplied by the scanner. Verify the URL and recorded observation before deciding."}</pre></section>
+      <section className="finding-observed-evidence"><h2>Recorded scanner evidence</h2><p>{finding.url}</p>{finding.evidence?<CopyableCode label="Scanner output" code={finding.evidence} recorded/>:<p>No additional raw evidence was supplied by the scanner. Verify the URL and recorded observation before deciding.</p>}</section>
       {finding.excerpts.length > 0 && <details className="finding-detail-evidence">
         <summary>Repository evidence <span>{finding.excerpts.length} excerpts</span></summary>
         <ol className="finding-evidence-list">{finding.excerpts.slice(0, 3).map((excerpt, index) => {
