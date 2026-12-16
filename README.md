@@ -96,3 +96,10 @@ Each scan exports its own PDF and self-contained HTML from the current saved ass
 Alert analytics shows daily request counts and failed logins, plus the alert review-status distribution. Source and UTC calendar-period filters query recorded events; charts support keyboard inspection and a data table. There is no fabricated traffic. The receiver reports its row limits, and traffic-history CSV exports contain the currently displayed page after search and event-type filters. A waiting website source needs authentic server/hosting logs before its charts contain data.
 
 Traffic and login history uses server pagination (10/25/50/100 rows), with exact filtered totals and stable ordering. The table searches across the selected period rather than only the latest 100 events. Older or searched pages pause automatic table refresh; the Refresh control reloads them. Connection setup details are expandable below the table.
+
+
+### Workspace navigation
+
+Overview shows a short summary and the three latest assessments. **Assessments** is the single searchable library for saved and running scans. Open a run to access its Overview, Findings, OWASP categories, AI analysis, HTML/PDF exports, comparison and re-scan actions. Individual finding evidence returns to that run’s Findings tab; findings and AI reports remain scoped to their assessment.
+
+**Alerts** contains detection review and evidence notes. **Alert analytics** contains traffic charts, review outcome charts and paginated traffic/login history. Connection setup stays in an expandable section. Settings retains website scope, AI provider and appearance configuration.

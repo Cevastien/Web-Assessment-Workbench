@@ -70,9 +70,7 @@ async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
 
 const nav = [
   { group: "Assessment", label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
-  { label: "Assessments", name: "Scans", icon: IconListDetails },
-  { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
-  { label: "AI Review", name: "AI analysis", icon: IconBrain },
+  { label: "Assessments", name: "Assessments", icon: IconListDetails },
   { group: "Monitoring", label: "Security Alerts", name: "Alerts", icon: IconAlertTriangle },
   { label: "Traffic Analytics", name: "Alert analytics", icon: IconActivity },
   { group: "Workspace", label: "Settings", name: "Settings", icon: IconSettings },
@@ -427,6 +425,8 @@ export default function Home() {
   const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
   const [section, setSection] = useState("Dashboard");
+  // Every destination starts at its heading, including drill-downs from long lists.
+  useEffect(() => { window.scrollTo({top:0,behavior:"instant"}); }, [section]);
   const [health, setHealth] = useState<Health | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [formMode, setFormMode] = useState<"target" | "assessment">("target");
@@ -1399,7 +1399,7 @@ export default function Home() {
     Dashboard: "Overview",
     "New Assessment": "New assessment",
     "Assessment Progress": liveScanId ? "Website assessment" : "Preparing your review",
-    Assessments: "Scans",
+    Assessments: "Assessments",
     "Scan Results": "Scan results",
     "Security Alerts": "Security alerts",
     "Traffic Analytics": "Traffic & alert analytics",
@@ -1442,7 +1442,7 @@ export default function Home() {
               <td><span className={`pill ${summary.status.toLowerCase().replaceAll(" ", "-")}`}><i />{summary.status}</span></td>
               <td>{summary.total}</td>
               {!compact && <><td>{summary.criticalHigh}</td><td><span className={`ai-state ${summary.aiStatus === "Complete" ? "complete" : summary.aiStatus === "Unavailable" ? "unavailable" : ""}`}>{summary.aiStatus}</span></td><td>{!summary.total ? "No findings" : summary.needsReview ? `${summary.needsReview} need review` : "Reviewed"}</td></>}
-              <td><div className="row-actions"><button className="table-action" onClick={() => openScanResults(scan.id)}>{scan.status === "running" ? "View progress" : "View results"}</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} download>PDF</a><details className="row-overflow"><summary aria-label={`More actions for scan ${scan.id.slice(0,8)}`}><IconMore size={15}/></summary><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></details></div></td>
+              <td><div className="row-actions"><button className="table-action" onClick={() => openScanResults(scan.id)}>{scan.status === "running" ? "View progress" : "View results"}</button>{!compact && <><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} download>PDF</a><details className="row-overflow"><summary aria-label={`More actions for scan ${scan.id.slice(0,8)}`}><IconMore size={15}/></summary><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></details></>}</div></td>
             </tr>;
           })}</tbody>
         </table>
@@ -1572,7 +1572,7 @@ export default function Home() {
       onReviewSection={(section: GroqReviewSectionKey, refresh: boolean) => reviewFindingSection(item, section, refresh)}
       scanAi={scanById.get(item.scan_id)?.ai_report}
       onScanAnalysis={() => { setResultScanId(item.scan_id); setResultTab("AI analysis"); setSection("Scan Results"); }}
-      onBack={() => setSelectedFindingId("")}
+      onBack={() => { setResultScanId(item.scan_id); setResultTab("Findings"); setSection("Scan Results"); }}
     />;
   }
   if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Pentest Workbench" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
@@ -1603,14 +1603,14 @@ export default function Home() {
     {mobileNav && <button className="nav-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
       <div className="brand"><Logo className="brandmark" title="Pentest Workbench" /><div><b>PENTEST WORKBENCH</b><small>WEB SECURITY ASSESSMENT</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
-      <nav aria-label="Workspace navigation">{nav.map((item) => <div className="nav-item" key={item.label}>{item.group && <div className="workspace-label">{item.group}</div>}<button aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { if (item.label === "Settings") setSettingsView("Target & scope"); if (item.label === "Vulnerability Findings") { setFindingScanFilter(""); setSelectedFindingId(""); } setSection(item.label); setMobileNav(false); window.scrollTo({top:0}); }} aria-current={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress"].includes(section) && item.label === "Assessments") ? "page" : undefined} className={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress"].includes(section) && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button></div>)}</nav>
+      <nav aria-label="Workspace navigation">{nav.map((item) => <div className="nav-item" key={item.label}>{item.group && <div className="workspace-label">{item.group}</div>}<button aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { if (item.label === "Settings") setSettingsView("Target & scope"); if (item.label === "Vulnerability Findings") { setFindingScanFilter(""); setSelectedFindingId(""); } setSection(item.label); setMobileNav(false); window.scrollTo({top:0}); }} aria-current={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress", "Vulnerability Findings", "AI Review"].includes(section) && item.label === "Assessments") ? "page" : undefined} className={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress", "Vulnerability Findings", "AI Review"].includes(section) && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button></div>)}</nav>
       <div className="sidebar-appearance"><ThemeToggle/></div>
       <div className="sidebottom"><a className="github-link" href="https://github.com/Cevastien/Web-Assessment-Workbench" target="_blank" rel="noreferrer" aria-label="Open our GitHub repository" title="GitHub"><IconBrandGithub size={20} strokeWidth={1.8} /></a><button className="auth-logout" onClick={() => void signOut()} title="Sign out" aria-label="Sign out"><IconLogout size={16} /><span>Sign out</span></button></div>
     </aside>
 
-    <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb"><span>Workspace</span><IconChevronRight size={13}/><b>{pageTitle}</b></div><button className="desktopmenu" aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}><IconMenu2 size={18}/></button></header>
+    <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb"><span>{["Security Alerts","Traffic Analytics"].includes(section)?"Monitoring":section==="Settings"?"Workspace":"Assessment"}</span><div className="crumb-path">{["Scan Results","Assessment Progress","Vulnerability Findings"].includes(section)&&<><button onClick={()=>setSection("Assessments")}>Assessments</button><IconChevronRight size={13}/></>}<b>{pageTitle}</b></div></div><button className="desktopmenu" aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}><IconMenu2 size={18}/></button></header>
       <div key={section} className="content wb-view-enter">
-        {!["Assessment Progress", "Scan Results"].includes(section) && <div className="pagehead"><div><div className="eyebrow">{["Security Alerts","Traffic Analytics"].includes(section)?"MONITORING":section==="Settings"?"WORKSPACE":"ASSESSMENT"}</div><h1>{pageTitle}</h1><p>{section === "Security Alerts" ? "Review suspicious activity from connected server logs." : section === "Traffic Analytics" ? "Track recorded traffic, failed logins, and alert outcomes." : section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "View, download, and manage website assessments." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && section !== "Security Alerts" && section !== "Traffic Analytics" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
+        {!["Assessment Progress", "Scan Results", "Vulnerability Findings"].includes(section) && <div className="pagehead"><div><div className="eyebrow">{["Security Alerts","Traffic Analytics"].includes(section)?"MONITORING":section==="Settings"?"WORKSPACE":"ASSESSMENT"}</div><h1>{pageTitle}</h1><p>{section === "Security Alerts" ? "Review suspicious activity from connected server logs." : section === "Traffic Analytics" ? "Track recorded traffic, failed logins, and alert outcomes." : section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "Choose an assessment to review its findings, AI analysis, and reports." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && section !== "Security Alerts" && section !== "Traffic Analytics" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1619,9 +1619,9 @@ export default function Home() {
             <article className="stat stat-review" data-active={overviewStats.needsReview > 0}><div><IconAlertTriangle size={17} />NEEDS REVIEW</div><strong>{overviewStats.needsReview}</strong><small>Awaiting your decision</small></article>
             <article className="stat stat-verified" data-active={overviewStats.solved > 0}><div><IconCircleCheck size={17} />VERIFIED FIXES</div><strong>{overviewStats.solved}</strong><small>Confirmed by a passed retest</small></article><article className="stat stat-attention" data-active={overviewStats.criticalHigh > 0}><div><IconRadar size={17} />CRITICAL & HIGH</div><strong>{overviewStats.criticalHigh}</strong><small>Recorded observations</small></article>
           </div>
-          <div className="sectionrow assessment-toolbar"><div><h2>Recent reports</h2></div><button className="textbutton" onClick={() => setSection("Assessments")}>See all <IconChevronRight size={15} /></button></div>
-          <div className="table-tools"><InputGroup className="table-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search websites or reports" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search websites or reports" /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}<span className="result-count">{matchingAssessments.length} reports</span></div>
-          {assessmentTable(matchingAssessments, true)}
+          <div className="sectionrow assessment-toolbar"><div><h2>Recent assessments</h2></div><button className="textbutton" onClick={() => setSection("Assessments")}>See all <IconChevronRight size={15} /></button></div>
+          <p className="section-description">Your three latest runs. Open an assessment for findings, AI analysis, and exports.</p>
+          {assessmentTable(visibleScans.slice(0,3), true)}
         </>}
 
         {section === "Pentest activity" && <>
@@ -1687,7 +1687,6 @@ export default function Home() {
             })(); }}
             onRescan={() => rescan(scan)} onDelete={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }} />;
         })()}
-        {section === "Vulnerability Findings" && !findingScanFilter && <><p className="muted">Choose a scan to review its findings. Each run has its own results and exports.</p><ScanHistory scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={openScanResults} /></>}
         {section === "Assessment Progress" && liveScanId && <LiveAssessment key={liveScanId} scanId={liveScanId} targetName={processingTargetName}
           onBack={() => setSection("Dashboard")}
           onComplete={() => { void loadWorkspace().then(() => { setResultScanId(liveScanId); setResultTab("AI analysis"); setSection("Scan Results"); }).catch(() => { setNoticeError(true); setNotice("Could not reload results. Please retry."); }); }}
@@ -1719,15 +1718,16 @@ export default function Home() {
 
         {section === "New Assessment" && <section className="panel import-workflow"><h2>Run a live website assessment</h2><p>Website crawler · Nmap · OWASP ZAP · SQL injection checks</p><button className="primary" onClick={startNewAssessment}>New assessment</button></section>}
 
-        {(section === "Dashboard" || section === "Assessments") && scans.some(scan => scan.status === "running") && <section className="panel">
+        {section === "Dashboard" && scans.some(scan => scan.status === "running") && <section className="panel">
           <h2>Running assessments</h2>{scans.filter(scan => scan.status === "running").map(scan => <div className="result-actions" key={scan.id}><span>{targetFor(scan)?.name ?? "Website assessment"}</span><button className="secondary" onClick={() => { setLiveScanId(scan.id); setProcessingScanId(scan.id); setProcessingTargetName(targetFor(scan)?.name ?? "Website"); setSection("Assessment Progress"); }}>View crawl progress</button></div>)}
         </section>}
 
-        {section === "Assessments" && <ScanHistory scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={openScanResults} />}
+        {section === "Assessments" && <ScanHistory searchRef={assessmentSearchRef} scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={openScanResults} />}
 
         {section === "Vulnerability Findings" && findingScanFilter && <>
+          {!selectedFinding && <div className="assessment-context"><button className="textbutton" onClick={()=>{setResultScanId(findingScanFilter);setResultTab("Findings");setSection("Scan Results");}}><IconArrowLeft size={15}/>Back to assessment findings</button><span>Assessment {findingScanFilter.slice(0,8)}</span></div>}
           {!selectedFinding && <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...severityOrder.map((risk) => ({ label: displaySeverityLabel(risk), value: displaySeverityLabel(risk) }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Solved", value: "solved" }, { label: "Not an issue", value: "rejected" }]} /></div>}
-          {findingScanFilter && <div className="finding-filter"><div><b>{scanLabel(scans.find(scan => scan.id === findingScanFilter)!, targetFor(scans.find(scan => scan.id === findingScanFilter)!)?.name)}</b><small style={{ display: "block", marginTop: 5 }}>Findings belong only to this scan.</small></div><button className="textbutton" onClick={() => openScanResults(findingScanFilter)}>Back to scan summary</button></div>}
+          {findingScanFilter && <div className="finding-filter"><div><b>{scanLabel(scans.find(scan => scan.id === findingScanFilter)!, targetFor(scans.find(scan => scan.id === findingScanFilter)!)?.name)}</b><small style={{ display: "block", marginTop: 5 }}>Findings belong only to this scan.</small></div></div>}
 
           {!selectedFinding && showFindingPriority && <section className="finding-priority-strip finding-priority-compact" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{findingPriorityBusy ? <p>Ranking unique findings…</p> : topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ~{topFindingPriority.estimated_minutes} min · {topFindingPriority.rationale}</p> : <p>{findingPriorityError || `No unique findings to rank (${sharedOpenFindingsCount} shared).`}</p>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>More about this ranking</summary><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="textbutton" onClick={() => setShowFindingPriority(false)}>Hide</button></div></section>}
           {selectedFinding ? renderFindingCard(selectedFinding) : filteredFindings.length ? <>
@@ -1775,7 +1775,6 @@ export default function Home() {
           </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconAlertTriangle /></div><h2>{findings.length ? "No issues match these filters" : "No issues yet"}</h2><p>{findings.length ? "Change or clear the filters to see more." : "Upload a ZAP report to see issues here."}</p>{!findings.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New report</button>}</section>}
         </>}
 
-        {section === "AI Review" && <><p>Choose a scan to read its consolidated AI analysis.</p><ScanHistory scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={id => { setResultScanId(id); setResultTab("AI analysis"); setSection("Scan Results"); }} /></>}
 
         {section === "Settings" && <>
           <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI keys</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>

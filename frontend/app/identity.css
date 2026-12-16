@@ -319,3 +319,18 @@ body { font-variant-numeric: tabular-nums; }
 :root[data-theme] .shell .sidebar { min-width:0; max-width:var(--sidebar-width); border-right:1px solid var(--sidebar-border); }
 :root[data-theme] .shell .sidebar .brand { flex-shrink:0; width:calc(100% + 32px); margin:0 -16px 10px; padding:20px; height:80px; min-height:80px; border:0; border-bottom:1px solid var(--sidebar-border); }
 :root[data-theme] .shell > main { border-left:0; }
+
+/* Shared page rhythm and contextual assessment navigation. */
+:root { --space-section:24px; --space-page:32px; }
+:root[data-theme] .shell > main > .content { padding-top:var(--space-page); }
+:root[data-theme] .shell .pagehead { margin:0 0 32px; gap:24px; }
+:root[data-theme] .shell .pagehead p { margin-bottom:0; }
+:root[data-theme] .shell .crumb-path { display:flex; align-items:center; gap:8px; min-width:0; }
+:root[data-theme] .shell .crumb-path button { border:0; padding:0; background:transparent; color:var(--text-muted); font:inherit; font-size:13px; cursor:pointer; }
+:root[data-theme] .shell .crumb-path button:hover { color:var(--link); }
+:root[data-theme] .shell .crumb-path>b { font-size:16px; }
+:root[data-theme] .shell .section-description { margin:-8px 0 20px; font-size:13px; line-height:1.6; color:var(--text-muted); }
+:root[data-theme] .shell .assessment-context { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin:0 0 24px; font-size:12px; color:var(--text-muted); }
+:root[data-theme] .shell .assessment-context button { display:inline-flex; align-items:center; gap:8px; }
+:root[data-theme] .shell .wb-card:not(.wb-metric) { border-radius:var(--radius-card); }
+@media(max-width:760px) { :root { --space-page:24px; }:root[data-theme] .shell .pagehead { margin-bottom:24px; gap:16px; }:root[data-theme] .shell .crumb-path>b { font-size:14px; } }

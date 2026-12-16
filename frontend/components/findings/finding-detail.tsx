@@ -211,7 +211,7 @@ export function FindingDetail({
   return (
     <div className="finding-detail-component panel">
       <button type="button" className="secondary finding-detail-back" onClick={onBack}>
-        <ChevronLeft size={17} /> Findings
+        <ChevronLeft size={17} /> Back to assessment findings
       </button>
 
       <header className="finding-detail-header">
