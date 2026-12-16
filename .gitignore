@@ -12,3 +12,6 @@ __pycache__/
 /docs/
 /AUTHENTICATION.md
 /test_groq_api.py
+
+/tmp/pdfs/
+/output/pdf/

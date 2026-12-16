@@ -1274,7 +1274,7 @@ export default function Home() {
   const assessmentQuery = assessmentSearch.trim().toLowerCase();
   const matchingAssessments = visibleScans.filter((scan) => {
     const info = targetFor(scan);
-    const searchable = `${info?.name ?? ""} ${info?.url ?? ""} ${scan.source}`.toLowerCase();
+    const searchable = `${info?.name ?? ""} ${info?.url ?? ""} ${scan.source} ${scan.id} ${uploaderName(scan)} ${scan.status}`.toLowerCase();
     return searchable.includes(assessmentQuery);
   });
   const overviewStats = summarizeFindings(matchingAssessments.flatMap((scan) => findingsFor(scan.id)));

@@ -56,3 +56,19 @@ class MonitoringTests(unittest.TestCase):
             self.assertEqual(client.post("/monitoring/ingest",content=body,headers=headers).json()["accepted"],1)
             self.assertEqual(client.post("/monitoring/ingest",content=body,headers=headers).json()["accepted"],0)
             self.assertIn(client.get("/monitoring/overview").status_code,(401,503))
+
+    def test_chart_totals_and_source_filter_agree(self):
+        from app.monitoring import build_router
+        for _ in range(5): record_event(self.db,self.event())
+        record_event(self.db,self.event(source="workbench",event_type="http_request",path="/",status_code=200))
+        self.db.commit()
+        overview=next(route.endpoint for route in build_router(lambda:None).routes if route.path.endswith("/overview"))
+        website=overview(days=7,source="website",db=self.db)
+        self.assertEqual(website["summary"]["requests"],5)
+        self.assertEqual(sum(row["requests"] for row in website["timeline"]),5)
+        self.assertEqual(sum(row["login_failures"] for row in website["timeline"]),5)
+        self.assertEqual(website["status_counts"]["open"],1)
+        workbench=overview(days=1,source="workbench",db=self.db)
+        self.assertEqual(workbench["summary"]["requests"],1)
+        self.assertEqual(sum(row["login_failures"] for row in workbench["timeline"]),0)
+        self.assertEqual(workbench["status_counts"],{})

@@ -85,3 +85,12 @@ The report uses redacted grouped observations, severity totals, and sample URL p
 **Alerts** and **Alert analytics** record local Workbench traffic and authentication outcomes, with explainable rules for repeated failed logins, access denials, request bursts and sensitive-path probes. No visitor is automatically declared an attacker. Gym monitoring stays in a waiting state until server logs are connected; see [monitoring setup](monitoring/README.md).
 
 AI guidance is generated automatically in a single scan report and displayed inline for each analyzed finding group: plain English, technical explanation, how to check, expected results, how to fix, verification of the fix, false-positive checks and evidence to record. Older report formats upgrade automatically when opened. Human decisions are never set by AI. The OWASP panel shows suggested mappings, not a claim of complete testing. Category names follow [OWASP Top 10:2025](https://top10.owasp.org/2025/) (CC BY 3.0).
+
+
+## Printable assessment reports
+
+Each scan exports its own PDF and self-contained HTML from the current saved assessment snapshot. Reports include the Pentest Workbench logo, A4 layout, executive summary, severity counts, scope, methodology, grouped finding types, consolidated AI check/fix guidance, an observations appendix, and blank assessor/reviewer organization, signature and date fields. PDF fonts are embedded; PDF headers and footers identify the assessment and page. HTML includes a Print / Save as PDF action and print styles. Signatures are completed manually; no approval or signature is invented.
+
+## Dynamic monitoring charts
+
+Alert analytics shows daily request counts and failed logins, plus the alert review-status distribution. Source and UTC calendar-period filters query recorded events; charts support keyboard inspection and a data table. There is no fabricated traffic. The receiver reports its row limits, and traffic CSV exports follow the current traffic search. A waiting website source needs authentic server/hosting logs before its charts contain data.

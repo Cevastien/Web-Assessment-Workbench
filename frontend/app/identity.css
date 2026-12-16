@@ -304,3 +304,13 @@ body { font-variant-numeric: tabular-nums; }
 @media(max-width:480px) {
   :root[data-theme] .shell .finding-controls { grid-template-columns: minmax(0,1fr); }
 }
+
+/* Sidebar surfaces share a continuous edge; success has its own clear state. */
+:root[data-theme] .sidebar .nav,:root[data-theme] .sidebar .nav.active { border:0; box-shadow:none; }
+:root[data-theme] .sidebar .brand { border:0; }
+:root[data-theme] .shell .notice:not(.error) { background:var(--ok-soft); color:var(--ok); border:1px solid var(--ok); }
+:root[data-theme] .shell .notice:not(.error) .notice-close { color:var(--ok); }
+:root[data-theme] .shell :is(button,a[download],summary,.table-action) { transition:background-color 160ms ease,border-color 160ms ease,color 160ms ease,transform 160ms ease; }
+@media(hover:hover) { :root[data-theme] .shell :is(.table-action,.desktopmenu,.notice-close,summary):hover { background:var(--surface-2); color:var(--text); } }
+:root[data-theme] .shell :is(button,a[download],summary):active:not(:disabled) { transform:scale(.98); }
+@media(prefers-reduced-motion:reduce) { :root[data-theme] .shell :is(button,a,summary):active { transform:none; } }

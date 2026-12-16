@@ -129,9 +129,15 @@ def build_router(get_db):
     def overview(days: int = 7, source: str = "all", db=Depends(get_db)):
         if days not in (1,7,30) or source not in ("all","workbench","website"):
             raise HTTPException(422, "Choose a supported monitoring period and source.")
-        since = datetime.now(timezone.utc)-timedelta(days=days)
-        events = db.scalars(select(TrafficEvent).where(TrafficEvent.observed_at >= since).order_by(TrafficEvent.observed_at.desc()).limit(20000)).all()
-        alerts = db.scalars(select(SecurityAlert).where(SecurityAlert.last_seen >= since).order_by(SecurityAlert.last_seen.desc()).limit(1000)).all()
+        now = datetime.now(timezone.utc)
+        since = (now-timedelta(days=days-1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        event_query = select(TrafficEvent).where(TrafficEvent.observed_at >= since)
+        alert_query = select(SecurityAlert).where(SecurityAlert.last_seen >= since)
+        if source != "all":
+            event_query = event_query.where(TrafficEvent.source == source)
+            alert_query = alert_query.where(SecurityAlert.source == source)
+        events = db.scalars(event_query.order_by(TrafficEvent.observed_at.desc()).limit(20000)).all()
+        alerts = db.scalars(alert_query.order_by(SecurityAlert.last_seen.desc()).limit(1000)).all()
         source_state = []
         for name in ("workbench","website"):
             latest = db.scalar(select(TrafficEvent).where(TrafficEvent.source == name).order_by(TrafficEvent.observed_at.desc()).limit(1))
@@ -139,12 +145,14 @@ def build_router(get_db):
         events = [row for row in events if source == "all" or row.source == source]
         alerts = [row for row in alerts if source == "all" or row.source == source]
         by_day = Counter(utc(row.observed_at).date().isoformat() for row in events)
+        failed_by_day = Counter(utc(row.observed_at).date().isoformat() for row in events if row.event_type == "login_failed")
         statuses = Counter(row.status for row in alerts)
         return {"sources":source_state, "period_days":days, "retention_days":30,
             "summary":{"requests":len(events), "login_failures":sum(row.event_type == "login_failed" for row in events),
                 "addresses":len({row.source_ip for row in events if row.source_ip != "unknown"}), "alerts":len(alerts),
                 "open":sum(row.status in ("open","in_review") for row in alerts), "confirmed":statuses["confirmed"], "false_positive":statuses["false_positive"]},
-            "timeline":[{"date":(datetime.now(timezone.utc)-timedelta(days=offset)).date().isoformat(), "requests":by_day[(datetime.now(timezone.utc)-timedelta(days=offset)).date().isoformat()]} for offset in reversed(range(days))],
+            "status_counts":dict(statuses),
+            "timeline":[{"date":(datetime.now(timezone.utc)-timedelta(days=offset)).date().isoformat(), "requests":by_day[(datetime.now(timezone.utc)-timedelta(days=offset)).date().isoformat()], "login_failures":failed_by_day[(datetime.now(timezone.utc)-timedelta(days=offset)).date().isoformat()]} for offset in reversed(range(days))],
             "alerts":[{"id":row.id,"source":row.source,"site":row.site,"source_ip":row.source_ip,"severity":row.severity,"title":row.title,"status":row.status,"event_count":row.event_count,"first_seen":row.first_seen,"last_seen":row.last_seen,"details":row.details,"notes":row.reviewer_notes} for row in alerts],
             "events":[{"id":row.id,"source":row.source,"source_ip":row.source_ip,"address_trust":row.address_trust,"path":row.path,"method":row.method,"status_code":row.status_code,"event_type":row.event_type,"observed_at":row.observed_at} for row in events[:100]],
             "limits":{"events":20000,"alerts":1000,"displayed_events":100}, "website":os.getenv("MONITOR_WEBSITE_URL", "https://contnental-gym.vercel.app")}

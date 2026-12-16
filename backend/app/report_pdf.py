@@ -1,36 +1,51 @@
 """Render a single assessment snapshot. No database or external network reads."""
 
+from collections import Counter
 from datetime import datetime, timezone
 from io import BytesIO
 import re
 from xml.sax.saxutils import escape
 
+from pathlib import Path
+import reportlab
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.platypus import CondPageBreak, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Table, TableStyle
+from reportlab.platypus import CondPageBreak, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .assessment_metrics import SEVERITIES
+from .report_branding import draw_logo
 
+
+# Embed the same portable typefaces on every page and printer.
+_FONT_DIR = Path(reportlab.__file__).parent / "fonts"
+for _name, _file in (("Workbench", "Vera.ttf"), ("Workbench-Bold", "VeraBd.ttf"),
+                     ("Workbench-Italic", "VeraIt.ttf"), ("Workbench-BoldItalic", "VeraBI.ttf")):
+    if _name not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(_name, str(_FONT_DIR / _file)))
+pdfmetrics.registerFontFamily("Workbench", normal="Workbench", bold="Workbench-Bold",
+                             italic="Workbench-Italic", boldItalic="Workbench-BoldItalic")
 
 _INK = colors.HexColor("#1f2328")
 _MUTED = colors.HexColor("#51596a")
-_ACCENT = colors.HexColor("#5030d6")
+_ACCENT = colors.HexColor("#b23e00")
 _BORDER = colors.HexColor("#dce0e8")
 _SOFT = colors.HexColor("#f4f5f9")
-_RISK_COLORS = {"critical": "#a11825", "high": "#c3222c", "medium": "#805b00", "low": "#247a33"}
+_RISK_COLORS = {"critical": "#a11825", "high": "#b4521c", "informational": "#356778", "medium": "#805b00", "low": "#247a33"}
 _DECISIONS = {"needs_review": "To review", "confirmed": "Confirmed", "rejected": "False positive"}
 
-_BODY = ParagraphStyle("Body", fontName="Helvetica", fontSize=10, leading=14.5, textColor=_INK,
+_BODY = ParagraphStyle("Body", fontName="Workbench", fontSize=10, leading=14.5, textColor=_INK,
                        spaceAfter=4, splitLongWords=True, allowOrphans=False)
-_TITLE = ParagraphStyle("Title", parent=_BODY, fontName="Helvetica-Bold", fontSize=23, leading=28,
+_TITLE = ParagraphStyle("Title", parent=_BODY, fontName="Workbench-Bold", fontSize=23, leading=28,
                         spaceAfter=12, keepWithNext=True)
 _HEADING = ParagraphStyle("Heading", parent=_TITLE, fontSize=14, leading=18, spaceBefore=13, spaceAfter=7)
 _SUBHEAD = ParagraphStyle("Subhead", parent=_HEADING, fontSize=11, leading=15, textColor=_ACCENT,
                           spaceBefore=8, spaceAfter=5)
 _CELL = ParagraphStyle("Cell", parent=_BODY, fontSize=9, leading=12.5, spaceAfter=0, allowOrphans=True)
-_LABEL = ParagraphStyle("Label", parent=_CELL, fontName="Helvetica-Bold", textColor=_MUTED, fontSize=8)
-_COUNT = ParagraphStyle("Count", parent=_CELL, fontName="Helvetica-Bold", fontSize=18, leading=22)
+_LABEL = ParagraphStyle("Label", parent=_CELL, fontName="Workbench-Bold", textColor=_MUTED, fontSize=8)
+_COUNT = ParagraphStyle("Count", parent=_CELL, fontName="Workbench-Bold", fontSize=18, leading=22)
 _STEP = ParagraphStyle("Step", parent=_BODY, leftIndent=18, bulletIndent=2, bulletColor=_ACCENT)
 _REGISTER_TITLE = ParagraphStyle("Register title", parent=_HEADING, keepWithNext=False)
 
@@ -38,7 +53,7 @@ _REGISTER_TITLE = ParagraphStyle("Register title", parent=_HEADING, keepWithNext
 def _text(value, fallback="Not recorded") -> str:
     if not isinstance(value, (str, int, float)):
         return fallback
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(value)).strip() or fallback
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(value)).translate(str.maketrans({"\u2010":"-","\u2011":"-","\u2012":"-","\u2013":"-","\u2014":"-","\u2192":"->","\u2265":">=","\u2264":"<="})).strip() or fallback
 
 
 def _safe(value) -> str:
@@ -78,7 +93,7 @@ def _metrics(summary, width):
     cells = [[Paragraph(name.upper(), _LABEL), Paragraph(_safe(count), _COUNT)] for name, count in metrics]
     return Table([cells], colWidths=[width / len(cells)] * len(cells), style=TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), _SOFT),
-        ("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#ede8ff")),
+        ("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#fae8dc")),
         ("LINEBEFORE", (1, 0), (-1, 0), 0.5, _BORDER),
         ("TOPPADDING", (0, 0), (-1, -1), 9), ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
         ("LEFTPADDING", (0, 0), (-1, -1), 10),
@@ -115,7 +130,7 @@ def _register(findings, width):
             review.append(Paragraph("Retest " + _safe(item["retest_status"]), _CELL))
         rows.append([Paragraph(str(index), _CELL), details,
                      Paragraph(f'<font color="{color}"><b>{_safe(severity.capitalize())}</b></font>', _CELL), review])
-    return _Register(rows, colWidths=[41, width - 231, 80, 110], repeatRows=1, splitInRow=72, style=TableStyle([
+    return _Register(rows, colWidths=[32, width - 252, 100, 120], repeatRows=1, splitInRow=72, style=TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f4")),
         ("LINEBELOW", (0, 0), (-1, -1), 0.5, _BORDER),
@@ -186,28 +201,41 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
     buffer = BytesIO()
     target = target or {}
     generated = _timestamp(summary.get("generated_at"))
-    doc = SimpleDocTemplate(buffer, pagesize=letter, leftMargin=36, rightMargin=36,
-                            topMargin=54, bottomMargin=50, title="Security Assessment Report")
+    doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=42, rightMargin=42,
+                            topMargin=72, bottomMargin=54, title="Security Assessment Report", author="Pentest Workbench", subject="Assessment " + str(scan.get("id", "")))
     width = doc.width - 12  # The default Platypus frame has six points of padding on either side.
 
     def page_chrome(canvas, document):
         canvas.saveState()
-        canvas.setFillColor(_ACCENT)
-        canvas.roundRect(42, 756, 10, 10, 2, stroke=0, fill=1)
-        canvas.setFont("Helvetica-Bold", 9)
+        page_width, page_height = document.pagesize
+        draw_logo(canvas, 48, page_height - 45, 24)
+        canvas.setFont("Workbench-Bold", 9)
         canvas.setFillColor(_INK)
-        canvas.drawString(59, 758, "PENTEST WORKBENCH")
-        canvas.setFont("Helvetica", 9)
+        canvas.drawString(80, page_height - 31, "PENTEST WORKBENCH")
+        canvas.setFont("Workbench", 8)
         canvas.setFillColor(_MUTED)
-        canvas.drawRightString(570, 758, "Website security review")
+        canvas.drawRightString(page_width - 48, page_height - 31, "WEB SECURITY ASSESSMENT")
         canvas.setStrokeColor(_BORDER)
-        canvas.line(42, 746, 570, 746)
-        canvas.line(42, 43, 570, 43)
-        canvas.drawString(42, 26, f"Generated {generated}")
-        canvas.drawRightString(570, 26, f"Page {document.page}")
+        canvas.line(48, page_height - 56, page_width - 48, page_height - 56)
+        canvas.line(48, 44, page_width - 48, 44)
+        canvas.setFont("Workbench", 7)
+        canvas.drawString(48, 30, f"Generated {generated}")
+        canvas.drawString(48, 18, "CONFIDENTIAL | Assessment " + _text(scan.get("id")))
+        canvas.drawRightString(page_width - 48, 30, f"Page {document.page}")
         canvas.restoreState()
 
-    story = [Paragraph("Security Assessment Report", _TITLE), _metrics(summary, width)]
+    story = [Paragraph("ASSESSMENT RECORD / GENERATED SNAPSHOT", _LABEL), Spacer(1, 14),
+             Paragraph("Security Assessment Report", _TITLE),
+             Paragraph(_safe(target.get("name")), _HEADING),
+             Paragraph(_safe(target.get("url")), _BODY), Spacer(1, 14),
+             Paragraph("<b>Report reference</b> " + _safe(scan.get("id")), _BODY),
+             Paragraph("<b>Assessment date</b> " + _timestamp(scan.get("created_at")), _BODY),
+             Paragraph("<b>Prepared by</b> " + _safe(scan.get("uploaded_by_surname")), _BODY),
+             Spacer(1, 14), _metrics(summary, width),
+             Paragraph("Executive summary", _HEADING),
+             Paragraph(f"This report records {_safe(summary.get('total', len(findings)))} scanner observations. "
+                       f"{_safe(summary.get('validated_count', 0))} have been confirmed by an assessor. "
+                       "Scanner severity and AI suggestions require human verification; a completed scan does not establish that the application is secure.", _BODY)]
     risks = _mapping(summary.get("severity_counts"))
     validated_risks = _mapping(summary.get("validated_severity_counts"))
     distribution = " &nbsp; &nbsp; ".join(
@@ -216,7 +244,7 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
         if key != "unknown" or risks.get(key))
     story.append(Paragraph("<b>Risk levels</b> &nbsp; " + distribution, _BODY))
     story.append(Paragraph(f'<b>High or critical</b> &nbsp;{_safe(summary.get("high_risk"))}'
-                           f' &nbsp; &nbsp; <b>Reviewed by AI</b> &nbsp;{_safe(summary.get("ai_reviewed"))}', _BODY))
+                           f' &nbsp; &nbsp; <b>Scan AI analysis</b> &nbsp;{_safe(_text(_mapping(scan.get("ai_report")).get("status")).capitalize())}', _BODY))
     validated_distribution = " &nbsp; &nbsp; ".join(
         f'<font color="{_RISK_COLORS.get(key, "#51596a")}">{key.capitalize()} <b>{_safe(validated_risks.get(key, 0))}</b></font>'
         for key in SEVERITIES
@@ -228,7 +256,7 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
         f'&nbsp; &nbsp; <b>High or critical</b> &nbsp;{_safe(summary.get("validated_high_risk", 0))}', _BODY))
     story.append(Paragraph("<b>Validated severity levels</b> &nbsp; " + validated_distribution, _BODY))
 
-    story.append(Paragraph("Assessment details", _HEADING))
+    story.extend([PageBreak(), Paragraph("Assessment details", _HEADING)])
     _add(story, "Target", target.get("name"))
     _add(story, "Website", target.get("url"))
     _add(story, "Application", target.get("application_description"))
@@ -247,12 +275,16 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
     for label, key in (("In scope", "in_scope"), ("Out of scope", "out_of_scope")):
         _add(story, label, "\n".join(_text(url) for url in _items(target.get(key))) or "None recorded")
     _add(story, "Methodology", scan.get("method"))
-    story.extend([CondPageBreak(155 if findings else 68), Paragraph("Findings and decisions", _REGISTER_TITLE)])
-    if findings:
-        story.append(_register(findings, width))
-    else:
-        story.append(Paragraph("No findings were recorded for this assessment.", _BODY))
-
+    groups = Counter((_text(item.get("title") or item.get("vuln_name")), _severity(item)) for item in findings)
+    if groups:
+        story.extend([CondPageBreak(160), Paragraph("Finding types in this assessment", _HEADING)])
+        group_rows = [[Paragraph(value, _LABEL) for value in ("FINDING TYPE", "SEVERITY", "COUNT")]]
+        for (title, severity), count in groups.items():
+            group_rows.append([Paragraph(_safe(title), _CELL), Paragraph(_safe(severity.capitalize()), _CELL), Paragraph(str(count), _CELL)])
+        story.append(LongTable(group_rows, colWidths=[width - 145, 100, 45], repeatRows=1, style=TableStyle([
+            ("BACKGROUND", (0,0), (-1,0), _SOFT), ("VALIGN",(0,0),(-1,-1),"TOP"),
+            ("LINEBELOW",(0,0),(-1,-1),.5,_BORDER), ("TOPPADDING",(0,0),(-1,-1),7),
+            ("BOTTOMPADDING",(0,0),(-1,-1),7)])))
     ai = scan.get("ai_report") or {}
     if ai.get("status") == "complete":
         story.append(Paragraph("Consolidated AI analysis", _HEADING))
@@ -260,7 +292,8 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
         for priority in ai.get("priorities", []):
             _add(story, priority.get("title", "Priority"), str(priority.get("reason", "")) + "\n" + str(priority.get("recommended_action", "")))
         for advice in ai.get("guidance", []):
-            _add(story, advice.get("title", "Finding guidance"), advice.get("plain_english"))
+            story.extend([CondPageBreak(160), Paragraph(_safe(advice.get("title", "Finding guidance")), _SUBHEAD)])
+            _add(story, "In plain English", advice.get("plain_english"))
             _add(story, "Technical explanation", advice.get("technical_details"))
             for label, key in (("How to check", "how_to_check"), ("Verify the fix", "verify_fix")):
                 _add(story, label, "\n".join(str(step.get("action", "")) + " Expected: " + str(step.get("expected_result", "")) for step in advice.get(key, [])))
@@ -277,5 +310,30 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
     elif findings:
         story.append(Paragraph("No findings have been confirmed by an assessor.", _BODY))
     story.extend([Paragraph("Limitations", _HEADING), Paragraph(_safe(scan.get("limitations")), _BODY)])
+    story.extend([PageBreak(), Paragraph("Appendix / observations register", _HEADING),
+                  Paragraph("Every observation belongs to this assessment only. Pending observations are not confirmed vulnerabilities.", _BODY)])
+    if findings:
+        story.append(_register(findings, width))
+    else:
+        story.append(Paragraph("No findings were recorded for this assessment.", _BODY))
+    story.extend([PageBreak(), Paragraph("Review & sign-off", _TITLE)])
+    _add(story, "Application", target.get("name"))
+    _add(story, "Assessment reference", scan.get("id"))
+    story.append(Paragraph("Complete the fields below after reviewing the scope, evidence, limitations and recorded decisions. This report is unsigned until signed manually.", _BODY))
+    story.append(Spacer(1, 20))
+    signature_cells = []
+    for role, name in (("PREPARED BY / ASSESSOR", scan.get("uploaded_by_surname") or "________________________"),
+                       ("REVIEWED BY / AUTHORIZED REVIEWER", "________________________")):
+        signature_cells.append([Paragraph(role, _LABEL), Spacer(1, 12),
+            Paragraph("Name: " + _safe(name), _BODY), Spacer(1, 12),
+            Paragraph("Organization: ____________________", _CELL), Spacer(1, 28),
+            Paragraph("Signature: _______________________", _CELL), Spacer(1, 16),
+            Paragraph("Date: ___________________________", _CELL)])
+    story.append(Table([signature_cells], colWidths=[width / 2] * 2, style=TableStyle([
+        ("VALIGN", (0,0), (-1,-1), "TOP"), ("BOX", (0,0),(-1,-1),.6,_BORDER),
+        ("INNERGRID", (0,0),(-1,-1),.6,_BORDER), ("TOPPADDING",(0,0),(-1,-1),16),
+        ("BOTTOMPADDING",(0,0),(-1,-1),20), ("LEFTPADDING",(0,0),(-1,-1),14)])))
+    story.append(Spacer(1, 20))
+    story.append(Paragraph("Sign-off records the named reviewers' acknowledgement of this assessment snapshot. It does not replace remediation verification or authorize additional testing.", _BODY))
     doc.build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
     return buffer.getvalue()

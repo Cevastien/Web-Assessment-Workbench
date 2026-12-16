@@ -69,3 +69,9 @@ button.card:hover { border-color:var(--accent,#603bfa); }
 
 .overviewStats > div { padding: 18px; align-items: flex-start; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; }
 .overviewStats > div > span { order: -1; font-size: 11px; }
+
+.status[data-state="complete"] { background:var(--ok-soft); color:var(--ok); border-color:var(--ok); }
+.status[data-state="failed"] { background:var(--err-soft); color:var(--err); border-color:var(--err); }
+.status[data-state="running"] { background:var(--warn-soft); color:var(--warn); border-color:var(--warn); }
+
+.tool[data-state="complete"] > span { color:var(--ok); font-weight:500; }

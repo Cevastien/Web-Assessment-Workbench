@@ -3309,99 +3309,21 @@ def _report_findings(scan_id: str, db: Session) -> list[Finding]:
 
 @app.get("/reports/{scan_id}")
 def assessment_report(scan_id: str, db: Session = Depends(get_db)):
+    from .report_html import render_assessment_html
+    from fastapi.responses import HTMLResponse
     _consistent_read(db)
     scan = db.get(Scan, scan_id, populate_existing=True)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found.")
     target = db.get(Target, scan.target_id, populate_existing=True)
-    findings = _report_findings(scan_id, db)
-    confirmed = [item for item in findings if decision_for(item) == "confirmed"]
-    def html_ai_steps(title: str, steps: list) -> str:
-        if not steps:
-            return ""
-        cards = []
-        for step in steps:
-            if not isinstance(step, dict):
-                continue
-            actions = "".join("<li>" + html.escape(str(action)) + "</li>" for action in step.get("steps", []))
-            cards.append("<h4>" + html.escape(str(step.get("tool") or "Manual review")) + "</h4><p><b>Where:</b> "
-                + html.escape(str(step.get("where") or "")) + "</p><ol>" + actions + "</ol><p><b>Expected:</b> "
-                + html.escape(str(step.get("expected_result") or "")) + "</p>")
-        return "<h3>" + html.escape(title) + "</h3>" + "".join(cards)
+    findings = _report_findings(scan.id, db)
+    metadata = scan_payload(scan, db, findings=findings)
+    metadata["method"], metadata["limitations"] = report_method(scan)
+    summary = {**metadata["summary"], "generated_at": datetime.now(timezone.utc).isoformat()}
+    rows = [finding_payload(item, scan_row=metadata) for item in findings]
+    report = render_assessment_html(metadata, target_payload(target) if target else None, rows, summary)
+    return HTMLResponse(report, headers={"Cache-Control": "private, no-store", "Content-Disposition": "attachment; filename=assessment-" + scan_id + ".html", "X-Content-Type-Options": "nosniff"})
 
-    rows_list = []
-    for item in confirmed:
-        result = item.ai_analysis.get("result", {}) if isinstance(item.ai_analysis, dict) else {}
-        if not isinstance(result, dict):
-            result = {}
-        rows_list.append(
-            "<article><h2>" + html.escape(item.title) + "</h2><p><b>Current severity:</b> "
-            + effective_severity(item).capitalize() + " · <b>AI suggested severity:</b> "
-            + html.escape(str(result.get("suggested_severity") or "Unavailable")) + " · <b>Evidence assessment:</b> "
-            + html.escape(str(result.get("evidence_assessment") or "Unavailable")) + " · <b>ZAP severity:</b> "
-            + html.escape(item.scanner_severity) + " · <b>URL:</b> " + html.escape(item.url)
-            + "</p><p>" + html.escape(item.description) + "</p><p><b>Evidence:</b> "
-            + html.escape(item.evidence or "No evidence supplied") + "</p><p><b>AI explanation:</b> "
-            + html.escape(str(result.get("explanation") or item.ai_explanation or "AI analysis unavailable"))
-            + "</p><p><b>Remediation summary:</b> " + html.escape(str(result.get("remediation") or item.ai_remediation or "Unavailable"))
-            + "</p>" + html_ai_steps("Developer fix steps", result.get("fix_steps", []))
-            + html_ai_steps("Verify the fix", result.get("verification_steps", []))
-            + "<p><b>Assessor verification notes:</b> " + html.escape(item.assessor_comment or "Not provided") + "</p></article>"
-        )
-    rows = "".join(rows_list)
-    in_scope = "".join("<li>" + html.escape(item) + "</li>" for item in target.in_scope)
-    out_scope = "".join("<li>" + html.escape(item) + "</li>" for item in target.out_of_scope)
-    method, limitations = report_method(scan)
-    discovered_rows = "".join("<li>" + html.escape(item) + "</li>" for item in (scan.raw_output or {}).get("discovered_endpoints", []))
-    uploader = scan_payload(scan, db, findings=findings)
-    severity_totals = {level: 0 for level in ("critical", "high", "medium", "low", "informational", "unknown")}
-    for item in findings:
-        level = effective_severity(item)
-        severity_totals[level] = severity_totals.get(level, 0) + 1
-    severity_html = "".join("<td><b>" + str(count) + "</b><br>" + html.escape(level.title()) + "</td>" for level, count in severity_totals.items())
-    observations_html = "".join("<tr><td>" + html.escape(item.title) + "</td><td>" + html.escape(effective_severity(item).title())
-        + "</td><td>" + html.escape(item.url) + "</td><td>" + html.escape(decision_for(item)) + "</td></tr>" for item in findings)
-    uploader_label = uploader.get("uploaded_by_surname") or "Unknown"
-    if uploader.get("uploaded_by_email"):
-        uploader_label += " (" + uploader["uploaded_by_email"] + ")"
-    ai_report = (scan.raw_output or {}).get("ai_report") or {}
-    ai_html = ""
-    if ai_report.get("status") == "complete":
-        ai_html = "<h2>Consolidated AI analysis</h2><p>" + html.escape(str(ai_report.get("summary", ""))) + "</p>"
-        for priority in ai_report.get("priorities", []):
-            ai_html += "<h3>" + html.escape(str(priority.get("title", ""))) + "</h3><p>" + html.escape(str(priority.get("reason", ""))) + "</p><p>" + html.escape(str(priority.get("recommended_action", ""))) + "</p>"
-        for advice in ai_report.get("guidance", []):
-            ai_html += "<h3>" + html.escape(str(advice.get("title", ""))) + "</h3><p>" + html.escape(str(advice.get("plain_english", ""))) + "</p><p>" + html.escape(str(advice.get("technical_details", ""))) + "</p>"
-            for heading, key in (("How to check", "how_to_check"), ("Verify the fix", "verify_fix")):
-                ai_html += "<h4>" + heading + "</h4><ol>" + "".join("<li>" + html.escape(str(step.get("action", ""))) + " Expected: " + html.escape(str(step.get("expected_result", ""))) + "</li>" for step in advice.get(key, [])) + "</ol>"
-            ai_html += "<h4>How to fix</h4><ol>" + "".join("<li>" + html.escape(str(step)) + "</li>" for step in advice.get("how_to_fix", [])) + "</ol><p><b>Possible false positive:</b> " + html.escape(str(advice.get("false_positive_notes", ""))) + "</p>"
-        for heading, key in (("Next steps", "next_steps"), ("AI limitations", "limitations")):
-            ai_html += "<h3>" + heading + "</h3><ul>" + "".join("<li>" + html.escape(str(value)) + "</li>" for value in ai_report.get(key, [])) + "</ul>"
-    report = (
-        "<!doctype html><html><meta charset='utf-8'><title>Assessment report</title>"
-        "<style>body{font:16px/1.6 Arial,sans-serif;max-width:850px;margin:40px auto;color:#191919}"
-        "h1{color:#603bfa}article{border-top:1px solid #ccc;padding:12px 0}table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid #ddd;padding:9px;text-align:left;overflow-wrap:anywhere}</style>"
-        "<h1>Security Assessment Report</h1><p><b>Target:</b> " + html.escape(target.name) + " (" + html.escape(target.url) + ")</p>"
-        "<p><b>Scan ID:</b> " + html.escape(scan.id) + " · <b>Execution status:</b> " + html.escape(scan.status) + "</p>"
-        "<h2>Severity summary</h2><table><tr>" + severity_html + "</tr></table><p>Counts include scanner observations and assessor adjustments; they do not imply confirmation.</p>"
-        "<p><b>Application:</b> " + html.escape(target.application_description or "Not provided") + "</p>"
-        "<p><b>Owner contact:</b> " + html.escape(target.owner_contact) + "</p>"
-        "<p><b>Uploaded by:</b> " + html.escape(uploader_label) + "</p>"
-        "<p><b>Authorization:</b> assessor confirmation recorded at registration; authorization documents were not independently verified by this platform.</p>"
-        "<h2>Assessment scope</h2><b>In scope</b><ul>" + in_scope + "</ul><b>Out of scope</b><ul>" + out_scope + "</ul>"
-        "<h2>Discovered pages and endpoints</h2><ul>" + (discovered_rows or "<li>No pages were recorded.</li>") + "</ul>"
-        "<h2>Method and tools</h2><p>" + html.escape(method) + "</p>"
-        "<p><b>Configuration:</b> " + html.escape(json.dumps(scan.configuration, sort_keys=True)) + "</p>"
-        "<p><b>Assessment date:</b> " + html.escape(scan.created_at.isoformat()) + "</p>"
-        "<p><b>Confirmed findings:</b> " + str(len(confirmed)) + " · <b>Unconfirmed:</b> " + str(len(findings)-len(confirmed)) + "</p>"
-        "<h2>All recorded findings in this scan</h2><table><thead><tr><th>Finding</th><th>Severity</th><th>URL</th><th>Assessor decision</th></tr></thead><tbody>" + observations_html + "</tbody></table>"
-        + ai_html + "<h2>Confirmed vulnerabilities</h2>" + (rows or "<p>No findings have been confirmed by an assessor.</p>")
-        + "<h2>Limitations</h2><p>" + html.escape(limitations) + "</p>"
-        "<h2>Conclusion</h2><p>" + str(len(confirmed)) + " finding(s) were marked Confirmed by the assessor. "
-        "This result is limited to the recorded scanner output and assessor review.</p></html>"
-    )
-    from fastapi.responses import HTMLResponse
-    return HTMLResponse(report, headers={"Cache-Control": "private, no-store", "Content-Disposition":"attachment; filename=assessment-" + scan_id + ".html"})
 
 @app.get("/reports/{scan_id}/pdf")
 def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db)):

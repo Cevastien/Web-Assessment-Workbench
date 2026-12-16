@@ -27,3 +27,5 @@
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 900px) { .pipeline { grid-template-columns: 1fr; } .root { padding: 18px; } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+.done > span { color:var(--ok); }
