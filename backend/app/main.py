@@ -760,7 +760,7 @@ async def health():
     elif ai_provider == "groq":
         groq_token = os.getenv("GROQ_API_KEY", "").strip()
         if not groq_token:
-            ai = {"status": "ready", "detail": "Groq is selected; provide your personal API key in first-time setup or AI settings to request reviews"}
+            ai = {"status": "unavailable", "detail": "Set GROQ_API_KEY in the backend .env file, then recreate the backend service. Scanning and human review remain available without AI."}
         else:
             cached_ai = _GROQ_HEALTH_CACHE.get("value")
             if _GROQ_HEALTH_CACHE.get("expires", 0) > time.monotonic() and cached_ai:

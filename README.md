@@ -38,11 +38,11 @@ Paste the key after `GROQ_API_KEY=`, save and close Notepad. Leave the other gen
 ### 4. Start the app
 
 ```powershell
-docker compose up -d --build
+docker compose up -d --build --wait --wait-timeout 240
 docker compose ps
 ```
 
-Open **[http://localhost:3000](http://localhost:3000)**. The first build can take several minutes; ZAP needs additional startup time.
+Open **[http://localhost:3000](http://localhost:3000)**. The first build can take several minutes. The command waits for ZAP, the API and the page to be healthy before returning. If it times out, check Docker Desktop and `docker compose logs --tail=60 backend zap`, then rerun the same command. You do not need to start ZAP manually.
 
 ```text
 Username: admin
@@ -172,7 +172,7 @@ cd Web-Assessment-Workbench
 docker run --rm -v "$(pwd):/workspace" -w /workspace python:3.12-slim python scripts/setup_local.py --demo
 nano .env
 docker compose config --quiet
-docker compose up -d --build
+docker compose up -d --build --wait --wait-timeout 240
 ```
 
 ### Prefer your own administrator on first setup?

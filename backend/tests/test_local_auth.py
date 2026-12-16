@@ -41,6 +41,13 @@ class LocalAdminTests(unittest.TestCase):
         return self.client.post("/auth/local/login", headers={"Origin": "http://localhost:3000"},
                                 json={"username": "admin", "password": password or self.password})
 
+    def test_missing_ai_key_is_unavailable_with_backend_setup_instructions(self):
+        with patch.dict(os.environ, {"AI_PROVIDER": "groq", "GROQ_API_KEY": "", "ZAP_BASE_URL": "", "ZAP_API_KEY": ""}):
+            service = self.client.get("/health").json()["services"]["ai"]
+        self.assertEqual(service["status"], "unavailable")
+        self.assertIn("backend .env", service["detail"])
+        self.assertNotIn("personal API key", service["detail"])
+
     def test_password_hash_is_salted_and_never_plaintext(self):
         self.assertNotEqual(self.hash, local_auth.password_hash(self.password))
         self.assertNotIn(self.password, self.hash)

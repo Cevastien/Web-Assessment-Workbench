@@ -14,7 +14,15 @@ services:
       MONITOR_INGEST_KEY: ${MONITOR_INGEST_KEY:-}
       MONITOR_WEBSITE_URL: ${MONITOR_WEBSITE_URL:-https://contnental-gym.vercel.app}
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
-    depends_on: [backend]
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/icon.svg').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
   backend:
     build: ./backend
     ports: ["127.0.0.1:${WORKBENCH_API_PORT:-8011}:8000"]
@@ -47,7 +55,13 @@ services:
       database:
         condition: service_healthy
       zap:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/auth/session', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
   database:
     image: postgres:16-alpine
     environment:
