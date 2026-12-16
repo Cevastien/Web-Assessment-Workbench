@@ -103,3 +103,10 @@ Traffic and login history uses server pagination (10/25/50/100 rows), with exact
 Overview shows a short summary and the three latest assessments. **Assessments** is the single searchable library for saved and running scans. Open a run to access its Overview, Findings, OWASP categories, AI analysis, HTML/PDF exports, comparison and re-scan actions. Individual finding evidence returns to that run’s Findings tab; findings and AI reports remain scoped to their assessment.
 
 **Alerts** contains detection review and evidence notes. **Alert analytics** contains traffic charts, review outcome charts and paginated traffic/login history. Connection setup stays in an expandable section. Settings retains website scope, AI provider and appearance configuration.
+
+
+### Human assessor review queue
+
+**Findings** opens a dedicated review queue, initially scoped to the latest assessment. Change the assessment selector to inspect a different run or explicitly view all runs; each row keeps its URL and assessment ID. To review, Confirmed, False positives, Verified fixes and All filters show counts for the selected scope. Search, severity filtering and pagination remain available.
+
+The direct decision flow is **Findings → Review → Confirm / False positive**. The evidence-note field receives focus when a finding opens. Scanner evidence and the saved AI guidance remain visible beside the decision form. Saving returns to the same queue, preserves its filters, updates the status counts and retains the backend audit record. Saving failures keep the note and display an error rather than closing the finding. A verified fix still requires a passed retest; confirming an observation does not mark it fixed.

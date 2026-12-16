@@ -71,6 +71,7 @@ async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
 const nav = [
   { group: "Assessment", label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
   { label: "Assessments", name: "Assessments", icon: IconListDetails },
+  { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
   { group: "Monitoring", label: "Security Alerts", name: "Alerts", icon: IconAlertTriangle },
   { label: "Traffic Analytics", name: "Alert analytics", icon: IconActivity },
   { group: "Workspace", label: "Settings", name: "Settings", icon: IconSettings },
@@ -426,7 +427,6 @@ export default function Home() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [section, setSection] = useState("Dashboard");
   // Every destination starts at its heading, including drill-downs from long lists.
-  useEffect(() => { window.scrollTo({top:0,behavior:"instant"}); }, [section]);
   const [health, setHealth] = useState<Health | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [formMode, setFormMode] = useState<"target" | "assessment">("target");
@@ -459,7 +459,7 @@ export default function Home() {
   const [rescanSetup, setRescanSetup] = useState<Partial<ScanSetup> | undefined>();
   const [findingSearch, setFindingSearch] = useState("");
   const [findingSeverityFilter, setFindingSeverityFilter] = useState("Any risk level");
-  const [findingReviewFilter, setFindingReviewFilter] = useState("Any status");
+  const [findingReviewFilter, setFindingReviewFilter] = useState("needs_review");
   const [findingPage, setFindingPage] = useState(1);
   const [findingsPageSize, setFindingsPageSize] = useState(10);
   const [findingPriorityRankings, setFindingPriorityRankings] = useState<FindingPriority[]>([]);
@@ -488,6 +488,7 @@ export default function Home() {
   const [groqTestResult, setGroqTestResult] = useState("");
   const [groqTestError, setGroqTestError] = useState("");
   const [selectedFindingId, setSelectedFindingId] = useState("");
+  useEffect(() => { window.scrollTo({top:0,behavior:"instant"}); }, [section,selectedFindingId]);
   const [findingActionMeta, setFindingActionMeta] = useState<Record<string, FindingActionMeta>>({});
   const [findingActionMetaOwner, setFindingActionMetaOwner] = useState("");
   const [findingActionDialog, setFindingActionDialog] = useState<FindingActionDialog | null>(null);
@@ -868,12 +869,14 @@ export default function Home() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not save decision");
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
-      await refreshActivity();
+      void refreshActivity().catch(() => undefined);
       setNoticeError(false);
-      setNotice(`Finding marked ${verification.replace("_", " ")}. This decision is saved to the audit.`);
+      setNotice(`Finding marked ${verification === "rejected" ? "false positive" : verification.replace("_", " ")}. This decision is saved to the audit.`);
+      return true;
     } catch (error) {
       setNoticeError(true);
       setNotice(error instanceof Error ? error.message : "Could not save decision");
+      return false;
     }
   }
 
@@ -1470,6 +1473,7 @@ export default function Home() {
       severity,
       status: backendStatus,
       url: item.url,
+      evidence: item.evidence,
       summary: plainText(item.description || item.evidence || "The ZAP report did not include a description."),
       repository: repositoryName,
       branch: repositoryBranch,
@@ -1552,7 +1556,7 @@ export default function Home() {
     setIssueUploaderFilter("all");
     setFindingSearch("");
     setFindingSeverityFilter("Any risk level");
-    setFindingReviewFilter("Any status");
+    setFindingReviewFilter("needs_review");
     setSelectedFindingId(findingId);
     setSection("Vulnerability Findings");
   }
@@ -1560,19 +1564,21 @@ export default function Home() {
   function renderFindingCard(item: Finding) {
     return <FindingDetail
       finding={findingDetailModel(item)}
-      onDecide={(decision: FindingDecision, note: string) => {
+      onDecide={async (decision: FindingDecision, note: string) => {
         const verification = decision === 'confirmed' ? 'confirmed' : decision === 'false_positive' ? 'rejected' : 'needs_review';
         const comment = decision === 'accepted_risk'
           ? `Accepted risk recorded for assessor review. ${note}`.trim()
           : decision === 'needs_info' ? `More information needed. ${note}`.trim() : note;
-        void decideFinding(item, verification, comment);
+        const saved = await decideFinding(item, verification, comment);
+        if (saved) setSelectedFindingId("");
+        return saved;
       }}
       sectionLoading={groqSectionRunning.find((key) => key.startsWith(`${item.id}:`))?.split(":").at(-1)}
       sectionError={groqSectionError}
       onReviewSection={(section: GroqReviewSectionKey, refresh: boolean) => reviewFindingSection(item, section, refresh)}
       scanAi={scanById.get(item.scan_id)?.ai_report}
       onScanAnalysis={() => { setResultScanId(item.scan_id); setResultTab("AI analysis"); setSection("Scan Results"); }}
-      onBack={() => { setResultScanId(item.scan_id); setResultTab("Findings"); setSection("Scan Results"); }}
+      onBack={() => setSelectedFindingId("")}
     />;
   }
   if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Pentest Workbench" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
@@ -1603,7 +1609,7 @@ export default function Home() {
     {mobileNav && <button className="nav-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
       <div className="brand"><Logo className="brandmark" title="Pentest Workbench" /><div><b>PENTEST WORKBENCH</b><small>WEB SECURITY ASSESSMENT</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
-      <nav aria-label="Workspace navigation">{nav.map((item) => <div className="nav-item" key={item.label}>{item.group && <div className="workspace-label">{item.group}</div>}<button aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { if (item.label === "Settings") setSettingsView("Target & scope"); if (item.label === "Vulnerability Findings") { setFindingScanFilter(""); setSelectedFindingId(""); } setSection(item.label); setMobileNav(false); window.scrollTo({top:0}); }} aria-current={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress", "Vulnerability Findings", "AI Review"].includes(section) && item.label === "Assessments") ? "page" : undefined} className={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress", "Vulnerability Findings", "AI Review"].includes(section) && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button></div>)}</nav>
+      <nav aria-label="Workspace navigation">{nav.map((item) => <div className="nav-item" key={item.label}>{item.group && <div className="workspace-label">{item.group}</div>}<button aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { if (item.label === "Settings") setSettingsView("Target & scope"); if (item.label === "Vulnerability Findings") { setFindingScanFilter(value=>value||scans[0]?.id||""); setSelectedFindingId(""); } setSection(item.label); setMobileNav(false); window.scrollTo({top:0}); }} aria-current={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress", "AI Review"].includes(section) && item.label === "Assessments") ? "page" : undefined} className={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress", "AI Review"].includes(section) && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button></div>)}</nav>
       <div className="sidebar-appearance"><ThemeToggle/></div>
       <div className="sidebottom"><a className="github-link" href="https://github.com/Cevastien/Web-Assessment-Workbench" target="_blank" rel="noreferrer" aria-label="Open our GitHub repository" title="GitHub"><IconBrandGithub size={20} strokeWidth={1.8} /></a><button className="auth-logout" onClick={() => void signOut()} title="Sign out" aria-label="Sign out"><IconLogout size={16} /><span>Sign out</span></button></div>
     </aside>
@@ -1724,17 +1730,18 @@ export default function Home() {
 
         {section === "Assessments" && <ScanHistory searchRef={assessmentSearchRef} scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={openScanResults} />}
 
-        {section === "Vulnerability Findings" && findingScanFilter && <>
-          {!selectedFinding && <div className="assessment-context"><button className="textbutton" onClick={()=>{setResultScanId(findingScanFilter);setResultTab("Findings");setSection("Scan Results");}}><IconArrowLeft size={15}/>Back to assessment findings</button><span>Assessment {findingScanFilter.slice(0,8)}</span></div>}
-          {!selectedFinding && <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...severityOrder.map((risk) => ({ label: displaySeverityLabel(risk), value: displaySeverityLabel(risk) }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Solved", value: "solved" }, { label: "Not an issue", value: "rejected" }]} /></div>}
-          {findingScanFilter && <div className="finding-filter"><div><b>{scanLabel(scans.find(scan => scan.id === findingScanFilter)!, targetFor(scans.find(scan => scan.id === findingScanFilter)!)?.name)}</b><small style={{ display: "block", marginTop: 5 }}>Findings belong only to this scan.</small></div></div>}
+        {section === "Vulnerability Findings" && <>
+          {!selectedFinding && <div className="review-queue-heading"><div><div className="eyebrow">HUMAN ASSESSMENT</div><h1>Findings</h1><p>Review recorded evidence, save your decision, and track progress for each assessment.</p></div><span>Review → record evidence → save decision</span></div>}
+          {!selectedFinding && <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup><label className="review-scan-filter"><span>Assessment</span><WorkbenchSelect aria-label="Findings assessment" value={findingScanFilter} onValueChange={value=>{setFindingScanFilter(value);setFindingPage(1);}}><option value="">All assessments</option>{scans.map(scan=><option key={scan.id} value={scan.id}>{targetFor(scan)?.name||"Website"} · {new Date(scan.created_at).toLocaleDateString()} · {scan.id.slice(0,8)}</option>)}</WorkbenchSelect></label><FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...severityOrder.map((risk) => ({ label: displaySeverityLabel(risk), value: displaySeverityLabel(risk) }))]} /></div>}
+          {!selectedFinding && <div className="review-status-tabs" role="tablist" aria-label="Finding review workflow">{[{label:"To review",value:"needs_review"},{label:"Confirmed",value:"confirmed"},{label:"False positives",value:"rejected"},{label:"Verified fixes",value:"solved"},{label:"All",value:"Any status"}].map(tab=>{const scope=findings.filter(row=>!findingScanFilter||row.scan_id===findingScanFilter);const count=scope.filter(row=>tab.value==="Any status"||tab.value==="needs_review"&&needsReview(row)||tab.value==="solved"&&isSolved(row)||tab.value==="confirmed"&&row.verification==="confirmed"||tab.value==="rejected"&&row.verification==="rejected").length;return <button key={tab.value} role="tab" aria-selected={findingReviewFilter===tab.value} onClick={()=>{setFindingReviewFilter(tab.value);setFindingPage(1);}}>{tab.label}<span>{count}</span></button>;})}</div>}
 
           {!selectedFinding && showFindingPriority && <section className="finding-priority-strip finding-priority-compact" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{findingPriorityBusy ? <p>Ranking unique findings…</p> : topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ~{topFindingPriority.estimated_minutes} min · {topFindingPriority.rationale}</p> : <p>{findingPriorityError || `No unique findings to rank (${sharedOpenFindingsCount} shared).`}</p>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>More about this ranking</summary><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="textbutton" onClick={() => setShowFindingPriority(false)}>Hide</button></div></section>}
+          {selectedFinding&&<p className="review-assessment-context">Assessment {selectedFinding.scan_id.slice(0,8)} · {scanById.get(selectedFinding.scan_id)?new Date(scanById.get(selectedFinding.scan_id)!.created_at).toLocaleString():""}</p>}
           {selectedFinding ? renderFindingCard(selectedFinding) : filteredFindings.length ? <>
             <div className="table-scroll findings-table-scroll">
               <table className="data-table findings-table">
                 <caption className="sr-only">Website findings and review status</caption>
-                <thead><tr><th scope="col">Type</th><th scope="col">Name</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Fix time</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+                <thead><tr><th scope="col">Type</th><th scope="col">Name</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Assessment</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
                 <tbody>{paginatedFindings.map((item) => {
                   const displaySeverity = effectiveSeverity(item);
                   const displaySeverityText = displaySeverityLabel(displaySeverity);
@@ -1744,15 +1751,15 @@ export default function Home() {
                   const fixMinutes = item.estimated_fix_minutes ?? item.ai_analysis?.result?.estimated_fix_minutes ?? null;
                   const fixTimeText = fixMinutes == null ? "—" : fixMinutes >= 60 ? `${Math.floor(fixMinutes / 60)} hr${fixMinutes % 60 ? ` ${fixMinutes % 60} min` : ""}` : `${fixMinutes} min`;
                   const targetName = item.repository_identity || item.repository_context?.repository_identity || (sourceScan ? targetFor(sourceScan)?.name : null) || "Target website";
-                  const findingStatus = isSolved(item) ? "Solved" : item.verification === "rejected" ? "Not an issue" : item.verification === "confirmed" ? "Confirmed" : item.ai_review_sections?.fix?.summary || item.ai_analysis?.result ? "View Fix →" : hasAnyGroqReview(item) || /to review/i.test(item.lifecycle_status ?? "") ? "To Review" : "New";
+                  const findingStatus = isSolved(item) ? "Solved" : item.verification === "rejected" ? "False positive" : item.verification === "confirmed" ? "Confirmed" : "To review";
                   return <tr key={item.id}>
                     <td><span className="finding-type-cell" title={item.category} role="img" aria-label={`${item.category} vulnerability`}><span className="finding-type-icon" aria-hidden="true"><IconAlertTriangle size={17} /></span></span></td>
-                    <td className="finding-name-cell"><b title={item.title}>{item.title}</b><small className="finding-file" title={sourceFile || (item.repository_context?.static_artifact ? "Static asset / config" : "Source file not matched")}>{sourceFile || (item.repository_context?.static_artifact ? "Static asset / config" : "Source file not matched")}</small></td>
+                    <td className="finding-name-cell"><b title={item.title}>{item.title}</b><small className="finding-file" title={item.url}>{item.url}</small></td>
                     <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td>
                     <td className="finding-location-cell"><span title={targetName}>{targetName}</span>{duplicates.length > 0 && <small className="finding-duplicate-badge">{duplicates.length} {duplicates.length === 1 ? "other" : "others"}</small>}</td>
-                    <td>{fixTimeText}</td>
-                    <td>{findingStatus === "View Fix →" ? <button type="button" className="table-action finding-view-fix" onClick={() => setSelectedFindingId(item.id)}>{findingStatus}</button> : <span className={`decision ${findingStatus === "Solved" || findingStatus === "Confirmed" ? "confirmed" : findingStatus === "Not an issue" ? "rejected" : "needs_review"}`}>{findingStatus}</span>}</td>
-                    <td><div className="finding-row-actions"><button type="button" className="secondary finding-open-action" onClick={() => setSelectedFindingId(item.id)}>Open</button>{findingActionsMenu(item)}</div></td>
+                    <td><b>{item.scan_id.slice(0,8)}</b><small>{sourceScan?new Date(sourceScan.created_at).toLocaleDateString():""}</small></td>
+                    <td><span className={`decision ${findingStatus === "Solved" || findingStatus === "Confirmed" ? "confirmed" : findingStatus === "False positive" ? "rejected" : "needs_review"}`}>{findingStatus}</span>{item.verified_by_surname&&<small>{item.verified_by_surname}{item.verified_at?` · ${new Date(item.verified_at).toLocaleDateString()}`:""}</small>}</td>
+                    <td><div className="finding-row-actions"><button type="button" className="secondary finding-open-action" onClick={() => setSelectedFindingId(item.id)}>Review</button>{findingActionsMenu(item)}</div></td>
                   </tr>;
                 })}</tbody>
               </table>
@@ -1772,7 +1779,7 @@ export default function Home() {
                 <button className="secondary" onClick={() => setFindingPage((page) => Math.min(findingsPageCount, page + 1))} disabled={currentFindingsPage === findingsPageCount}>Next<IconChevronRight size={16} /></button>
               </div>
             </div>
-          </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconAlertTriangle /></div><h2>{findings.length ? "No issues match these filters" : "No issues yet"}</h2><p>{findings.length ? "Change or clear the filters to see more." : "Upload a ZAP report to see issues here."}</p>{!findings.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New report</button>}</section>}
+          </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconAlertTriangle /></div><h2>{findings.length ? "No issues match these filters" : "No issues yet"}</h2><p>{findings.length ? "Change or clear the filters to see more." : "Run an assessment to populate this review queue."}</p>{!findings.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New assessment</button>}</section>}
         </>}
 
 

@@ -334,3 +334,24 @@ body { font-variant-numeric: tabular-nums; }
 :root[data-theme] .shell .assessment-context button { display:inline-flex; align-items:center; gap:8px; }
 :root[data-theme] .shell .wb-card:not(.wb-metric) { border-radius:var(--radius-card); }
 @media(max-width:760px) { :root { --space-page:24px; }:root[data-theme] .shell .pagehead { margin-bottom:24px; gap:16px; }:root[data-theme] .shell .crumb-path>b { font-size:14px; } }
+
+/* Assessor queue: one entry point, scoped evidence and a direct decision. */
+:root[data-theme] .shell .review-queue-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; margin-bottom:24px; }
+.review-queue-heading h1 { margin:6px 0 8px; }.review-queue-heading p,.review-queue-heading>span { font-size:13px; color:var(--text-muted); }
+.review-scan-filter { display:grid; gap:6px; min-width:220px; font-size:12px; color:var(--text-muted); }
+.review-status-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 24px; }
+.review-status-tabs button { display:inline-flex; gap:8px; align-items:center; border:1px solid var(--border); border-radius:999px; padding:9px 14px; background:var(--surface); color:var(--text-muted); cursor:pointer; font-size:13px; }
+.review-status-tabs button[aria-selected=true] { background:var(--accent-soft); border-color:var(--accent); color:var(--link); }
+.review-status-tabs button span { font-size:11px; color:inherit; }
+:root[data-theme] .shell .finding-detail-component { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:24px; }
+:root[data-theme] .shell .finding-review-workspace { display:grid; grid-template-columns:minmax(0,1fr) 300px; align-items:start; gap:24px; min-width:0; }
+.finding-review-evidence { display:grid; gap:24px; min-width:0; grid-column:1; grid-row:1; }
+:root[data-theme] .shell .finding-review-workspace>.finding-detail-decision { grid-column:2; grid-row:1; position:sticky; top:104px; display:grid; gap:12px; margin:0; min-width:0; }
+.finding-detail-decision textarea { width:100%; box-sizing:border-box; }
+.review-save-hint { font-size:12px; color:var(--text-muted); line-height:1.6; margin:0; }
+.finding-observed-evidence { border:1px solid var(--border); border-radius:12px; padding:20px; }
+.finding-observed-evidence p { overflow-wrap:anywhere; font:12px/1.6 var(--font-mono); color:var(--text-muted); }
+.finding-observed-evidence pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:280px; overflow:auto; font:12px/1.6 var(--font-mono); }
+@media(max-width:1000px) { :root[data-theme] .shell .finding-review-workspace { grid-template-columns:minmax(0,1fr); }:root[data-theme] .shell .finding-review-workspace>.finding-detail-decision { grid-column:1; grid-row:1; position:static; }.finding-review-evidence { grid-column:1; grid-row:2; }.review-scan-filter { width:100%; min-width:0; } }
+
+.review-assessment-context { color:var(--text-muted); font-size:12px; margin:0 0 20px; }

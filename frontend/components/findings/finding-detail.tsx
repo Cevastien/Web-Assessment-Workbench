@@ -49,6 +49,7 @@ export type Finding = {
   status: "to_review" | "solved" | Decision;
   url: string;
   summary: string;
+  evidence?: string;
   repository?: string;
   branch?: string;
   commit?: string;
@@ -86,7 +87,7 @@ export function FindingDetail({
   onReviewSection: (section: "explain" | "check" | "fix", refresh: boolean) => Promise<boolean>;
   sectionLoading?: string;
   sectionError?: string;
-  onDecide?: (decision: Decision, note: string) => void;
+  onDecide?: (decision: Decision, note: string) => Promise<boolean> | void;
   onBack?: () => void;
   onScanAnalysis?: () => void;
   scanAi?: ScanAiReport | null;
@@ -154,8 +155,16 @@ export function FindingDetail({
     return succeeded;
   }
 
-  function saveDecision(value: Decision) {
-    onDecide?.(value, note);
+  const [saving, setSaving] = React.useState(false);
+  const [decisionError, setDecisionError] = React.useState("");
+  const noteRef = React.useRef<HTMLTextAreaElement>(null);
+  React.useEffect(()=>{noteRef.current?.focus({preventScroll:true});},[finding.id]);
+  async function saveDecision(value: Decision) {
+    if(saving)return;
+    setSaving(true);setDecisionError("");
+    try { const saved=await onDecide?.(value,note);if(saved===false)setDecisionError("Decision was not saved. Your note is kept; try again."); }
+    catch { setDecisionError("Decision was not saved. Your note is kept; try again."); }
+    finally { setSaving(false); }
   }
 
   async function copyExcerpt(path: string, snippet: string) {
@@ -211,7 +220,7 @@ export function FindingDetail({
   return (
     <div className="finding-detail-component panel">
       <button type="button" className="secondary finding-detail-back" onClick={onBack}>
-        <ChevronLeft size={17} /> Back to assessment findings
+        <ChevronLeft size={17} /> Back to findings queue
       </button>
 
       <header className="finding-detail-header">
@@ -228,13 +237,25 @@ export function FindingDetail({
           </p>}
         </div>
       </header>
-
+      <div className="finding-review-workspace">
+      {onDecide && <aside className="finding-detail-decision">
+        <h2>Your review decision</h2><p className="review-save-hint">Saving returns to the queue and updates its counts.</p>
+        <label htmlFor={`finding-note-${finding.id}`}>What did you check?</label>
+        <textarea ref={noteRef} id={`finding-note-${finding.id}`} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Write a short note about what you verified." rows={3} />
+        <div className="finding-detail-decision-actions">
+          <button type="button" className="primary" disabled={saving} onClick={() => void saveDecision("confirmed")}><Check size={16} />{saving?"Saving…":"Confirm"}</button>
+          <button type="button" className="secondary" disabled={saving} onClick={() => void saveDecision("false_positive")}>False positive</button>
+        </div>
+        {decisionError&&<p role="alert">{decisionError}</p>}
+      </aside>}
+      <div className="finding-review-evidence">
       <section className="finding-detail-section">
         <h2>Finding summary</h2>
         <p>{finding.summary || "The uploaded ZAP report did not include a description for this finding."}</p>
         <p>Read the consolidated scan AI analysis for priorities and next steps, then review the recorded evidence before making an assessor decision.</p>
       </section>
 
+      <section className="finding-observed-evidence"><h2>Recorded scanner evidence</h2><p>{finding.url}</p><pre>{finding.evidence||"No additional raw evidence was supplied by the scanner. Verify the URL and recorded observation before deciding."}</pre></section>
       {finding.excerpts.length > 0 && <details className="finding-detail-evidence">
         <summary>Repository evidence <span>{finding.excerpts.length} excerpts</span></summary>
         <ol className="finding-evidence-list">{finding.excerpts.slice(0, 3).map((excerpt, index) => {
@@ -289,15 +310,8 @@ export function FindingDetail({
         </section>
       </div>, portalRoot)}
 
-      {onDecide && <aside className="finding-detail-decision">
-        <h2>Your review decision</h2>
-        <label htmlFor={`finding-note-${finding.id}`}>What did you check?</label>
-        <textarea id={`finding-note-${finding.id}`} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Write a short note about what you verified." rows={3} />
-        <div className="finding-detail-decision-actions">
-          <button type="button" className="primary" onClick={() => saveDecision("confirmed")}><Check size={16} /> Confirm</button>
-          <button type="button" className="secondary" onClick={() => saveDecision("false_positive")}>False positive</button>
-        </div>
-      </aside>}
+
+      </div></div>
     </div>
   );
 }
