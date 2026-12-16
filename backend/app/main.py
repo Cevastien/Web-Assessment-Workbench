@@ -1025,6 +1025,7 @@ def scan_payload(scan: Scan, db: Session, *, findings: list[Finding] | None = No
             "pentest_completed_at": scan.pentest_completed_at.isoformat() if scan.pentest_completed_at else None,
             "discovered_endpoints": (scan.raw_output or {}).get("discovered_endpoints", []),
             "ai_report": (scan.raw_output or {}).get("ai_report"),
+            "ai_confidence": (scan.raw_output or {}).get("ai_confidence"),
             "execution": {key: (scan.raw_output or {}).get(key) for key in ("stage", "progress", "detail", "cancel_requested", "passive_records_remaining", "tool_results", "network_ports")}}
 
 def zap_url(path: str) -> str:
@@ -1039,10 +1040,15 @@ def scan_has_ai_report(db: Session, scan_id: str) -> bool:
 
 async def finish_scan_ai(scan: Scan, db: Session, progress):
     from .scan_ai import analyze_scan
+    from .finding_confidence import estimate_confidence
+    cached_report=(scan.raw_output or {}).get("ai_report") or {}
     tools = {**(scan.raw_output or {}).get("tool_results", {}), "ai": {"status": "running", "findings": 0, "detail": "Preparing one consolidated scan report"}}
-    progress("ai", 97, {"tool_results": tools, "ai_report": {"status": "running"}})
+    progress("ai", 97, {"tool_results": tools, "ai_report": cached_report if cached_report.get("status")=="complete" else {"status": "running"}, "ai_confidence":{"status":"running"}})
     findings = db.scalars(select(Finding).where(Finding.scan_id == scan.id)).all()
     for attempt in range(2):
+        if cached_report.get("status")=="complete" and cached_report.get("schema_version",1)>=3:
+            report=cached_report
+            break
         try:
             report = await analyze_scan(findings, sanitize_json)
         except Exception:
@@ -1056,7 +1062,16 @@ async def finish_scan_ai(scan: Scan, db: Session, progress):
         report["detail"] = "AI provider rate limit reached after automatic retries. Scanner results remain available for human review."
     tools["ai"] = {"status": report["status"], "findings": 0,
                    "detail": "Consolidated scan report ready" if report["status"] == "complete" else report.get("detail", "AI report unavailable")}
-    progress("ai", 99, {"tool_results": tools, "ai_report": report})
+    confidence={"status":"unavailable","detail":"The AI report must finish before confidence can be estimated."}
+    if report.get("status")=="complete":
+        tools["ai"]["status"]="running"
+        def confidence_progress(done,total):
+            tools["ai"]["detail"]=f"Estimating finding confidence: {done} of {total} evidence profiles"
+            progress("ai",98,{"tool_results":tools,"ai_report":report})
+        confidence=await estimate_confidence(findings,sanitize_json,confidence_progress)
+    tools["ai"]["status"]=report["status"]
+    if report.get("status")=="complete": tools["ai"]["detail"]="AI report and confidence estimates ready" if confidence.get("status")=="complete" else "AI report ready; some confidence estimates are unavailable"
+    progress("ai", 99, {"tool_results": tools, "ai_report": report,"ai_confidence":confidence})
 
 
 async def run_passive_zap_scan(scan_id: str):
@@ -1234,13 +1249,13 @@ async def create_scan_ai_report(scan_id: str, request: Request, background_tasks
     scan = db.get(Scan, scan_id)
     if not scan:
         raise HTTPException(404, "Assessment not found.")
-    if ((scan.raw_output or {}).get("ai_report") or {}).get("status") == "complete" and ((scan.raw_output or {}).get("ai_report") or {}).get("schema_version", 1) >= 3:
+    if ((scan.raw_output or {}).get("ai_report") or {}).get("status") == "complete" and ((scan.raw_output or {}).get("ai_report") or {}).get("schema_version", 1) >= 3 and ((scan.raw_output or {}).get("ai_confidence") or {}).get("status") in {"complete","partial","failed","unavailable"}:
         return {"scan_id": scan.id, "status": "complete"}
     if scan.status != "complete" or SCAN_LOCK.locked() or db.scalar(select(Scan.id).where(Scan.status == "running").limit(1)):
         raise HTTPException(409, "Wait for the running assessment to finish before generating a scan report.")
     scan.status = "running"
     scan.raw_output = {**(scan.raw_output or {}), "stage": "ai", "progress": 97, "cancel_requested": False,
-        "ai_report": {"status": "pending"}, "tool_results": {**(scan.raw_output or {}).get("tool_results", {}), "ai": {"status": "pending", "findings": 0}}}
+        "ai_report": (scan.raw_output or {}).get("ai_report") or {"status": "pending"}, "ai_confidence":{"status":"pending"}, "tool_results": {**(scan.raw_output or {}).get("tool_results", {}), "ai": {"status": "pending", "findings": 0}}}
     record_activity(db, identity, "scan_ai_report_requested", scan=scan, target=db.get(Target, scan.target_id))
     db.commit()
     background_tasks.add_task(run_saved_scan_ai, scan.id)

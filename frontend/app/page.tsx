@@ -1,6 +1,6 @@
 "use client";
 import { ConfidenceLabel } from "@/components/findings/confidence-label";
-import { scannerConfidence } from "@/lib/finding-confidence";
+import { scannerConfidence, findingAiConfidence } from "@/lib/finding-confidence";
 import { MetricCard } from "@/components/metric-card";
 import { WorkbenchSelect } from "@/components/workbench-select";
 
@@ -251,6 +251,7 @@ type Scan = {
   configuration?: Record<string, unknown>;
   execution?: ResultScan["execution"];
   ai_report?: ResultScan["ai_report"];
+  ai_confidence?: ResultScan["ai_confidence"];
 };
 type ActivityEvent = {
   id: string; user_email: string; user_surname: string; action: string;
@@ -1346,9 +1347,10 @@ export default function Home() {
   const selectedFinding = findings.find((item) => item.id === selectedFindingId);
   const guidanceJobs = useRef(new Set<string>());
   useEffect(() => {
-    const scan = selectedFinding ? scans.find(row => row.id === selectedFinding.scan_id) : undefined;
-    if (section !== "Vulnerability Findings" || !scan || scan.status !== "complete" || (scan.ai_report?.schema_version ?? 0) >= 3 || (scan.ai_report?.status === "failed" && (scan.ai_report.schema_version ?? 1) >= 3) || guidanceJobs.current.has(scan.id)) return;
-    guidanceJobs.current.add(scan.id);
+    const scan = scans.find(row=>row.id===(selectedFinding?.scan_id||findingScanFilter));
+    if (section !== "Vulnerability Findings" || !scan || (scan.ai_report?.schema_version??0)>=3&&scan.ai_confidence&&!["pending","running"].includes(scan.ai_confidence.status)) return;
+    const start=!guidanceJobs.current.has(scan.id)&&scan.status==="complete";
+    if(start)guidanceJobs.current.add(scan.id);
     let disposed=false; let timer: ReturnType<typeof setTimeout>;
     async function poll(){
       try { const response=await apiFetch(`${API}/scans/${scan!.id}/progress`); const result=await readApiJson(response);
@@ -1356,9 +1358,17 @@ export default function Home() {
         timer=setTimeout(poll,2000);
       } catch {if(!disposed)timer=setTimeout(poll,5000);}
     }
-    void apiFetch(`${API}/scans/${scan.id}/ai-report`,{method:"POST"}).then(response=>{if(response.ok)void poll();});
+    async function startJob(){
+      try {
+        const response=await apiFetch(`${API}/scans/${scan!.id}/ai-report`,{method:"POST"});
+        if(disposed)return;
+        if(response.ok)void poll();
+        else {guidanceJobs.current.delete(scan!.id);if(response.status===409)timer=setTimeout(()=>void startJob(),5000);}
+      }catch{if(!disposed)timer=setTimeout(()=>void startJob(),5000);}
+    }
+    if(start)void startJob();else void poll();
     return()=>{disposed=true;clearTimeout(timer);};
-  },[section,selectedFindingId]);
+  },[section,selectedFinding?.scan_id||findingScanFilter,scans.length]);
   const autoFixFinding = findings.find((item) => item.id === autoFixFindingId);
   const repositoryEvidenceFinding = findings.find((item) => item.id === repositoryEvidenceModalId);
   const openedFindingLink = useRef("");
@@ -1479,6 +1489,8 @@ export default function Home() {
       url: item.url,
       evidence: item.evidence,
       scannerConfidence: scannerConfidence(item),
+      aiConfidence: findingAiConfidence(item,scan),
+      aiConfidenceStatus: scan?.ai_confidence?.status||"pending",
       summary: plainText(item.description || item.evidence || "The ZAP report did not include a description."),
       repository: repositoryName,
       branch: repositoryBranch,
@@ -1762,7 +1774,7 @@ export default function Home() {
                   return <tr key={item.id}>
 
                     <td className="finding-name-cell"><b title={item.title}>{item.title}</b><small className="finding-file" title={item.url}>{item.url}</small></td>
-                    <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td><td><ConfidenceLabel finding={item}/><small>Scanner</small></td>
+                    <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td><td><ConfidenceLabel finding={item} scan={sourceScan}/><small>AI estimate</small></td>
                     <td className="finding-location-cell"><span title={targetName}>{targetName}</span>{duplicates.length > 0 && <small className="finding-duplicate-badge">{duplicates.length} {duplicates.length === 1 ? "other" : "others"}</small>}</td>
                     <td><b>{item.scan_id.slice(0,8)}</b><small>{sourceScan?new Date(sourceScan.created_at).toLocaleDateString():""}</small></td>
                     <td><span className={`decision ${findingStatus === "Solved" || findingStatus === "Confirmed" ? "confirmed" : findingStatus === "False positive" ? "rejected" : "needs_review"}`}>{findingStatus}</span>{item.verified_by_surname&&<small>{item.verified_by_surname}{item.verified_at?` · ${new Date(item.verified_at).toLocaleDateString()}`:""}</small>}</td>

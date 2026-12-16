@@ -3,7 +3,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronLeft, Copy, LoaderCircle, Sparkles, X } from "lucide-react";
-import { confidenceExplanation } from "@/lib/finding-confidence";
+import { aiConfidenceExplanation } from "@/lib/finding-confidence";
 import { InlineGuidance } from "@/components/scans/inline-guidance";
 import type { ScanAiReport } from "@/lib/scan-results";
 import type { Severity } from "@/lib/assessment-stats";
@@ -52,6 +52,8 @@ export type Finding = {
   summary: string;
   evidence?: string;
   scannerConfidence?: string;
+  aiConfidence?: {percent:number;reason:string;provider?:string;model?:string;generated_at?:string;shared_observations?:number};
+  aiConfidenceStatus?: string;
   repository?: string;
   branch?: string;
   commit?: string;
@@ -230,7 +232,7 @@ export function FindingDetail({
           <div className="eyebrow">FINDING</div>
           <h1>{finding.title}</h1>
           <div className="finding-detail-meta">
-            <span className="finding-detail-chip" title={confidenceExplanation}>Scanner confidence: {finding.scannerConfidence||"Not reported"}</span>
+            <span className="finding-detail-chip" title={aiConfidenceExplanation}><Sparkles size={13} aria-hidden="true"/>{finding.aiConfidence?`${finding.aiConfidence.percent}% AI estimate`:`AI confidence: ${["failed","partial","unavailable"].includes(finding.aiConfidenceStatus||"")?"Unavailable":"Pending"}`}</span>
             <span className={`finding-detail-chip severity-${finding.severity}`}>{severity}</span>
             <span className="finding-detail-chip">{finding.status === "to_review" ? "To review" : decisionLabels[finding.status]}</span>
             {finding.repository && <span className={`finding-detail-chip ${repoMatched ? "repo-matched" : "repo-unverified"}`}>{repoMatched ? "Repository matched" : "Repository unverified"}</span>}
@@ -239,6 +241,7 @@ export function FindingDetail({
             {finding.repository || "Target repository"}{finding.branch ? ` · ${finding.branch}` : ""}{finding.commit ? ` · ${finding.commit.slice(0, 12)}` : ""}
           </p>}
         </div>
+        {finding.aiConfidence&&<div className="finding-confidence-explanation"><p><Sparkles size={14} aria-hidden="true"/><b>AI confidence: {finding.aiConfidence.percent}%</b> · estimated by {finding.aiConfidence.provider||"AI"}{finding.aiConfidence.model?` / ${finding.aiConfidence.model}`:""}</p><p>{finding.aiConfidence.reason}</p><small>{aiConfidenceExplanation} {finding.aiConfidence.shared_observations&&finding.aiConfidence.shared_observations>1?`This supplied evidence profile is shared by ${finding.aiConfidence.shared_observations} observations.`:""} Scanner confidence: {finding.scannerConfidence||"Not reported"}.</small></div>}
       </header>
       <div className="finding-review-workspace">
       {onDecide && <aside className="finding-detail-decision">

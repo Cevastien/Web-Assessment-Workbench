@@ -110,3 +110,10 @@ Overview shows a short summary and the three latest assessments. **Assessments**
 **Findings** opens a dedicated review queue, initially scoped to the latest assessment. Change the assessment selector to inspect a different run or explicitly view all runs; each row keeps its URL and assessment ID. To review, Confirmed, False positives, Verified fixes and All filters show counts for the selected scope. Search, severity filtering and pagination remain available.
 
 The direct decision flow is **Findings → Review → Confirm / False positive**. The evidence-note field receives focus when a finding opens. Scanner evidence and the saved AI guidance remain visible beside the decision form. Saving returns to the same queue, preserves its filters, updates the status counts and retains the backend audit record. Saving failures keep the note and display an error rather than closing the finding. A verified fix still requires a passed retest; confirming an observation does not mark it fixed.
+
+
+### AI finding confidence
+
+The Confidence column shows a saved **AI evidence-support estimate** from 0–100%, with model/provider attribution and reasoning in the finding detail. This is a subjective estimate, not a calibrated probability, attack likelihood, severity or assessor confirmation. Original scanner confidence remains separately recorded. Identical redacted evidence profiles can share an estimate; their shared-observation count is disclosed. No percentage is supplied for unavailable or unassessed findings.
+
+Confidence runs automatically in bounded batches in the scan’s AI pipeline, including when an older saved report is opened for review. Existing consolidated guidance is reused. Inputs contain redacted descriptions, resource type, scanner confidence and an evidence-presence flag; raw request values, response contents and credentials are excluded. Coverage and failures remain explicit. The human assessor still decides whether the observation is confirmed or a false positive, and a verified fix still requires its retest.

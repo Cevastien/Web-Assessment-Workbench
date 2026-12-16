@@ -12,6 +12,7 @@ export type ResultScan = {
   id: string; target_id: string; status: string; source: string; created_at: string;
   configuration?: Record<string, unknown>; uploaded_by_surname?: string;
   ai_report?: ScanAiReport | null;
+  ai_confidence?: AiConfidenceReport | null;
   discovered_endpoints?: string[];
   execution?: { progress?: number; detail?: string; tool_results?: Record<string, { status: string; findings: number; detail?: string }> | null };
 };
@@ -37,3 +38,5 @@ export type ScanAiReport = { status: string; schema_version?: number; detail?: s
   coverage?: { total_findings: number; total_groups: number; groups_analyzed: number };
   priorities?: { title: string; reason: string; recommended_action: string }[];
   next_steps?: string[]; limitations?: string[]; guidance?: ScanGuidance[] };
+
+export type AiConfidenceReport = {status:string;provider?:string;model?:string;generated_at?:string;detail?:string;basis?:string;estimates?:Record<string,{percent:number;reason:string;profile_id?:string;shared_observations?:number}>;coverage?:{total_findings:number;assessed_findings:number;profiles:number}};
