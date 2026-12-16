@@ -364,13 +364,7 @@ body { font-variant-numeric: tabular-nums; }
 .ai-source-label svg { flex-shrink:0; }
 :root[data-theme] .shell :is(.finding-row-actions,.wb-actions) svg { width:15px; height:15px; stroke-width:1.75; }
 
-:root[data-theme] .shell .wb-severity-card { --metric-color:var(--text); }
-:root[data-theme] .shell .wb-severity-card[data-severity=critical] { --metric-color:var(--chip-critical-text); }
-:root[data-theme] .shell .wb-severity-card[data-severity=high] { --metric-color:var(--chip-high-text); }
-:root[data-theme] .shell .wb-severity-card[data-severity=medium] { --metric-color:var(--chip-medium-text); }
-:root[data-theme] .shell .wb-severity-card[data-severity=low] { --metric-color:var(--chip-low-text); }
-:root[data-theme] .shell .wb-severity-card[data-severity=informational] { --metric-color:var(--chip-info-text); }
-:root[data-theme] .shell .wb-severity-card strong,:root[data-theme] .shell .wb-severity-card i { color:var(--metric-color); }
+
 
 /* One aligned control row: all filters share a label, baseline and pill shape. */
 :root[data-theme] .shell .finding-controls.review-controls { display:grid; grid-template-columns:minmax(240px,1fr) minmax(240px,320px) minmax(150px,200px); align-items:end; gap:12px; }
@@ -392,3 +386,9 @@ body { font-variant-numeric: tabular-nums; }
 :root[data-theme] .shell button.stat:hover { border-color:var(--border-strong); background:var(--surface-2); }
 :root[data-theme] .shell button.stat:focus-visible { outline:2px solid var(--focus); outline-offset:3px; }
 :root[data-theme] .shell button.stat strong { display:block; }
+
+/* Minimal scan cards: quiet counts, one brand accent, no severity palette. */
+:root[data-theme] .shell .stat.wb-severity-card { min-height:112px; }
+:root[data-theme] .shell .stat.wb-severity-card strong { color:var(--text); }
+:root[data-theme] .shell .stat.wb-severity-total strong { color:var(--link); }
+:root[data-theme] .shell .stat.wb-severity-card:hover { border-color:var(--accent); }
