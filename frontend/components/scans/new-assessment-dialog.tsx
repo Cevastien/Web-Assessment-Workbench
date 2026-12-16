@@ -17,6 +17,7 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
   const [excluded, setExcluded] = useState("");
   const [authorized, setAuthorized] = useState(false);
   const [formError, setFormError] = useState("");
+  const [urlError, setUrlError] = useState("");
   const form = useRef<HTMLFormElement>(null);
   const closeRef = useRef(onClose);
   const busyRef = useRef(busy);
@@ -25,6 +26,7 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
     const previousFocus = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    if (window.matchMedia("(pointer: fine)").matches) form.current?.querySelector<HTMLInputElement>("#scan-url")?.focus();
     function keydown(event: KeyboardEvent) {
       if (event.key === "Escape" && !busyRef.current) closeRef.current();
       if (event.key !== "Tab") return;
@@ -60,8 +62,9 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
       <header className={styles.header}><div><span className={styles.eyebrow}>WEBSITE ASSESSMENT</span><h2 id="new-scan-title">New scan</h2><p>Enter a website and choose your scan.</p></div><button className={styles.close} type="button" aria-label="Close new scan" disabled={busy} onClick={onClose}><X size={20} /></button></header>
       <div className={styles.body}>
         <label className={styles.label} htmlFor="scan-url">Website URL</label>
-        <div className={styles.url}><Globe size={19} /><input id="scan-url" name="url" autoFocus type="text" inputMode="url" autoComplete="url" spellCheck={false} placeholder="https://your-website.com" value={url} onChange={event => setUrl(event.target.value)} required disabled={busy} /></div>
-        <p className={styles.hint}>The scan stays within this website’s approved scope. AI analysis runs automatically afterward.</p>
+        <div className={styles.url} aria-invalid={Boolean(urlError)}><Globe size={19} /><input id="scan-url" name="url" type="text" inputMode="url" autoComplete="url" spellCheck={false} placeholder="https://your-website.com" value={url} aria-invalid={Boolean(urlError)} aria-describedby={urlError ? "scan-url-help scan-url-error" : "scan-url-help"} onBlur={() => { if (!url.trim()) return; try { normalizeScanUrl(url); setUrlError(""); } catch (error) { setUrlError(error instanceof Error ? error.message : "Enter a valid website URL."); } }} onChange={event => { setUrl(event.target.value); setUrlError(""); }} required disabled={busy} /></div>
+        {urlError && <p id="scan-url-error" className={styles.fieldError} role="alert">{urlError}</p>}
+        <p id="scan-url-help" className={styles.hint}>The scan stays within this website’s approved scope. AI analysis runs automatically afterward.</p>
         <fieldset className={styles.fieldset}><legend>Scan type</legend><div className={styles.presets}>
           {scanPresets.map(preset => <label key={preset.id} className={`${styles.preset} ${type === preset.id ? styles.selected : ""}`}>
             <input type="radio" name="scan-type" value={preset.id} checked={type === preset.id} onChange={() => choosePreset(preset.id)} disabled={busy} />

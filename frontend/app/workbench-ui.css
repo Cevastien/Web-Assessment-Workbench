@@ -126,7 +126,7 @@
   min-width: 0;
   border-color: var(--border-strong);
   border-radius: var(--radius-control);
-  background: #f8f9fb;
+  background: var(--surface);
   color: var(--text);
 }
 
@@ -559,7 +559,7 @@
 .finding-ai-proposal-status b { color: var(--text); font-weight: 500; }
 .finding-ai-file-reference { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--text-muted); font-size: 13px; }
 .finding-ai-file-reference code { max-width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: 12px/1.55 var(--font-mono, monospace); overflow-wrap: anywhere; }
-.finding-ai-code { max-width: 100%; max-height: 360px; margin: 0; padding: 15px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-control); background: #f1f3f6; color: #202631; font: 12px/1.65 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.finding-ai-code { max-width: 100%; max-height: 360px; margin: 0; padding: 15px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text); font: 12px/1.65 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .finding-ai-unverified { display: grid; gap: 4px; margin: 0; padding: 12px 15px; border: 1px solid var(--warn-soft); border-left: 3px solid var(--warn-text); border-radius: var(--radius-control); background: color-mix(in srgb, var(--warn-soft) 62%, var(--surface)); color: var(--text-muted); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .finding-ai-unverified b { color: var(--warn-text); font-size: 13px; }
