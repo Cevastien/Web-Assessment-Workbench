@@ -5,6 +5,7 @@ import {
   effectiveSeverity, hasAnyGroqReview, indexAssessments, isSolved, needsReview, severityOrder, summarizeFindings,
 } from "@/lib/assessment-stats";
 import { Logo } from "./components/Logo";
+import { Monitoring } from "@/components/monitoring";
 import { ScanResults, ScanHistory } from "@/components/scans/scan-results";
 import { scanLabel, type ResultScan } from "@/lib/scan-results";
 import { LiveAssessment } from "@/components/scans/live-assessment";
@@ -70,6 +71,8 @@ const nav = [
   { label: "Assessments", name: "Scans", icon: IconListDetails },
   { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
   { label: "AI Review", name: "AI analysis", icon: IconBrain },
+  { label: "Security Alerts", name: "Alerts", icon: IconAlertTriangle },
+  { label: "Traffic Analytics", name: "Alert analytics", icon: IconActivity },
   { label: "Pentest activity", name: "Pentest activity", icon: IconClipboardList },
   { label: "Settings", name: "Settings", icon: IconSettings },
 ];
@@ -1332,6 +1335,21 @@ export default function Home() {
   const currentFindingsPage = Math.min(findingPage, findingsPageCount);
   const paginatedFindings = orderedFilteredFindings.slice((currentFindingsPage - 1) * findingsPageSize, currentFindingsPage * findingsPageSize);
   const selectedFinding = findings.find((item) => item.id === selectedFindingId);
+  const guidanceJobs = useRef(new Set<string>());
+  useEffect(() => {
+    const scan = selectedFinding ? scans.find(row => row.id === selectedFinding.scan_id) : undefined;
+    if (section !== "Vulnerability Findings" || !scan || scan.status !== "complete" || (scan.ai_report?.schema_version ?? 0) >= 3 || (scan.ai_report?.status === "failed" && (scan.ai_report.schema_version ?? 1) >= 3) || guidanceJobs.current.has(scan.id)) return;
+    guidanceJobs.current.add(scan.id);
+    let disposed=false; let timer: ReturnType<typeof setTimeout>;
+    async function poll(){
+      try { const response=await apiFetch(`${API}/scans/${scan!.id}/progress`); const result=await readApiJson(response);
+        if(disposed)return; if(response.ok && result.status !== "running") {await loadWorkspace();return;}
+        timer=setTimeout(poll,2000);
+      } catch {if(!disposed)timer=setTimeout(poll,5000);}
+    }
+    void apiFetch(`${API}/scans/${scan.id}/ai-report`,{method:"POST"}).then(response=>{if(response.ok)void poll();});
+    return()=>{disposed=true;clearTimeout(timer);};
+  },[section,selectedFindingId]);
   const autoFixFinding = findings.find((item) => item.id === autoFixFindingId);
   const repositoryEvidenceFinding = findings.find((item) => item.id === repositoryEvidenceModalId);
   const openedFindingLink = useRef("");
@@ -1381,6 +1399,8 @@ export default function Home() {
     "Assessment Progress": liveScanId ? "Website assessment" : "Preparing your review",
     Assessments: "Scans",
     "Scan Results": "Scan results",
+    "Security Alerts": "Security alerts",
+    "Traffic Analytics": "Traffic & alert analytics",
     "Vulnerability Findings": "Findings",
     "AI Review": "AI analysis",
     "Pentest activity": "Pentest activity",
@@ -1548,6 +1568,7 @@ export default function Home() {
       sectionLoading={groqSectionRunning.find((key) => key.startsWith(`${item.id}:`))?.split(":").at(-1)}
       sectionError={groqSectionError}
       onReviewSection={(section: GroqReviewSectionKey, refresh: boolean) => reviewFindingSection(item, section, refresh)}
+      scanAi={scanById.get(item.scan_id)?.ai_report}
       onScanAnalysis={() => { setResultScanId(item.scan_id); setResultTab("AI analysis"); setSection("Scan Results"); }}
       onBack={() => setSelectedFindingId("")}
     />;
@@ -1587,7 +1608,7 @@ export default function Home() {
 
     <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{pageTitle}</div></header>
       <div className="content">
-        {!["Assessment Progress", "Scan Results"].includes(section) && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "View, download, and manage website assessments." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
+        {!["Assessment Progress", "Scan Results"].includes(section) && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Security Alerts" ? "Review suspicious activity from connected server logs." : section === "Traffic Analytics" ? "Track recorded traffic, failed logins, and alert outcomes." : section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "View, download, and manage website assessments." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && section !== "Security Alerts" && section !== "Traffic Analytics" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1646,6 +1667,8 @@ export default function Home() {
           {pentestActivityEvents.length ? <><div className="table-scroll"><table className="data-table activity-events-table"><caption className="sr-only">Recent pentest uploads, reviews, effort timers, and presentation-pool choices</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / vulnerability</th><th>Details</th><th>When</th></tr></thead><tbody>{paginatedPentestActivityEvents.map((event) => { const actionNames: Record<string, string> = { report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested AI review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report", finding_effort_started: "Started work timer", finding_effort_stopped: "Stopped work timer", final_presentation_selected: "Selected final vulnerability", final_presentation_deselected: "Removed final vulnerability" }; const seconds = Number(event.details.duration_seconds ?? 0); return <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{actionNames[event.action] ?? event.action}</td><td><b>{event.target_name === "Contnental" ? "Contnental Fitness Gym" : event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "finding_effort_stopped" ? formatEffort(seconds) : event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "final_presentation_selected" ? `For ${String(event.details.owner_surname ?? "Unknown")} · max 2 per uploader` : event.action === "final_presentation_deselected" ? "Removed from final pool" : event.action === "finding_ai_reviewed" ? "Groq" : ""}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>; })}</tbody></table></div><div className="pagination activity-pagination" aria-label="Recent activity pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={activityPageSize} onChange={(event) => { setActivityPageSize(Number(event.target.value)); setActivityPage(1); }} aria-label="Recent activity rows per page">{[10, 25, 50].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {pentestActivityEvents.length ? (currentActivityPage - 1) * activityPageSize + 1 : 0}–{Math.min(currentActivityPage * activityPageSize, pentestActivityEvents.length)} of {pentestActivityEvents.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setActivityPage(Math.max(1, currentActivityPage - 1))} disabled={currentActivityPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentActivityPage} of {activityPageCount}</span><button className="secondary" onClick={() => setActivityPage(Math.min(activityPageCount, currentActivityPage + 1))} disabled={currentActivityPage === activityPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <p className="activity-empty-note">Uploads and review actions will appear here.</p>}
         </>}
 
+        {section === "Security Alerts" && <Monitoring />}
+        {section === "Traffic Analytics" && <Monitoring analytics />}
         {section === "Scan Results" && (() => {
           const scan = scans.find(row => row.id === resultScanId);
           if (!scan) return <section className="panel"><p>This scan is no longer available.</p><button className="secondary" onClick={() => setSection("Assessments")}>Back to scans</button></section>;

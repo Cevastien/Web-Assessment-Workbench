@@ -19,7 +19,18 @@ class ScanAiTests(unittest.IsolatedAsyncioTestCase):
         client.__aenter__.return_value = client
         payload = {"summary": "Review the missing header.", "priorities": [{"group_id": "g1", "title": "Model title",
             "reason": "Repeated configuration observation", "recommended_action": "Verify and set the response header."}],
-            "next_steps": ["Review evidence"], "limitations": ["Not an exploit confirmation"]}
+            "next_steps": ["Review evidence"], "limitations": ["Not an exploit confirmation"], "guidance": [{
+                "group_id":"g1", "plain_english":"A browser protection is missing.", "technical_details":"The response header is absent.",
+                "how_to_check":[{"action":"Inspect response headers", "expected_result":"Header is missing"}],
+                "how_to_fix":["Configure the response header"], "verify_fix":[{"action":"Request the page again", "expected_result":"Header is present"}],
+                "false_positive_notes":"A different response can have different headers.", "evidence_to_record":["URL and redacted response headers"]}]}
+        # Match the strict provider wire format: keyed groups with single check objects.
+        advice=payload["guidance"][0]
+        advice.pop("group_id")
+        for field in ("how_to_check","verify_fix","how_to_fix","evidence_to_record"):
+            advice[field]=advice[field][0]
+        payload["guidance"]={"g1":advice}
+        payload.pop("priorities")
         client.post.return_value = httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(payload)}}]})
         with patch.dict(os.environ, {"AI_PROVIDER": "groq", "GROQ_API_KEY": "test-provider-key"}), patch("app.scan_ai.httpx.AsyncClient", return_value=client):
             result = await scan_ai.analyze_scan(rows, main.sanitize_json)
@@ -31,11 +42,13 @@ class ScanAiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "complete")
         self.assertEqual(result["coverage"], {"total_findings": 80, "total_groups": 1, "groups_analyzed": 1})
         self.assertEqual(result["priorities"][0]["title"], "Missing header")
+        self.assertEqual(result["schema_version"], 3)
+        self.assertEqual(result["guidance"][0]["title"], "Missing header")
         self.assertTrue(all(row.verification == "needs_review" for row in rows))
 
     async def test_input_is_bounded_and_reports_unanalyzed_groups(self):
         context = scan_ai.build_scan_context([observation(i, f"Finding {i}") for i in range(45)], main.sanitize_json)
-        self.assertEqual(context["groups_analyzed"], 30)
+        self.assertEqual(context["groups_analyzed"], 10)
         self.assertEqual(context["total_groups"], 45)
 
     async def test_provider_failure_and_invalid_response_are_explicit(self):

@@ -125,7 +125,7 @@ async def require_login(request: Request, call_next):
     if request.url.path.endswith("/scans/import-zap") or request.url.path == "/api/scans/import":
         return Response("JSON uploads are disabled. Start a live assessment.", status_code=410)
     if request.method == "OPTIONS" or request.url.path in {
-        "/health", "/api/health", "/auth/session", "/auth/logout", "/auth/local/login"
+        "/monitoring/ingest", "/health", "/api/health", "/auth/session", "/auth/logout", "/auth/local/login"
     }:
         response = await call_next(request)
         if request.url.path.startswith("/auth/"):
@@ -1042,10 +1042,18 @@ async def finish_scan_ai(scan: Scan, db: Session, progress):
     tools = {**(scan.raw_output or {}).get("tool_results", {}), "ai": {"status": "running", "findings": 0, "detail": "Preparing one consolidated scan report"}}
     progress("ai", 97, {"tool_results": tools, "ai_report": {"status": "running"}})
     findings = db.scalars(select(Finding).where(Finding.scan_id == scan.id)).all()
-    try:
-        report = await analyze_scan(findings, sanitize_json)
-    except Exception:
-        report = {"status": "failed", "detail": "AI analysis could not finish. Scanner results are saved; retry the AI report later."}
+    for attempt in range(2):
+        try:
+            report = await analyze_scan(findings, sanitize_json)
+        except Exception:
+            report = {"status": "failed", "schema_version": 3, "detail": "AI analysis could not finish. Scanner results are saved."}
+        if report["status"] != "failed" or attempt == 1:
+            break
+        tools["ai"]["detail"] = "Automatically retrying the consolidated report"
+        progress("ai", 97, {"tool_results": tools})
+        await asyncio.sleep(min(60, max(2, report.get("retry_after_seconds", 2))))
+    if report["status"] == "failed" and report.get("failure_code") == "provider_rate_limit":
+        report["detail"] = "AI provider rate limit reached after automatic retries. Scanner results remain available for human review."
     tools["ai"] = {"status": report["status"], "findings": 0,
                    "detail": "Consolidated scan report ready" if report["status"] == "complete" else report.get("detail", "AI report unavailable")}
     progress("ai", 99, {"tool_results": tools, "ai_report": report})
@@ -1226,7 +1234,7 @@ async def create_scan_ai_report(scan_id: str, request: Request, background_tasks
     scan = db.get(Scan, scan_id)
     if not scan:
         raise HTTPException(404, "Assessment not found.")
-    if ((scan.raw_output or {}).get("ai_report") or {}).get("status") == "complete":
+    if ((scan.raw_output or {}).get("ai_report") or {}).get("status") == "complete" and ((scan.raw_output or {}).get("ai_report") or {}).get("schema_version", 1) >= 3:
         return {"scan_id": scan.id, "status": "complete"}
     if scan.status != "complete" or SCAN_LOCK.locked() or db.scalar(select(Scan.id).where(Scan.status == "running").limit(1)):
         raise HTTPException(409, "Wait for the running assessment to finish before generating a scan report.")
@@ -3362,6 +3370,11 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
         ai_html = "<h2>Consolidated AI analysis</h2><p>" + html.escape(str(ai_report.get("summary", ""))) + "</p>"
         for priority in ai_report.get("priorities", []):
             ai_html += "<h3>" + html.escape(str(priority.get("title", ""))) + "</h3><p>" + html.escape(str(priority.get("reason", ""))) + "</p><p>" + html.escape(str(priority.get("recommended_action", ""))) + "</p>"
+        for advice in ai_report.get("guidance", []):
+            ai_html += "<h3>" + html.escape(str(advice.get("title", ""))) + "</h3><p>" + html.escape(str(advice.get("plain_english", ""))) + "</p><p>" + html.escape(str(advice.get("technical_details", ""))) + "</p>"
+            for heading, key in (("How to check", "how_to_check"), ("Verify the fix", "verify_fix")):
+                ai_html += "<h4>" + heading + "</h4><ol>" + "".join("<li>" + html.escape(str(step.get("action", ""))) + " Expected: " + html.escape(str(step.get("expected_result", ""))) + "</li>" for step in advice.get(key, [])) + "</ol>"
+            ai_html += "<h4>How to fix</h4><ol>" + "".join("<li>" + html.escape(str(step)) + "</li>" for step in advice.get("how_to_fix", [])) + "</ol><p><b>Possible false positive:</b> " + html.escape(str(advice.get("false_positive_notes", ""))) + "</p>"
         for heading, key in (("Next steps", "next_steps"), ("AI limitations", "limitations")):
             ai_html += "<h3>" + heading + "</h3><ul>" + "".join("<li>" + html.escape(str(value)) + "</li>" for value in ai_report.get(key, [])) + "</ul>"
     report = (
@@ -3539,3 +3552,24 @@ def set_presentation_selection(finding_id: str, body: PresentationSelectionReque
     })
     db.commit()
     return {"selected": body.selected, "owner_key": owner_key}
+
+
+# Telemetry failures must never interrupt sign-in or application requests.
+from .monitoring import build_router as monitoring_router, record_event as record_traffic_event
+app.include_router(monitoring_router(get_db))
+
+@app.middleware("http")
+async def capture_security_requests(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/auth/local/login" or (response.status_code in (401,403) and not path.startswith("/monitoring/")):
+        try:
+            with SessionLocal() as traffic_db:
+                record_traffic_event(traffic_db, {"source":"workbench", "site":"http://localhost:3000", "path":path,
+                    "source_ip":request.client.host if request.client else "unknown", "address_trust":"direct-peer",
+                    "method":request.method, "status_code":response.status_code,
+                    "event_type":"login_failed" if path == "/auth/local/login" and response.status_code in (401,429) else "login_success" if path == "/auth/local/login" and response.status_code == 200 else "http_request"})
+                traffic_db.commit()
+        except Exception:
+            pass
+    return response

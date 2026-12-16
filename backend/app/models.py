@@ -120,3 +120,35 @@ class GithubConnection(Base):
     encrypted_access_token: Mapped[str] = mapped_column(Text, nullable=False)
     connection_status: Mapped[str] = mapped_column(String(40), default="connected", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class TrafficEvent(Base):
+    __tablename__ = "traffic_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source: Mapped[str] = mapped_column(String(30), index=True)
+    site: Mapped[str] = mapped_column(String(250))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    event_type: Mapped[str] = mapped_column(String(30))
+    source_ip: Mapped[str] = mapped_column(String(60), index=True)
+    address_trust: Mapped[str] = mapped_column(String(40))
+    method: Mapped[str] = mapped_column(String(12))
+    path: Mapped[str] = mapped_column(String(512))
+    status_code: Mapped[int] = mapped_column(default=0)
+    user_agent: Mapped[str] = mapped_column(String(200), default="")
+
+
+class SecurityAlert(Base):
+    __tablename__ = "security_alerts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source: Mapped[str] = mapped_column(String(30), index=True)
+    site: Mapped[str] = mapped_column(String(250))
+    source_ip: Mapped[str] = mapped_column(String(60))
+    rule: Mapped[str] = mapped_column(String(80))
+    severity: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(30), default="open")
+    event_count: Mapped[int] = mapped_column(default=1)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    reviewer_notes: Mapped[str] = mapped_column(Text, default="")

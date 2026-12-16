@@ -3,6 +3,8 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronLeft, Copy, LoaderCircle, Sparkles, X } from "lucide-react";
+import { InlineGuidance } from "@/components/scans/inline-guidance";
+import type { ScanAiReport } from "@/lib/scan-results";
 import type { Severity } from "@/lib/assessment-stats";
 
 export type Decision = "confirmed" | "false_positive" | "accepted_risk" | "needs_info";
@@ -78,6 +80,7 @@ export function FindingDetail({
   onDecide,
   onBack,
   onScanAnalysis,
+  scanAi,
 }: {
   finding: Finding;
   onReviewSection: (section: "explain" | "check" | "fix", refresh: boolean) => Promise<boolean>;
@@ -86,6 +89,7 @@ export function FindingDetail({
   onDecide?: (decision: Decision, note: string) => void;
   onBack?: () => void;
   onScanAnalysis?: () => void;
+  scanAi?: ScanAiReport | null;
 }) {
   // A saved assessment stays hidden until this user deliberately requests Groq review.
   const [requestedSections, setRequestedSections] = React.useState<Record<string, boolean>>({});
@@ -246,7 +250,7 @@ export function FindingDetail({
       </details>}
       {finding.excerpts.length === 0 && finding.repositoryNote && <p className="finding-detail-repo-note">{finding.repositoryNote}</p>}
 
-      {onScanAnalysis ? <section className="finding-detail-ai"><h2>Scan AI analysis</h2><p>One consolidated analysis covers this scan’s findings, priorities, and next steps.</p><button type="button" className="primary" onClick={onScanAnalysis}>View scan analysis</button></section> : <section className="finding-detail-ai" aria-live="polite">
+      {onScanAnalysis ? <section className="finding-detail-ai"><h2>Automatic AI guidance</h2><InlineGuidance report={scanAi} title={finding.title} /></section> : <section className="finding-detail-ai" aria-live="polite">
         <div className="finding-detail-ai-heading"><Sparkles size={17} /><div><h2>Groq review</h2><p>Choose a focused review. Each request uses only the evidence that section needs.</p></div></div>
         <div className="finding-groq-actions">{reviewActions.map((action) => {
           const active = requestedSections[action.key] ? finding.reviewSections?.[action.key] : undefined;

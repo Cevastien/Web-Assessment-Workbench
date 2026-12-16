@@ -78,4 +78,10 @@ Open **Scans** (or **Findings**) and choose a run by its timestamp and scan ID. 
 
 After the scanner tools finish, a fifth **AI analysis** stage generates one consolidated Groq report and saves it with the scan. It summarizes repeated finding types, priorities, recommended actions, next steps, and limitations. The report opens automatically and is included in PDF/HTML exports. Older completed scans can use **AI analysis → Analyze this scan** without repeating any scanner requests. Provider errors preserve the scan and allow an AI-only retry.
 
-The report uses redacted grouped observations, severity totals, and sample URL paths, with at most 30 groups and a bounded input size. The report shows how many groups were analyzed. Raw HTTP evidence, request query values, authentication headers, and credentials are excluded. AI does not change finding severity, assessor decisions, or retest status.
+The report uses redacted grouped observations, severity totals, and sample URL paths, with at most 10 groups and a bounded input size. The report shows how many groups were analyzed. Raw HTTP evidence, request query values, authentication headers, and credentials are excluded. AI does not change finding severity, assessor decisions, or retest status.
+
+## Traffic alerts and verification guidance
+
+**Alerts** and **Alert analytics** record local Workbench traffic and authentication outcomes, with explainable rules for repeated failed logins, access denials, request bursts and sensitive-path probes. No visitor is automatically declared an attacker. Gym monitoring stays in a waiting state until server logs are connected; see [monitoring setup](monitoring/README.md).
+
+AI guidance is generated automatically in a single scan report and displayed inline for each analyzed finding group: plain English, technical explanation, how to check, expected results, how to fix, verification of the fix, false-positive checks and evidence to record. Older report formats upgrade automatically when opened. Human decisions are never set by AI. The OWASP panel shows suggested mappings, not a claim of complete testing. Category names follow [OWASP Top 10:2025](https://top10.owasp.org/2025/) (CC BY 3.0).

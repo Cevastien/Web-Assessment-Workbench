@@ -259,6 +259,14 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
         story.append(Paragraph(_safe(ai.get("summary")), _BODY))
         for priority in ai.get("priorities", []):
             _add(story, priority.get("title", "Priority"), str(priority.get("reason", "")) + "\n" + str(priority.get("recommended_action", "")))
+        for advice in ai.get("guidance", []):
+            _add(story, advice.get("title", "Finding guidance"), advice.get("plain_english"))
+            _add(story, "Technical explanation", advice.get("technical_details"))
+            for label, key in (("How to check", "how_to_check"), ("Verify the fix", "verify_fix")):
+                _add(story, label, "\n".join(str(step.get("action", "")) + " Expected: " + str(step.get("expected_result", "")) for step in advice.get(key, [])))
+            _add(story, "How to fix", "\n".join(advice.get("how_to_fix", [])))
+            _add(story, "Possible false positive", advice.get("false_positive_notes"))
+            _add(story, "Evidence to record", "\n".join(advice.get("evidence_to_record", [])))
         _add(story, "Next steps", "\n".join(ai.get("next_steps", [])))
         _add(story, "AI limitations", "\n".join(ai.get("limitations", [])))
     confirmed = [(i, item) for i, item in enumerate(findings, 1) if item.get("verification") == "confirmed"]
