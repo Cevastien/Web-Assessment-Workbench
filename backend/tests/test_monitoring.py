@@ -56,6 +56,7 @@ class MonitoringTests(unittest.TestCase):
             self.assertEqual(client.post("/monitoring/ingest",content=body,headers=headers).json()["accepted"],1)
             self.assertEqual(client.post("/monitoring/ingest",content=body,headers=headers).json()["accepted"],0)
             self.assertIn(client.get("/monitoring/overview").status_code,(401,503))
+            self.assertIn(client.get("/monitoring/events").status_code,(401,503))
 
     def test_chart_totals_and_source_filter_agree(self):
         from app.monitoring import build_router
@@ -72,3 +73,33 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(workbench["summary"]["requests"],1)
         self.assertEqual(sum(row["login_failures"] for row in workbench["timeline"]),0)
         self.assertEqual(workbench["status_counts"],{})
+
+    def test_event_history_paginates_beyond_latest_hundred_and_filters_before_paging(self):
+        from app.monitoring import build_router
+        endpoint=next(route.endpoint for route in build_router(lambda:None).routes if route.path.endswith("/events"))
+        for index in range(125):
+            record_event(self.db,self.event(source="workbench",source_ip="unknown",event_type="http_request",path=f"/page/{index}",status_code=200))
+        for index in range(3):
+            record_event(self.db,self.event(source="website",source_ip="unknown",event_type="login_success",path="/login",status_code=200))
+        self.db.commit()
+        first=endpoint(days=7,source="workbench",page=1,page_size=10,q="",kind="all",db=self.db)
+        second=endpoint(days=7,source="workbench",page=2,page_size=10,q="",kind="all",db=self.db)
+        last=endpoint(days=7,source="workbench",page=999,page_size=10,q="",kind="all",db=self.db)
+        self.assertEqual(first["total"],125)
+        self.assertEqual(first["total_pages"],13)
+        self.assertEqual(len(first["items"]),10)
+        self.assertFalse({row["id"] for row in first["items"]}&{row["id"] for row in second["items"]})
+        self.assertEqual(last["page"],13)
+        self.assertEqual(len(last["items"]),5)
+        search=endpoint(days=7,source="workbench",page=1,page_size=10,q="/page/124",kind="request",db=self.db)
+        self.assertEqual(search["total"],1)
+        login=endpoint(days=7,source="all",page=1,page_size=25,q="login",kind="login",db=self.db)
+        self.assertEqual(login["total"],3)
+        self.assertTrue(all(row["source"]=="website" for row in login["items"]))
+        wildcard=endpoint(days=7,source="all",page=1,page_size=10,q="%",kind="all",db=self.db)
+        self.assertEqual(wildcard["total"],0)
+        status=endpoint(days=7,source="website",page=1,page_size=10,q="200",kind="all",db=self.db)
+        self.assertEqual(status["total"],3)
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException):
+            endpoint(days=7,source="all",page=0,page_size=10,q="",kind="all",db=self.db)

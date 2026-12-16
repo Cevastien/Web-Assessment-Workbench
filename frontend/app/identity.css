@@ -1,5 +1,5 @@
 /* Pentest Workbench — SQLI reference: neutral surfaces, orange actions. */
-:root { --control-height: 40px; --content-width: 1480px; }
+:root { --sidebar-width: 248px; --control-height: 40px; --content-width: 1480px; }
 html { scrollbar-gutter: stable; text-rendering: optimizeLegibility; -webkit-text-size-adjust: 100%; }
 body { font-variant-numeric: tabular-nums; }
 ::selection { background: var(--accent-soft); color: var(--text); }
@@ -8,8 +8,8 @@ body { font-variant-numeric: tabular-nums; }
 :root[data-theme] input::placeholder,:root[data-theme] textarea::placeholder { color: var(--placeholder); }
 :root[data-theme] :is(button,a) { touch-action: manipulation; }
 :root[data-theme] :is(.panel,.stat,.data-table,.target-card,.finding-detail-component) { box-shadow: none; }
-:root[data-theme] .shell { display: grid; grid-template-columns: 248px minmax(0,1fr); min-height: 100dvh; }
-:root[data-theme] .shell .sidebar { position: sticky; top: 0; width: 248px; height: 100dvh; padding: 0 16px 16px; display: flex; flex-direction: column; background: var(--sidebar-bg); color: var(--sidebar-text); border-right: 1px solid var(--sidebar-border); overflow-y: auto; }
+:root[data-theme] .shell { display: grid; grid-template-columns: var(--sidebar-width) minmax(0,1fr); min-height: 100dvh; }
+:root[data-theme] .shell .sidebar { position: sticky; top: 0; width: var(--sidebar-width); min-width: 0; height: 100dvh; padding: 0 16px 16px; display: flex; flex-direction: column; background: var(--sidebar-bg); color: var(--sidebar-text); border-right: 1px solid var(--sidebar-border); overflow-y: auto; }
 :root[data-theme] .shell > main { margin-left: 0; width: 100%; min-width: 0; }
 :root[data-theme] .sidebar .brand { min-height: 80px; padding: 20px 4px; gap: 12px; border-bottom: 1px solid var(--sidebar-border); margin-bottom: 10px; }
 :root[data-theme] .sidebar .brandmark { width: 36px; height: 36px; min-width: 36px; color: #f9f9f9; background: transparent; border: 0; box-shadow: none; border-radius: 0; }
@@ -314,3 +314,8 @@ body { font-variant-numeric: tabular-nums; }
 @media(hover:hover) { :root[data-theme] .shell :is(.table-action,.desktopmenu,.notice-close,summary):hover { background:var(--surface-2); color:var(--text); } }
 :root[data-theme] .shell :is(button,a[download],summary):active:not(:disabled) { transform:scale(.98); }
 @media(prefers-reduced-motion:reduce) { :root[data-theme] .shell :is(button,a,summary):active { transform:none; } }
+
+/* Brand and main header share one boundary; the sidebar never exceeds its grid track. */
+:root[data-theme] .shell .sidebar { min-width:0; max-width:var(--sidebar-width); border-right:1px solid var(--sidebar-border); }
+:root[data-theme] .shell .sidebar .brand { flex-shrink:0; width:calc(100% + 32px); margin:0 -16px 10px; padding:20px; height:80px; min-height:80px; border:0; border-bottom:1px solid var(--sidebar-border); }
+:root[data-theme] .shell > main { border-left:0; }

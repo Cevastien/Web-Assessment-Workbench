@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, or_, cast, String
 from .models import TrafficEvent, SecurityAlert
 
 RULES = {
@@ -156,6 +156,33 @@ def build_router(get_db):
             "alerts":[{"id":row.id,"source":row.source,"site":row.site,"source_ip":row.source_ip,"severity":row.severity,"title":row.title,"status":row.status,"event_count":row.event_count,"first_seen":row.first_seen,"last_seen":row.last_seen,"details":row.details,"notes":row.reviewer_notes} for row in alerts],
             "events":[{"id":row.id,"source":row.source,"source_ip":row.source_ip,"address_trust":row.address_trust,"path":row.path,"method":row.method,"status_code":row.status_code,"event_type":row.event_type,"observed_at":row.observed_at} for row in events[:100]],
             "limits":{"events":20000,"alerts":1000,"displayed_events":100}, "website":os.getenv("MONITOR_WEBSITE_URL", "https://contnental-gym.vercel.app")}
+
+    @router.get("/events")
+    def event_history(days: int = 7, source: str = "all", page: int = 1, page_size: int = 10,
+                      q: str = "", kind: str = "all", db=Depends(get_db)):
+        if days not in (1,7,30) or source not in ("all","workbench","website"):
+            raise HTTPException(422, "Choose a supported monitoring period and source.")
+        if page < 1 or page_size not in (10,25,50,100) or kind not in ("all","login","request") or len(q)>200:
+            raise HTTPException(422, "Choose a valid event page, page size, event type and search.")
+        since = (datetime.now(timezone.utc)-timedelta(days=days-1)).replace(hour=0,minute=0,second=0,microsecond=0)
+        conditions = [TrafficEvent.observed_at >= since]
+        if source != "all": conditions.append(TrafficEvent.source == source)
+        if kind == "login": conditions.append(TrafficEvent.event_type.in_(["login_success","login_failed"]))
+        if kind == "request": conditions.append(TrafficEvent.event_type.notin_(["login_success","login_failed"]))
+        search = q.strip().lower()
+        if search:
+            conditions.append(or_(*(func.lower(column).contains(search, autoescape=True) for column in
+                (TrafficEvent.source,TrafficEvent.source_ip,TrafficEvent.path,TrafficEvent.method,TrafficEvent.event_type,cast(TrafficEvent.status_code,String)))))
+        total = db.scalar(select(func.count()).select_from(TrafficEvent).where(*conditions)) or 0
+        pages = max(1, (total+page_size-1)//page_size)
+        current = min(page,pages)
+        rows = db.scalars(select(TrafficEvent).where(*conditions)
+            .order_by(TrafficEvent.observed_at.desc(),TrafficEvent.id.desc())
+            .offset((current-1)*page_size).limit(page_size)).all()
+        return {"total":total,"page":current,"page_size":page_size,"total_pages":pages,
+            "items":[{"id":row.id,"source":row.source,"source_ip":row.source_ip,"address_trust":row.address_trust,
+                "path":row.path,"method":row.method,"status_code":row.status_code,"event_type":row.event_type,
+                "observed_at":row.observed_at} for row in rows]}
 
     @router.patch("/alerts/{alert_id}")
     def review(alert_id: str, data: ReviewAlert, db=Depends(get_db)):

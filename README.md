@@ -93,4 +93,6 @@ Each scan exports its own PDF and self-contained HTML from the current saved ass
 
 ## Dynamic monitoring charts
 
-Alert analytics shows daily request counts and failed logins, plus the alert review-status distribution. Source and UTC calendar-period filters query recorded events; charts support keyboard inspection and a data table. There is no fabricated traffic. The receiver reports its row limits, and traffic CSV exports follow the current traffic search. A waiting website source needs authentic server/hosting logs before its charts contain data.
+Alert analytics shows daily request counts and failed logins, plus the alert review-status distribution. Source and UTC calendar-period filters query recorded events; charts support keyboard inspection and a data table. There is no fabricated traffic. The receiver reports its row limits, and traffic-history CSV exports contain the currently displayed page after search and event-type filters. A waiting website source needs authentic server/hosting logs before its charts contain data.
+
+Traffic and login history uses server pagination (10/25/50/100 rows), with exact filtered totals and stable ordering. The table searches across the selected period rather than only the latest 100 events. Older or searched pages pause automatic table refresh; the Refresh control reloads them. Connection setup details are expandable below the table.

@@ -98,7 +98,7 @@ button:disabled, [aria-disabled="true"] {{ background: var(--disabled-bg); color
 *, *::before, *::after {{ box-sizing: border-box; }}
 .shell {{ display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100vh; background: var(--bg); }}
 .shell > main {{ min-width: 0; }}
-.sidebar {{ position: sticky; top: 0; width: 260px; min-width: 260px; height: 100vh; overflow: auto; padding: 12px; background: var(--surface); border-right: 1px solid var(--border); }}
+.sidebar {{ position: sticky; top: 0; width: var(--sidebar-width, 248px); min-width: 0; height: 100vh; overflow: auto; padding: 12px; background: var(--surface); border-right: 1px solid var(--border); }}
 .brand {{ height: var(--header-h); min-height: var(--header-h); padding: 0 8px; gap: 10px; border: 0; display: flex; align-items: center; }}
 .brandmark {{ width: 24px; height: 24px; flex: none; color: var(--text); }}
 .workspace-label {{ margin: 18px 8px 6px; color: var(--text-faint); font-size: 11px; letter-spacing: .06em; }}
