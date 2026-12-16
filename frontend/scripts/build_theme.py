@@ -86,7 +86,7 @@ button:disabled, [aria-disabled="true"] {{ background: var(--disabled-bg); color
 .chip-high, .severity-tag.high {{ background: var(--chip-high-bg); color: var(--chip-high-text); }}
 .chip-medium, .severity-tag.medium {{ background: var(--chip-medium-bg); color: var(--chip-medium-text); }}
 .chip-low, .severity-tag.low {{ background: var(--ok-soft); color: var(--ok); }}
-.chip-info, .severity-tag.informational {{ background: var(--ok-soft); color: var(--ok); }}\n.severity-tag.info {{ background: var(--chip-info-bg); color: var(--chip-info-text); }}
+.chip-info, .severity-tag.informational {{ background: var(--chip-info-bg); color: var(--chip-info-text); }}\n.severity-tag.info {{ background: var(--chip-info-bg); color: var(--chip-info-text); }}
 .chip-ok, .status.ready, .status.connected, .decision.confirmed {{ background: var(--ok-bg); color: var(--ok-text); }}
 .decision.needs_review {{ background: var(--warn-soft); color: var(--warn); }}
 .decision.rejected, .status.failed, .status.error {{ background: var(--chip-critical-bg); color: var(--chip-critical-text); }}

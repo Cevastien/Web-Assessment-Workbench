@@ -36,3 +36,7 @@ These references informed the rules above; the interface is an original implemen
 ## SQLI interaction reference
 
 [SQLI source](https://github.com/Cevastien/SQLI) informs the neutral surface hierarchy, rounded action buttons, collapsible desktop sidebar, 2px card hover lift, small navigation hover movement, press feedback, and 220ms page entry transition. Reduced-motion preferences disable movement. All dropdowns use one shared Radix Select presentation with arrows, selected checkmarks, keyboard selection and Escape dismissal. Existing scan operations and backend logic remain unchanged.
+
+## Text and metric consistency
+
+Use `--text-muted` for secondary foregrounds; `--muted` is a surface token used by the component library. Primary actions use white text on a contrast-checked orange in both themes. Inactive sidebar rows have no decorative left border; only the active item has the indicator. Overview metrics remain neutral at zero, with amber for pending reviews, green for verified fixes, and red for existing critical/high observations. Keep information badges blue and low-severity badges green.
