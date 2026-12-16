@@ -2,7 +2,7 @@
 
 1. Sign in with the local administrator username and password.
 2. Register a website you are authorized to assess, define its scope and exclusions, and confirm permission.
-3. Start a live assessment. The pipeline runs **Website Crawler, Nmap, OWASP ZAP passive checks, and SQL Injection**.
+3. Choose **New assessment**, paste your website URL, and select Quick (crawler + passive ZAP), Standard (all four tools), or Custom. Confirm permission and start the scan. Advanced crawl limits and excluded paths are optional.
 4. Review saved evidence and assessor decisions, then export HTML or PDF reports.
 
 JSON report uploads are disabled. Previously saved reports are retained. The browser never receives scanner or AI credentials. GitHub sign-in is disabled in local admin mode.
@@ -67,3 +67,5 @@ end $$;
 5. If the old Supabase project is unrecoverable, create a replacement hosted Supabase project and restore an available backup if one exists. In Vercel **Project → Settings → Environment Variables**, set Production `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` to the replacement project's values. Keep `SUPABASE_SERVICE_ROLE_KEY` server-only. Redeploy Production so the new values are applied, then repeat the schema, account, and role steps above. Do not change the target site URL or its repository binding.
 
 Supabase's current restore/deletion guidance: [paused project restoration](https://supabase.com/docs/guides/platform/free-project-pausing) and [deleted project recovery limits](https://supabase.com/docs/guides/platform/delete-project). Vercel applies environment variable changes to new deployments, so redeploy after updating them: [managing environment variables](https://vercel.com/docs/environment-variables/managing-environment-variables).
+
+The local URL-entry flow requires `ALLOW_CUSTOM_TARGETS=true` on the backend. Public HTTP(S) targets are validated; loopback and private-network addresses remain blocked, apart from the explicitly enabled training lab. SQL injection requires OWASP ZAP and explicit active-testing authorization. Unselected tools are reported as skipped.

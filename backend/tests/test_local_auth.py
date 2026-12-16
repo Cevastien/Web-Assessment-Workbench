@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app import local_auth, main
 from app.database import Base
+from app.models import Scan, Target
 
 
 class LocalAdminTests(unittest.TestCase):
@@ -74,3 +75,26 @@ class LocalAdminTests(unittest.TestCase):
 
     def test_github_login_is_disabled_in_local_admin_mode(self):
         self.assertEqual(self.client.post("/auth/github/complete", json={}).status_code, 410)
+
+    def test_progress_returns_real_tool_results_and_legacy_defaults(self):
+        self.login()
+        with self.sessions() as db:
+            db.add(Target(id="target", name="Test", url="https://example.test/", owner_contact="admin",
+                          in_scope=["https://example.test/"], out_of_scope=[], authorization_confirmed=True))
+            db.add(Scan(id="scan", target_id="target", status="running", configuration={}, raw_output={
+                "progress": 45, "stage": "passive", "passive_records_remaining": 3,
+                "tool_results": {"crawler": {"status": "complete", "findings": 0}},
+                "network_ports": [443], "discovered_endpoints": ["https://example.test/"]}))
+            db.add(Scan(id="legacy", target_id="target", configuration={}, raw_output={}))
+            db.commit()
+        response = self.client.get("/scans/scan/progress")
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        self.assertEqual(result["progress"], 45)
+        self.assertEqual(result["tool_results"]["crawler"]["status"], "complete")
+        self.assertEqual(result["passive_records_remaining"], 3)
+        self.assertEqual(result["network_ports"], [443])
+        legacy = self.client.get("/scans/legacy/progress")
+        self.assertEqual(legacy.status_code, 200)
+        self.assertEqual(legacy.json()["tool_results"], {})
+        self.assertEqual(self.client.get("/scans/missing/progress").status_code, 404)

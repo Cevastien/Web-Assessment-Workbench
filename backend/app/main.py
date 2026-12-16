@@ -660,6 +660,8 @@ class ScanRequest(BaseModel):
     active_scan: bool = False
     active_scan_authorized: bool = False
     nmap_scan: bool = False
+    passive_scan: bool = True
+    scan_type: str = Field(default="custom", pattern="^(quick|standard|custom)$")
 
 def validate_public_http_url(value: str) -> str:
     try:
@@ -790,7 +792,7 @@ def validate_target(target: TargetRequest, db: Session = Depends(get_db)):
                        urlsplit(root).scheme == "http" and urlsplit(root).hostname == "juice-shop" and urlsplit(root).port == 3000)
     try:
         repository = repository_config()
-        if not training_target and (urlsplit(root).scheme != "https" or (urlsplit(root).hostname or "").lower().rstrip(".") not in approved_domains(repository)):
+        if not training_target and os.getenv("ALLOW_CUSTOM_TARGETS", "false").lower() != "true" and (urlsplit(root).scheme != "https" or (urlsplit(root).hostname or "").lower().rstrip(".") not in approved_domains(repository)):
             raise HTTPException(status_code=422, detail="Only the configured Contnental repository's approved HTTPS deployment domains can be registered.")
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=503, detail="The configured Contnental repository identity is unavailable.") from exc
@@ -799,7 +801,9 @@ def validate_target(target: TargetRequest, db: Session = Depends(get_db)):
     if any(urlsplit(item).hostname != root_host or origin(urlsplit(item)) != origin(urlsplit(root)) for item in normalized_scope):
         raise HTTPException(status_code=422, detail="Every in-scope URL must use the registered target host, scheme, and port.")
     normalized_out = [validate_public_http_url(item) for item in target.out_of_scope]
-    if not training_target and any((urlsplit(item).hostname or "").lower().rstrip(".") not in approved_domains(repository) for item in normalized_scope + normalized_out):
+    if any(origin(urlsplit(item)) != origin(urlsplit(root)) for item in normalized_out):
+        raise HTTPException(422, "Excluded URLs must stay on the registered website origin.")
+    if not training_target and os.getenv("ALLOW_CUSTOM_TARGETS", "false").lower() != "true" and any((urlsplit(item).hostname or "").lower().rstrip(".") not in approved_domains(repository) for item in normalized_scope + normalized_out):
         raise HTTPException(status_code=422, detail="Scope entries must use an explicitly approved Contnental deployment domain.")
     identity = target_identity(root)
     existing = [item for item in db.scalars(select(Target)).all() if target_identity(item.url) == identity]
@@ -1099,6 +1103,10 @@ async def start_passive_scan(target_id: str, config: ScanRequest, request: Reque
                              background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     from .scanner import zap_call
     identity = request_identity(request)
+    if config.active_scan and not config.passive_scan:
+        raise HTTPException(400, "SQL injection checks require the OWASP ZAP stage.")
+    if config.scan_type == "quick" and (config.active_scan or config.nmap_scan or not config.passive_scan):
+        raise HTTPException(400, "Quick scans include only the crawler and passive ZAP checks.")
     if config.active_scan and (not config.active_scan_authorized or os.getenv("ENABLE_ACTIVE_SCANS", "false").lower() != "true"):
         raise HTTPException(400, "SQL injection checks require explicit active-testing permission and ENABLE_ACTIVE_SCANS=true on the backend.")
     if config.nmap_scan:
@@ -1133,9 +1141,13 @@ async def start_passive_scan(target_id: str, config: ScanRequest, request: Reque
         scan = Scan(
             id=str(uuid.uuid4()), target_id=target.id, source="OWASP ZAP API scan", status="running",
             configuration={"source": "workbench_zap_api", "active_scan": config.active_scan, "nmap_scan": config.nmap_scan,
+                           "passive_scan": config.passive_scan, "scan_type": config.scan_type,
                            "max_depth": config.max_depth, "max_children": config.max_children,
                            "mode": "recon_passive_active" if config.active_scan else "bounded_spider_and_passive_checks"},
-            raw_output={"stage": "queued", "progress": 0, "discovered_endpoints": []},
+            raw_output={"stage": "queued", "progress": 0, "discovered_endpoints": [], "tool_results": {
+                key: {"status": "pending" if enabled else "skipped", "findings": 0}
+                for key, enabled in {"crawler": True, "nmap": config.nmap_scan, "zap": config.passive_scan, "sqli": config.active_scan}.items()
+            }},
             uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"],
         )
         db.add(scan)
@@ -1152,11 +1164,12 @@ def scan_progress(scan_id: str, db: Session = Depends(get_db)):
     scan = db.get(Scan, scan_id)
     if not scan:
         raise HTTPException(404, "Assessment not found.")
-    output = scan.raw_output or {}
+    output = scan.raw_output if isinstance(scan.raw_output, dict) else {}
     return {"scan_id": scan.id, "status": scan.status, "progress": output.get("progress", 0),
             "stage": output.get("stage", scan.status), "detail": output.get("detail", ""),
             "discovered_endpoints": output.get("discovered_endpoints", []),
-            "passive_records_remaining": output.get("passive_records_remaining", "tool_results", "network_ports")}
+            "passive_records_remaining": output.get("passive_records_remaining"),
+            "tool_results": output.get("tool_results", {}), "network_ports": output.get("network_ports", [])}
 
 
 @app.post("/scans/{scan_id}/cancel")

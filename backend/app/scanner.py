@@ -69,6 +69,9 @@ async def crawl_and_analyze(target, configuration: dict, progress: Callable, sca
     extra_alerts: list[dict] = []
     network_ports: list[dict] = []
     tools = {key: {"status": "pending", "findings": 0} for key in ("crawler", "nmap", "zap", "sqli")}
+    passive_enabled = configuration.get("passive_scan", True)
+    if not passive_enabled:
+        tools["zap"] = {"status": "skipped", "findings": 0, "detail": "Not selected for this assessment."}
     if not configuration.get("nmap_scan"):
         tools["nmap"] = {"status": "skipped", "findings": 0, "detail": "Not selected for this assessment."}
     if not configuration.get("active_scan"):
@@ -102,6 +105,7 @@ async def crawl_and_analyze(target, configuration: dict, progress: Callable, sca
                 await call("/JSON/context/action/excludeFromContext/", contextName=context_name, regex=scope_regex(excluded))
             await call("/JSON/context/action/setContextInScope/", contextName=context_name, booleanInScope="true")
             await call("/JSON/pscan/action/setScanOnlyInScope/", onlyInScope="true")
+            await call("/JSON/pscan/action/enableAllScanners/" if passive_enabled else "/JSON/pscan/action/disableAllScanners/")
             # These are scanner options, not parameters of spider/action/scan.
             await call("/JSON/spider/action/setOptionMaxDepth/", Integer=configuration.get("max_depth", 2))
             await call("/JSON/spider/action/setOptionMaxDuration/", Integer=3)
@@ -172,7 +176,8 @@ async def crawl_and_analyze(target, configuration: dict, progress: Callable, sca
                     tools["sqli"]["status"] = "failed"
                     progress("sqli", 55, {})
                     raise
-            tools["zap"]["status"] = "running"
+            if passive_enabled:
+                tools["zap"]["status"] = "running"
             for _ in range(PASSIVE_POLLS):
                 state = await call("/JSON/pscan/view/recordsToScan/")
                 remaining = max(0, int(state.get("recordsToScan", 0)))
@@ -196,7 +201,10 @@ async def crawl_and_analyze(target, configuration: dict, progress: Callable, sca
                     break
             else:
                 raise RuntimeError("The observation limit was reached. Narrow the target scope and run a new assessment.")
-            tools["zap"] = {"status": "complete", "findings": sum(str(item.get("pluginId")) != "40018" for item in alerts)}
+            if passive_enabled:
+                tools["zap"] = {"status": "complete", "findings": sum(str(item.get("pluginId")) != "40018" for item in alerts)}
+            else:
+                alerts = []
             tools["sqli"]["findings"] = sum(str(item.get("pluginId")) == "40018" for item in alerts)
             return {"alerts": [*alerts, *extra_alerts], "discovered_endpoints": discovered, "spider_status": "complete",
                     "passive_records_remaining": 0, "active_scan_status": "complete" if configuration.get("active_scan") else "not_requested",

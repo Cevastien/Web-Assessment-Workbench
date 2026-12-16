@@ -98,6 +98,28 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
         seeds = [params["url"] for path, params in self.calls if path == "/JSON/spider/action/scan/"]
         self.assertEqual(seeds, self.target.in_scope)
 
+    async def test_crawler_only_skips_passive_checks_and_findings(self):
+        tasks = BackgroundTasks()
+        with patch("app.scanner.zap_call", side_effect=self.zap):
+            result = await main.start_passive_scan(self.target.id, main.ScanRequest(passive_scan=False), self.request, tasks, self.db)
+            await tasks()
+        self.db.expire_all()
+        scan = self.db.get(Scan, result["scan_id"])
+        self.assertEqual(scan.status, "complete")
+        self.assertEqual(scan.raw_output["tool_results"]["zap"]["status"], "skipped")
+        self.assertEqual(self.db.scalars(select(Finding)).all(), [])
+        paths = [path for path, _ in self.calls]
+        self.assertIn("/JSON/pscan/action/disableAllScanners/", paths)
+        self.assertNotIn("/JSON/pscan/action/enableAllScanners/", paths)
+
+    async def test_invalid_tool_combinations_are_rejected_before_scanner_contact(self):
+        for config in (main.ScanRequest(passive_scan=False, active_scan=True), main.ScanRequest(scan_type="quick", nmap_scan=True)):
+            with patch("app.scanner.zap_call", new_callable=AsyncMock) as zap:
+                with self.assertRaises(HTTPException) as error:
+                    await main.start_passive_scan(self.target.id, config, self.request, BackgroundTasks(), self.db)
+                self.assertEqual(error.exception.status_code, 400)
+                zap.assert_not_awaited()
+
     async def test_missing_authorization_is_rejected_before_contacting_scanner(self):
         self.target.authorization_confirmed = False
         self.db.commit()

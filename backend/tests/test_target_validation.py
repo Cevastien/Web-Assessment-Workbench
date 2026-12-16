@@ -1,3 +1,4 @@
+import os
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -34,6 +35,19 @@ class TargetValidationTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as raised:
             validate_target(target, self.db)
         self.assertEqual(raised.exception.status_code, 400)
+
+    def test_custom_target_mode_accepts_public_url_and_keeps_origin_scope(self):
+        target = TargetRequest(name="Custom website", url="https://93.184.216.35/", owner_contact="owner",
+                               authorized=True, in_scope=["https://93.184.216.35/"])
+        with patch.dict(os.environ, {"ALLOW_CUSTOM_TARGETS": "true"}):
+            result = validate_target(target, self.db)
+            self.assertTrue(result["valid"])
+            self.db.delete(self.db.get(Target, result["target"]["id"]))
+            self.db.commit()
+            target.in_scope = ["https://1.1.1.1/"]
+            with self.assertRaises(HTTPException) as raised:
+                validate_target(target, self.db)
+            self.assertEqual(raised.exception.status_code, 422)
 
     def test_blocks_localhost_and_loopback(self):
         for url in ("http://localhost", "http://127.0.0.1"):

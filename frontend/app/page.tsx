@@ -6,6 +6,8 @@ import {
 } from "@/lib/assessment-stats";
 import { Logo } from "./components/Logo";
 import { LiveAssessment } from "@/components/scans/live-assessment";
+import { NewAssessmentDialog } from "@/components/scans/new-assessment-dialog";
+import type { ScanSetup } from "@/lib/scan-config";
 import { GridBackground } from "./components/GridBackground";
 import { Button } from "./components/ui/button";
 import { FindingDetail, type Decision as FindingDecision, type Finding as FindingDetailModel, type FindingReviewSection } from "@/components/findings/finding-detail";
@@ -420,10 +422,6 @@ export default function Home() {
   const [health, setHealth] = useState<Health | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [formMode, setFormMode] = useState<"target" | "assessment">("target");
-  const [assessmentTargetId, setAssessmentTargetId] = useState("new");
-  const [crawlAuthorized, setCrawlAuthorized] = useState(false);
-  const [crawlDepth, setCrawlDepth] = useState(2);
-  const [crawlChildren, setCrawlChildren] = useState(10);
   const [liveScanId, setLiveScanId] = useState("");
   const [processingScanId, setProcessingScanId] = useState("");
   const [processingTargetName, setProcessingTargetName] = useState("");
@@ -760,36 +758,7 @@ export default function Home() {
   }
 
   function startNewAssessment() {
-    setCrawlAuthorized(false);
-    setNotice("");
-    setNoticeError(false);
-    setAiError("");
-    const currentTarget = registered ?? targets[0];
-    if (currentTarget) {
-      setAssessmentTargetId(currentTarget.id);
-      setTarget({
-        name: currentTarget.name,
-        url: currentTarget.url,
-        application_description: currentTarget.application_description,
-        owner_contact: currentTarget.owner_contact,
-        authorized: true,
-        in_scope: currentTarget.in_scope.join("\n"),
-        out_of_scope: currentTarget.out_of_scope.join("\n"),
-      });
-    } else {
-      setAssessmentTargetId("new");
-      setTarget({
-        name: "Contnental Fitness Gym",
-        url: "https://contnental-gym.vercel.app/",
-        application_description: "Fitness and strength-conditioning gym website in Davao City.",
-        owner_contact: "Earl",
-        authorized: false,
-        in_scope: "https://contnental-gym.vercel.app/",
-        out_of_scope: "",
-      });
-    }
-    setFormMode("assessment");
-    setShowForm(true);
+    setNotice(""); setNoticeError(false); setFormMode("assessment"); setShowForm(true);
   }
 
   async function submit(event: React.FormEvent) {
@@ -841,54 +810,40 @@ export default function Home() {
     }
   }
 
-  async function submitAssessment(event: React.FormEvent) {
-    event.preventDefault();
-    if (!crawlAuthorized) { setNotice("Confirm authorization for port scanning and active SQL injection checks."); setNoticeError(true); return; }
-    setBusy(true); setNotice(""); setNoticeError(false); setLiveScanId("");
-    const returnSection = section;
-    setSection("Assessment Progress"); setShowForm(false);
+  async function submitAssessment(setup: ScanSetup) {
+    setBusy(true); setNotice(""); setNoticeError(false);
     try {
-      let assessmentTarget = targets.find((row) => row.id === assessmentTargetId)
-        ?? (registered?.id === assessmentTargetId ? registered : null);
-      if (assessmentTargetId === "new") {
-        if (DEMO_MODE) {
-          throw new Error("The preview can save a target locally, but live assessment needs the connected API.");
-        }
-        const targetResponse = await apiFetch(`${API}/targets/validate`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...target,
-            in_scope: target.in_scope.split("\n").map((item) => item.trim()).filter(Boolean),
-            out_of_scope: target.out_of_scope.split("\n").map((item) => item.trim()).filter(Boolean),
-          }),
-        });
-        const targetResult = await readApiJson(targetResponse);
-        if (!targetResponse.ok) throw new Error(targetResult.detail || "Could not validate target");
-        assessmentTarget = targetResult.target as RegisteredTarget;
-        setRegistered(assessmentTarget);
-        setTargets((rows) => [assessmentTarget!, ...rows.filter((row) => row.id !== assessmentTarget!.id)]);
-        setAssessmentTargetId(assessmentTarget.id);
-      }
-      if (!assessmentTarget) throw new Error("Choose or register a target before starting the assessment.");
-
-      const response = await apiFetch(`${API}/targets/${assessmentTarget.id}/scans`, {
+      const url = new URL(setup.url);
+      const existing = targets.find(row => new URL(row.url).href === url.href);
+      const exclusions = [...new Set([...(existing?.out_of_scope ?? []), ...setup.excluded])];
+      const targetResponse = await apiFetch(`${API}/targets/validate`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ max_depth: crawlDepth, max_children: crawlChildren,
-                               nmap_scan: true, active_scan: true, active_scan_authorized: true }),
+        body: JSON.stringify({ name: existing?.name ?? url.hostname, url: url.href,
+          application_description: existing?.application_description ?? "",
+          owner_contact: existing?.owner_contact || userSurname || "Local admin", authorized: true,
+          in_scope: existing?.in_scope?.length ? existing.in_scope : [url.href], out_of_scope: exclusions }),
+      });
+      const targetResult = await readApiJson(targetResponse);
+      if (!targetResponse.ok) throw new Error(targetResult.detail || "The website could not be registered.");
+      const saved = targetResult.target as RegisteredTarget;
+      setRegistered(saved); setTargets(rows => [saved, ...rows.filter(row => row.id !== saved.id)]);
+      const response = await apiFetch(`${API}/targets/${saved.id}/scans`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ max_depth: setup.depth, max_children: setup.children, scan_type: setup.type,
+          nmap_scan: setup.tools.includes("nmap"), passive_scan: setup.tools.includes("zap"),
+          active_scan: setup.tools.includes("sqli"), active_scan_authorized: setup.tools.includes("sqli") }),
       });
       const result = await readApiJson(response);
       if (!response.ok) throw new Error(result.detail || "The assessment could not be started.");
       const scanId = String(result.scan_id || "");
       if (!scanId) throw new Error("The API did not return an assessment identifier.");
-      setProcessingScanId(scanId); setLiveScanId(scanId); setProcessingTargetName(assessmentTarget.name);
-      await loadWorkspace();
+      setProcessingScanId(scanId); setLiveScanId(scanId); setProcessingTargetName(saved.name);
+      setShowForm(false); setSection("Assessment Progress");
+      void loadWorkspace().catch(() => undefined);
     } catch (error) {
-      setSection(returnSection); setShowForm(true); setNoticeError(true);
-      setNotice(error instanceof Error ? error.message : "Could not start assessment.");
+      setNoticeError(true); setNotice(error instanceof Error ? error.message : "Could not start assessment.");
     } finally { setBusy(false); }
   }
-
 
   async function decideFinding(item: Finding, verification: "confirmed" | "rejected" | "needs_review", comment = item.assessor_comment || "") {
     try {
@@ -1380,8 +1335,6 @@ export default function Home() {
       setSelectedFindingId(requestedFinding);
     }
   }, [findings]);
-  const selectedAssessmentTarget = targets.find((item) => item.id === assessmentTargetId)
-    ?? (registered?.id === assessmentTargetId ? registered : null);
   const processingPercent = processingPhase === "upload" ? 35 : processingPhase === "analysis" ? 78 : 100;
   const processingFindings = findingsFor(processingScanId);
   const reportDecisionSummary = summarizeFindings(processingFindings);
@@ -1775,33 +1728,19 @@ export default function Home() {
       </div>
     </main>
 
-    {showForm && <div className="modal-backdrop" role="presentation">
-      <form className={`modal ${formMode === "assessment" ? "assessment-modal" : ""}`} autoComplete="off" onSubmit={formMode === "assessment" ? submitAssessment : submit}>
-        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New assessment" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setShowForm(false)}><IconX /></button></div>
-        {formMode === "assessment" ? <p className="formintro">Choose an authorized website and start the four-tool assessment.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Add the website details and choose which pages to check.</p>}
-        {formMode === "assessment" && targets.length > 0 && <label>Website<select value={assessmentTargetId} onChange={(event) => {
-          const id = event.target.value;
-          setAssessmentTargetId(id);
-          const chosen = targets.find((row) => row.id === id);
-          if (chosen) setTarget({ name: chosen.name, url: chosen.url, application_description: chosen.application_description, owner_contact: chosen.owner_contact, authorized: true, in_scope: chosen.in_scope.join("\n"), out_of_scope: chosen.out_of_scope.join("\n") });
-          else setTarget({ name: "", url: "", application_description: "", owner_contact: "", authorized: false, in_scope: "", out_of_scope: "" });
-        }}><option value="new">Register a new target</option>{targets.map((row) => <option key={row.id} value={row.id}>{row.name} · {new URL(row.url).hostname}</option>)}</select></label>}
-        {formMode === "assessment" && selectedAssessmentTarget && <section className="assessment-target-summary"><img src="/brand/continental-avatar.svg" alt="" /><div><b>{selectedAssessmentTarget.name}</b><span>{selectedAssessmentTarget.url}</span><small>Pages to check: {selectedAssessmentTarget.in_scope.length}</small></div></section>}
-        {(formMode === "target" || (formMode === "assessment" && !selectedAssessmentTarget)) && <>
-          {formMode === "target" && !DEMO_MODE && <button type="button" className="textbutton" onClick={openRegisterForm}>Use saved website details</button>}
-          {!DEMO_MODE && <><label>Target name<input required minLength={2} value={target.name} onChange={(event) => setTarget({ ...target, name: event.target.value })} placeholder="e.g. Gym website" autoComplete="organization" /></label><label>Application description <small>What is this website for?</small><textarea rows={2} maxLength={2000} value={target.application_description} onChange={(event) => setTarget({ ...target, application_description: event.target.value })} placeholder="e.g. Customer booking portal" /></label></>}
-          <label>Website URL<input required type="url" value={target.url} onChange={(event) => setTarget({ ...target, url: event.target.value })} placeholder="https://example.org" autoComplete="url" /></label>
-          {!DEMO_MODE && <><label>Your name or contact<input required value={target.owner_contact} onChange={(event) => setTarget({ ...target, owner_contact: event.target.value })} placeholder="Name or contact details" autoComplete="name" /></label><label>Pages to check <small>One web address per line.</small><textarea required rows={2} value={target.in_scope} onChange={(event) => setTarget({ ...target, in_scope: event.target.value })} placeholder="https://example.org/" /></label><label>Pages to skip <small>One per line</small><textarea rows={2} value={target.out_of_scope} onChange={(event) => setTarget({ ...target, out_of_scope: event.target.value })} placeholder="https://example.org/billing" /></label></>}
-          <label className="check"><input type="checkbox" checked={target.authorized} onChange={(event) => setTarget({ ...target, authorized: event.target.checked })} />I have permission to check this website{DEMO_MODE ? "." : " and the pages listed above."}</label>
-        </>}
-        {formMode === "assessment" && <>
-          <div className="assessment-run-options"><b>Four-tool scan pipeline</b><p>Website crawler, Nmap web-port scan, OWASP ZAP passive checks, and active SQL injection checks using ZAP rule 40018.</p></div>
-          <label>Crawl depth<select value={crawlDepth} onChange={event => setCrawlDepth(Number(event.target.value))}>{[1,2,3].map(depth => <option key={depth} value={depth}>{depth} link level{depth > 1 ? "s" : ""}</option>)}</select></label>
-          <label>Maximum child pages per node<input type="number" min={1} max={10} value={crawlChildren} onChange={event => setCrawlChildren(Number(event.target.value))} required /></label>
-          <label className="check"><input type="checkbox" checked={crawlAuthorized} onChange={event => setCrawlAuthorized(event.target.checked)} required />I have permission to crawl, scan the web ports, and run active SQL injection tests against this website within the saved scope.</label>
-        </>}
-        {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The assessment and manual review can still be used." : notice}</div>}
-        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !crawlAuthorized)}>{busy ? formMode === "assessment" ? "Starting assessment…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? "Start assessment" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
+    {showForm && formMode === "assessment" && <NewAssessmentDialog busy={busy} error={noticeError ? notice : ""} onClose={() => setShowForm(false)} onStart={submitAssessment} />}
+    {showForm && formMode === "target" && <div className="modal-backdrop" role="presentation">
+      <form className="modal" onSubmit={submit}>
+        <div className="modalhead"><h2>Website settings</h2><button type="button" className="close" aria-label="Close website settings" onClick={() => setShowForm(false)}><IconX /></button></div>
+        <label>Website name<input required value={target.name} onChange={event => setTarget({ ...target, name: event.target.value })} /></label>
+        <label>Application description<textarea rows={2} maxLength={2000} value={target.application_description} onChange={event => setTarget({ ...target, application_description: event.target.value })} /></label>
+        <label>Website URL<input type="url" required value={target.url} onChange={event => setTarget({ ...target, url: event.target.value })} /></label>
+        <label>Contact<input required value={target.owner_contact} onChange={event => setTarget({ ...target, owner_contact: event.target.value })} /></label>
+        <label>Pages to check<textarea required rows={2} value={target.in_scope} onChange={event => setTarget({ ...target, in_scope: event.target.value })} /></label>
+        <label>Pages to skip<textarea rows={2} value={target.out_of_scope} onChange={event => setTarget({ ...target, out_of_scope: event.target.value })} /></label>
+        <label className="check"><input type="checkbox" required checked={target.authorized} onChange={event => setTarget({ ...target, authorized: event.target.checked })} />I have permission to assess this website.</label>
+        {notice && <p role="alert">{notice}</p>}
+        <div className="modalactions"><button type="button" className="secondary" onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized}>{busy ? "Saving…" : "Save website"}</button></div>
       </form>
     </div>}
 
