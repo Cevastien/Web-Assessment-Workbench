@@ -392,3 +392,16 @@ body { font-variant-numeric: tabular-nums; }
 :root[data-theme] .shell .stat.wb-severity-card strong { color:var(--text); }
 :root[data-theme] .shell .stat.wb-severity-total strong { color:var(--link); }
 :root[data-theme] .shell .stat.wb-severity-card:hover { border-color:var(--accent); }
+
+.finding-confidence { display:inline-flex; align-items:center; padding:4px 8px; border:1px solid var(--border); border-radius:999px; background:var(--surface-2); color:var(--text); font:400 11px/1.4 var(--font-sans); white-space:nowrap; }
+:root[data-theme] .shell .findings-table { min-width:1080px; }
+
+:root[data-theme] .shell .findings-table { min-width:1120px; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(1) { width:6%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(2) { width:21%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(3) { width:11%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(4) { width:14%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(5) { width:14%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(6) { width:10%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(7) { width:10%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(8) { width:14%; text-align:left; }

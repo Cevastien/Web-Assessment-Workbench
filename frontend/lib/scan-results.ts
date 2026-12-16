@@ -2,6 +2,7 @@ import { effectiveSeverity, severityOrder, summarizeFindings } from "./assessmen
 
 export type ResultFinding = {
   id: string; scan_id: string; title: string; url: string; category: string;
+  scanner_observation?: Record<string,unknown>;
   scanner_severity: string; effective_severity?: string; assessor_severity?: string | null;
   severity_override?: string | null; verification: string; retest_status?: string;
   ai_reviewed?: boolean; ai_analysis?: { result?: { explanation?: string } } | null;

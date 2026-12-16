@@ -3,6 +3,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronLeft, Copy, LoaderCircle, Sparkles, X } from "lucide-react";
+import { confidenceExplanation } from "@/lib/finding-confidence";
 import { InlineGuidance } from "@/components/scans/inline-guidance";
 import type { ScanAiReport } from "@/lib/scan-results";
 import type { Severity } from "@/lib/assessment-stats";
@@ -50,6 +51,7 @@ export type Finding = {
   url: string;
   summary: string;
   evidence?: string;
+  scannerConfidence?: string;
   repository?: string;
   branch?: string;
   commit?: string;
@@ -228,6 +230,7 @@ export function FindingDetail({
           <div className="eyebrow">FINDING</div>
           <h1>{finding.title}</h1>
           <div className="finding-detail-meta">
+            <span className="finding-detail-chip" title={confidenceExplanation}>Scanner confidence: {finding.scannerConfidence||"Not reported"}</span>
             <span className={`finding-detail-chip severity-${finding.severity}`}>{severity}</span>
             <span className="finding-detail-chip">{finding.status === "to_review" ? "To review" : decisionLabels[finding.status]}</span>
             {finding.repository && <span className={`finding-detail-chip ${repoMatched ? "repo-matched" : "repo-unverified"}`}>{repoMatched ? "Repository matched" : "Repository unverified"}</span>}

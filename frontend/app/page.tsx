@@ -1,4 +1,6 @@
 "use client";
+import { ConfidenceLabel } from "@/components/findings/confidence-label";
+import { scannerConfidence } from "@/lib/finding-confidence";
 import { MetricCard } from "@/components/metric-card";
 import { WorkbenchSelect } from "@/components/workbench-select";
 
@@ -126,6 +128,7 @@ type Finding = {
   remediation: string;
   evidence: string;
   classification: Record<string, unknown>;
+  scanner_observation?: Record<string, unknown>;
   verification: string;
   created_at?: string;
   severity_override?: string | null;
@@ -1475,6 +1478,7 @@ export default function Home() {
       status: backendStatus,
       url: item.url,
       evidence: item.evidence,
+      scannerConfidence: scannerConfidence(item),
       summary: plainText(item.description || item.evidence || "The ZAP report did not include a description."),
       repository: repositoryName,
       branch: repositoryBranch,
@@ -1744,7 +1748,7 @@ export default function Home() {
             <div className="table-scroll findings-table-scroll">
               <table className="data-table findings-table">
                 <caption className="sr-only">Website findings and review status</caption>
-                <thead><tr><th scope="col">Type</th><th scope="col">Name</th><th scope="col">Severity</th><th scope="col">Location</th><th scope="col">Assessment</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+                <thead><tr><th scope="col">Type</th><th scope="col">Name</th><th scope="col">Severity</th><th scope="col">Confidence</th><th scope="col">Location</th><th scope="col">Assessment</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
                 <tbody>{paginatedFindings.map((item) => {
                   const displaySeverity = effectiveSeverity(item);
                   const displaySeverityText = displaySeverityLabel(displaySeverity);
@@ -1758,7 +1762,7 @@ export default function Home() {
                   return <tr key={item.id}>
                     <td><span className="finding-type-cell" title={item.category} role="img" aria-label={`${item.category} vulnerability`}><span className="finding-type-icon" aria-hidden="true"><IconAlertTriangle size={17} /></span></span></td>
                     <td className="finding-name-cell"><b title={item.title}>{item.title}</b><small className="finding-file" title={item.url}>{item.url}</small></td>
-                    <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td>
+                    <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td><td><ConfidenceLabel finding={item}/><small>Scanner</small></td>
                     <td className="finding-location-cell"><span title={targetName}>{targetName}</span>{duplicates.length > 0 && <small className="finding-duplicate-badge">{duplicates.length} {duplicates.length === 1 ? "other" : "others"}</small>}</td>
                     <td><b>{item.scan_id.slice(0,8)}</b><small>{sourceScan?new Date(sourceScan.created_at).toLocaleDateString():""}</small></td>
                     <td><span className={`decision ${findingStatus === "Solved" || findingStatus === "Confirmed" ? "confirmed" : findingStatus === "False positive" ? "rejected" : "needs_review"}`}>{findingStatus}</span>{item.verified_by_surname&&<small>{item.verified_by_surname}{item.verified_at?` · ${new Date(item.verified_at).toLocaleDateString()}`:""}</small>}</td>
