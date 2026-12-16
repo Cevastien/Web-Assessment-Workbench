@@ -397,11 +397,10 @@ body { font-variant-numeric: tabular-nums; }
 :root[data-theme] .shell .findings-table { min-width:1080px; }
 
 :root[data-theme] .shell .findings-table { min-width:1120px; }
-:root[data-theme] .shell .findings-table :is(th,td):nth-child(1) { width:6%; text-align:left; }
-:root[data-theme] .shell .findings-table :is(th,td):nth-child(2) { width:21%; text-align:left; }
-:root[data-theme] .shell .findings-table :is(th,td):nth-child(3) { width:11%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(1) { width:27%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(2) { width:11%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(3) { width:14%; text-align:left; }
 :root[data-theme] .shell .findings-table :is(th,td):nth-child(4) { width:14%; text-align:left; }
-:root[data-theme] .shell .findings-table :is(th,td):nth-child(5) { width:14%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(5) { width:10%; text-align:left; }
 :root[data-theme] .shell .findings-table :is(th,td):nth-child(6) { width:10%; text-align:left; }
-:root[data-theme] .shell .findings-table :is(th,td):nth-child(7) { width:10%; text-align:left; }
-:root[data-theme] .shell .findings-table :is(th,td):nth-child(8) { width:14%; text-align:left; }
+:root[data-theme] .shell .findings-table :is(th,td):nth-child(7) { width:14%; text-align:left; }

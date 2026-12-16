@@ -1748,7 +1748,7 @@ export default function Home() {
             <div className="table-scroll findings-table-scroll">
               <table className="data-table findings-table">
                 <caption className="sr-only">Website findings and review status</caption>
-                <thead><tr><th scope="col">Type</th><th scope="col">Name</th><th scope="col">Severity</th><th scope="col">Confidence</th><th scope="col">Location</th><th scope="col">Assessment</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+                <thead><tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Confidence</th><th scope="col">Location</th><th scope="col">Assessment</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
                 <tbody>{paginatedFindings.map((item) => {
                   const displaySeverity = effectiveSeverity(item);
                   const displaySeverityText = displaySeverityLabel(displaySeverity);
@@ -1760,7 +1760,7 @@ export default function Home() {
                   const targetName = item.repository_identity || item.repository_context?.repository_identity || (sourceScan ? targetFor(sourceScan)?.name : null) || "Target website";
                   const findingStatus = isSolved(item) ? "Solved" : item.verification === "rejected" ? "False positive" : item.verification === "confirmed" ? "Confirmed" : "To review";
                   return <tr key={item.id}>
-                    <td><span className="finding-type-cell" title={item.category} role="img" aria-label={`${item.category} vulnerability`}><span className="finding-type-icon" aria-hidden="true"><IconAlertTriangle size={17} /></span></span></td>
+
                     <td className="finding-name-cell"><b title={item.title}>{item.title}</b><small className="finding-file" title={item.url}>{item.url}</small></td>
                     <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td><td><ConfidenceLabel finding={item}/><small>Scanner</small></td>
                     <td className="finding-location-cell"><span title={targetName}>{targetName}</span>{duplicates.length > 0 && <small className="finding-duplicate-badge">{duplicates.length} {duplicates.length === 1 ? "other" : "others"}</small>}</td>
