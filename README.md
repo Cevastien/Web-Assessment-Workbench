@@ -69,3 +69,7 @@ end $$;
 Supabase's current restore/deletion guidance: [paused project restoration](https://supabase.com/docs/guides/platform/free-project-pausing) and [deleted project recovery limits](https://supabase.com/docs/guides/platform/delete-project). Vercel applies environment variable changes to new deployments, so redeploy after updating them: [managing environment variables](https://vercel.com/docs/environment-variables/managing-environment-variables).
 
 The local URL-entry flow requires `ALLOW_CUSTOM_TARGETS=true` on the backend. Public HTTP(S) targets are validated; loopback and private-network addresses remain blocked, apart from the explicitly enabled training lab. SQL injection requires OWASP ZAP and explicit active-testing authorization. Unselected tools are reported as skipped.
+
+## Reviewing separate scan runs
+
+Open **Scans** (or **Findings**) and choose a run by its timestamp and scan ID. The results page shows severity counts, the recorded tool pipeline, grouped finding types, category counts, and saved AI guidance for that run only. Click a severity card to filter the groups, then expand a group to review each URL and its evidence. PDF and HTML exports contain only the selected scan. **Compare** shows severity counts against the preceding run for the same target. **Re-scan** opens the URL and tool configuration for confirmation before creating another run. Completed live scans open their results automatically.

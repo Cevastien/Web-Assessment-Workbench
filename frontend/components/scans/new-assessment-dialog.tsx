@@ -5,14 +5,15 @@ import { ArrowRight, Check, ChevronDown, Globe, LoaderCircle, Radar, ShieldCheck
 import { normalizeScanUrl, scanPresets, scanTools, toggleScanTool, type ScanSetup, type ScanType, type ToolId } from "@/lib/scan-config";
 import styles from "./new-assessment-dialog.module.css";
 
-export function NewAssessmentDialog({ busy, error, onClose, onStart }: {
+export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: {
+  initial?: Partial<ScanSetup>;
   busy: boolean; error: string; onClose: () => void; onStart: (setup: ScanSetup) => Promise<void>;
 }) {
-  const [url, setUrl] = useState("");
-  const [type, setType] = useState<ScanType>("standard");
-  const [tools, setTools] = useState<ToolId[]>(["crawler", "nmap", "zap", "sqli"]);
-  const [depth, setDepth] = useState(2);
-  const [children, setChildren] = useState(10);
+  const [url, setUrl] = useState(initial?.url ?? "");
+  const [type, setType] = useState<ScanType>(initial?.type ?? "standard");
+  const [tools, setTools] = useState<ToolId[]>(initial?.tools ?? ["crawler", "nmap", "zap", "sqli"]);
+  const [depth, setDepth] = useState(initial?.depth ?? 2);
+  const [children, setChildren] = useState(initial?.children ?? 10);
   const [excluded, setExcluded] = useState("");
   const [authorized, setAuthorized] = useState(false);
   const [formError, setFormError] = useState("");

@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app import local_auth, main
 from app.database import Base
-from app.models import Scan, Target
+from app.models import Finding, Scan, Target
 
 
 class LocalAdminTests(unittest.TestCase):
@@ -98,3 +98,26 @@ class LocalAdminTests(unittest.TestCase):
         self.assertEqual(legacy.status_code, 200)
         self.assertEqual(legacy.json()["tool_results"], {})
         self.assertEqual(self.client.get("/scans/missing/progress").status_code, 404)
+
+    def test_exports_include_only_selected_scan_and_keep_unconfirmed_findings(self):
+        self.login()
+        with self.sessions() as db:
+            db.add(Target(id="target", name="Test", url="https://example.test/", owner_contact="admin",
+                          in_scope=["https://example.test/"], out_of_scope=[], authorization_confirmed=True))
+            for scan_id in ("one", "two"):
+                db.add(Scan(id=scan_id, target_id="target", configuration={}, raw_output={}))
+                db.add(Finding(id="finding-" + scan_id, scan_id=scan_id, title="Unique " + scan_id + " <script>",
+                    url="https://example.test/" + scan_id, category="Test category", scanner_severity="high",
+                    classification={}, scanner_observation={}))
+            db.commit()
+        response = self.client.get("/reports/one")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Unique one &lt;script&gt;", response.text)
+        self.assertNotIn("Unique two", response.text)
+        self.assertNotIn("<script>", response.text)
+        self.assertIn("All recorded findings in this scan", response.text)
+        with patch("app.report_pdf.render_assessment_pdf", return_value=b"%PDF-test") as render:
+            response = self.client.get("/reports/one/pdf")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/pdf")
+        self.assertEqual([row["id"] for row in render.call_args.args[2]], ["finding-one"])

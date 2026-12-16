@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Globe, LoaderCircle, Radar, ShieldCheck, Square } from "lucide-react";
 import styles from "./live-assessment.module.css";
 
@@ -17,9 +17,12 @@ const stages = [
   { id: "sqli", name: "SQL injection", description: "Active tests using ZAP SQL rule 40018", icon: ShieldCheck },
 ] as const;
 
-export function LiveAssessment({ scanId, targetName, onReview, onBack }: {
-  scanId: string; targetName: string; onReview: () => void; onBack: () => void;
+export function LiveAssessment({ scanId, targetName, onReview, onBack, onComplete }: {
+  scanId: string; targetName: string; onReview: () => void; onBack: () => void; onComplete: () => void;
 }) {
+  const completeRef = useRef(onComplete);
+  const completedRef = useRef(false);
+  useEffect(() => { completeRef.current = onComplete; }, [onComplete]);
   const [execution, setExecution] = useState<Execution | null>(null);
   const [connectionError, setConnectionError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -52,6 +55,7 @@ export function LiveAssessment({ scanId, targetName, onReview, onBack }: {
         setUnavailable(false); failures = 0;
         setConnectionError("");
         terminal = result.status !== "running";
+        if (terminal && !completedRef.current) { completedRef.current = true; completeRef.current(); }
       } catch (error) {
         failures++;
         if (!disposed) setConnectionError(error instanceof Error ? error.message : "Could not retrieve crawler progress.");

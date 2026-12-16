@@ -3279,14 +3279,23 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
     method, limitations = report_method(scan)
     discovered_rows = "".join("<li>" + html.escape(item) + "</li>" for item in (scan.raw_output or {}).get("discovered_endpoints", []))
     uploader = scan_payload(scan, db, findings=findings)
+    severity_totals = {level: 0 for level in ("critical", "high", "medium", "low", "informational", "unknown")}
+    for item in findings:
+        level = effective_severity(item)
+        severity_totals[level] = severity_totals.get(level, 0) + 1
+    severity_html = "".join("<td><b>" + str(count) + "</b><br>" + html.escape(level.title()) + "</td>" for level, count in severity_totals.items())
+    observations_html = "".join("<tr><td>" + html.escape(item.title) + "</td><td>" + html.escape(effective_severity(item).title())
+        + "</td><td>" + html.escape(item.url) + "</td><td>" + html.escape(decision_for(item)) + "</td></tr>" for item in findings)
     uploader_label = uploader.get("uploaded_by_surname") or "Unknown"
     if uploader.get("uploaded_by_email"):
         uploader_label += " (" + uploader["uploaded_by_email"] + ")"
     report = (
         "<!doctype html><html><meta charset='utf-8'><title>Assessment report</title>"
         "<style>body{font:16px/1.6 Arial,sans-serif;max-width:850px;margin:40px auto;color:#191919}"
-        "h1{color:#e85002}article{border-top:1px solid #ccc;padding:12px 0}</style>"
+        "h1{color:#603bfa}article{border-top:1px solid #ccc;padding:12px 0}table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid #ddd;padding:9px;text-align:left;overflow-wrap:anywhere}</style>"
         "<h1>Security Assessment Report</h1><p><b>Target:</b> " + html.escape(target.name) + " (" + html.escape(target.url) + ")</p>"
+        "<p><b>Scan ID:</b> " + html.escape(scan.id) + " · <b>Execution status:</b> " + html.escape(scan.status) + "</p>"
+        "<h2>Severity summary</h2><table><tr>" + severity_html + "</tr></table><p>Counts include scanner observations and assessor adjustments; they do not imply confirmation.</p>"
         "<p><b>Application:</b> " + html.escape(target.application_description or "Not provided") + "</p>"
         "<p><b>Owner contact:</b> " + html.escape(target.owner_contact) + "</p>"
         "<p><b>Uploaded by:</b> " + html.escape(uploader_label) + "</p>"
@@ -3297,6 +3306,7 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
         "<p><b>Configuration:</b> " + html.escape(json.dumps(scan.configuration, sort_keys=True)) + "</p>"
         "<p><b>Assessment date:</b> " + html.escape(scan.created_at.isoformat()) + "</p>"
         "<p><b>Confirmed findings:</b> " + str(len(confirmed)) + " · <b>Unconfirmed:</b> " + str(len(findings)-len(confirmed)) + "</p>"
+        "<h2>All recorded findings in this scan</h2><table><thead><tr><th>Finding</th><th>Severity</th><th>URL</th><th>Assessor decision</th></tr></thead><tbody>" + observations_html + "</tbody></table>"
         "<h2>Confirmed vulnerabilities</h2>" + (rows or "<p>No findings have been confirmed by an assessor.</p>")
         + "<h2>Limitations</h2><p>" + html.escape(limitations) + "</p>"
         "<h2>Conclusion</h2><p>" + str(len(confirmed)) + " finding(s) were marked Confirmed by the assessor. "

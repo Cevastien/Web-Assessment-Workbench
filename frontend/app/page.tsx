@@ -5,6 +5,8 @@ import {
   effectiveSeverity, hasAnyGroqReview, indexAssessments, isSolved, needsReview, severityOrder, summarizeFindings,
 } from "@/lib/assessment-stats";
 import { Logo } from "./components/Logo";
+import { ScanResults, ScanHistory } from "@/components/scans/scan-results";
+import { scanLabel, type ResultScan } from "@/lib/scan-results";
 import { LiveAssessment } from "@/components/scans/live-assessment";
 import { NewAssessmentDialog } from "@/components/scans/new-assessment-dialog";
 import type { ScanSetup } from "@/lib/scan-config";
@@ -65,7 +67,7 @@ async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
 
 const nav = [
   { label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
-  { label: "Assessments", name: "Reports", icon: IconListDetails },
+  { label: "Assessments", name: "Scans", icon: IconListDetails },
   { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
   { label: "AI Review", name: "AI review", icon: IconBrain },
   { label: "Pentest activity", name: "Pentest activity", icon: IconClipboardList },
@@ -240,6 +242,7 @@ type Scan = {
   pentest_completed_by_surname?: string | null;
   pentest_completed_at?: string | null;
   configuration?: Record<string, unknown>;
+  execution?: ResultScan["execution"];
 };
 type ActivityEvent = {
   id: string; user_email: string; user_surname: string; action: string;
@@ -445,6 +448,8 @@ export default function Home() {
   const [userEmail, setUserEmail] = useState("");
   const [findingPathFilter, setFindingPathFilter] = useState("");
   const [findingScanFilter, setFindingScanFilter] = useState("");
+  const [resultScanId, setResultScanId] = useState("");
+  const [rescanSetup, setRescanSetup] = useState<Partial<ScanSetup> | undefined>();
   const [findingSearch, setFindingSearch] = useState("");
   const [findingSeverityFilter, setFindingSeverityFilter] = useState("Any risk level");
   const [findingReviewFilter, setFindingReviewFilter] = useState("Any status");
@@ -758,6 +763,7 @@ export default function Home() {
   }
 
   function startNewAssessment() {
+    setRescanSetup(undefined);
     setNotice(""); setNoticeError(false); setFormMode("assessment"); setShowForm(true);
   }
 
@@ -1333,6 +1339,7 @@ export default function Home() {
       openedFindingLink.current = requestedFinding;
       setSection("Vulnerability Findings");
       setSelectedFindingId(requestedFinding);
+      setFindingScanFilter(findings.find(row => row.id === requestedFinding)!.scan_id);
     }
   }, [findings]);
   const processingPercent = processingPhase === "upload" ? 35 : processingPhase === "analysis" ? 78 : 100;
@@ -1370,7 +1377,8 @@ export default function Home() {
     Dashboard: "Overview",
     "New Assessment": "New assessment",
     "Assessment Progress": liveScanId ? "Website assessment" : "Preparing your review",
-    Assessments: "Reports",
+    Assessments: "Scans",
+    "Scan Results": "Scan results",
     "Vulnerability Findings": "Findings",
     "AI Review": "AI review",
     "Pentest activity": "Pentest activity",
@@ -1410,7 +1418,7 @@ export default function Home() {
               <td><span className={`pill ${summary.status.toLowerCase().replaceAll(" ", "-")}`}><i />{summary.status}</span></td>
               <td>{summary.total}</td>
               {!compact && <><td>{summary.criticalHigh}</td><td><span className={`ai-state ${summary.aiStatus === "Complete" ? "complete" : summary.aiStatus === "Unavailable" ? "unavailable" : ""}`}>{summary.aiStatus}</span></td><td>{!summary.total ? "No findings" : summary.needsReview ? `${summary.needsReview} need review` : "Reviewed"}</td></>}
-              <td><div className="row-actions">{scan.source === "OWASP ZAP API scan" && <button className="table-action" onClick={() => { setLiveScanId(scan.id); setProcessingScanId(scan.id); setProcessingTargetName(targetFor(scan)?.name ?? "Website"); setSection("Assessment Progress"); }}>Crawl</button>}<button className="table-action" onClick={() => openReportFindings(scan.id)}>Findings</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">PDF</a><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></div></td>
+              <td><div className="row-actions"><button className="table-action" onClick={() => openScanResults(scan.id)}>{scan.status === "running" ? "View progress" : "View results"}</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} download>PDF</a><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></div></td>
             </tr>;
           })}</tbody>
         </table>
@@ -1495,6 +1503,24 @@ export default function Home() {
     return scan ? targetFor(scan) : null;
   }
 
+  function openScanResults(scanId: string) {
+    const scan = scans.find(row => row.id === scanId);
+    if (scan?.status === "running") {
+      setLiveScanId(scanId); setProcessingScanId(scanId); setProcessingTargetName(targetFor(scan)?.name ?? "Website");
+      setSection("Assessment Progress"); return;
+    }
+    setResultScanId(scanId); setSelectedFindingId(""); setSection("Scan Results");
+  }
+  function rescan(scan: Scan) {
+    const config = scan.configuration ?? {};
+    const tools: ScanSetup["tools"] = ["crawler"];
+    if (config.nmap_scan) tools.push("nmap");
+    if (config.passive_scan !== false) tools.push("zap");
+    if (config.active_scan) tools.push("sqli");
+    setRescanSetup({ url: targetFor(scan)?.url ?? "", type: "custom", tools,
+      depth: Number(config.max_depth ?? 2), children: Number(config.max_children ?? 10) });
+    setNotice(""); setNoticeError(false); setFormMode("assessment"); setShowForm(true);
+  }
   function openReportFindings(scanId: string, findingId = "") {
     setFindingPage(1);
     setFindingScanFilter(scanId);
@@ -1552,13 +1578,13 @@ export default function Home() {
     <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
       <div className="brand"><Logo className="brandmark" title="Pentest Workbench" /><div><b>PENTEST WORKBENCH</b><small>WEB SECURITY ASSESSMENT</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
       <div className="workspace-label">WORKSPACE</div>
-      <nav aria-label="Workspace navigation">{nav.map((item) => <button key={item.label} aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { if (item.label === "Settings") setSettingsView("Target & scope"); setSection(item.label); setMobileNav(false); }} className={section === item.label || (section === "New Assessment" && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button>)}</nav>
+      <nav aria-label="Workspace navigation">{nav.map((item) => <button key={item.label} aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { if (item.label === "Settings") setSettingsView("Target & scope"); if (item.label === "Vulnerability Findings") { setFindingScanFilter(""); setSelectedFindingId(""); } setSection(item.label); setMobileNav(false); }} className={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress"].includes(section) && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button>)}</nav>
       <div className="sidebottom"><a className="github-link" href="https://github.com/Cevastien/Web-Assessment-Workbench" target="_blank" rel="noreferrer" aria-label="Open our GitHub repository" title="GitHub"><IconBrandGithub size={20} strokeWidth={1.8} /></a><button className="auth-logout" onClick={() => void signOut()} title="Sign out" aria-label="Sign out"><IconLogout size={16} /><span>Sign out</span></button></div>
     </aside>
 
     <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{pageTitle}</div></header>
       <div className="content">
-        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "View, download, and manage website assessments." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
+        {!["Assessment Progress", "Scan Results"].includes(section) && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "View, download, and manage website assessments." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1617,9 +1643,19 @@ export default function Home() {
           {pentestActivityEvents.length ? <><div className="table-scroll"><table className="data-table activity-events-table"><caption className="sr-only">Recent pentest uploads, reviews, effort timers, and presentation-pool choices</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / vulnerability</th><th>Details</th><th>When</th></tr></thead><tbody>{paginatedPentestActivityEvents.map((event) => { const actionNames: Record<string, string> = { report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested AI review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report", finding_effort_started: "Started work timer", finding_effort_stopped: "Stopped work timer", final_presentation_selected: "Selected final vulnerability", final_presentation_deselected: "Removed final vulnerability" }; const seconds = Number(event.details.duration_seconds ?? 0); return <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{actionNames[event.action] ?? event.action}</td><td><b>{event.target_name === "Contnental" ? "Contnental Fitness Gym" : event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "finding_effort_stopped" ? formatEffort(seconds) : event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "final_presentation_selected" ? `For ${String(event.details.owner_surname ?? "Unknown")} · max 2 per uploader` : event.action === "final_presentation_deselected" ? "Removed from final pool" : event.action === "finding_ai_reviewed" ? "Groq" : ""}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>; })}</tbody></table></div><div className="pagination activity-pagination" aria-label="Recent activity pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={activityPageSize} onChange={(event) => { setActivityPageSize(Number(event.target.value)); setActivityPage(1); }} aria-label="Recent activity rows per page">{[10, 25, 50].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {pentestActivityEvents.length ? (currentActivityPage - 1) * activityPageSize + 1 : 0}–{Math.min(currentActivityPage * activityPageSize, pentestActivityEvents.length)} of {pentestActivityEvents.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setActivityPage(Math.max(1, currentActivityPage - 1))} disabled={currentActivityPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentActivityPage} of {activityPageCount}</span><button className="secondary" onClick={() => setActivityPage(Math.min(activityPageCount, currentActivityPage + 1))} disabled={currentActivityPage === activityPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <p className="activity-empty-note">Uploads and review actions will appear here.</p>}
         </>}
 
+        {section === "Scan Results" && (() => {
+          const scan = scans.find(row => row.id === resultScanId);
+          if (!scan) return <section className="panel"><p>This scan is no longer available.</p><button className="secondary" onClick={() => setSection("Assessments")}>Back to scans</button></section>;
+          const previous = scans.filter(row => row.target_id === scan.target_id && row.id !== scan.id && row.status !== "running" && new Date(row.created_at) < new Date(scan.created_at)).sort((a,b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+          return <ScanResults key={scan.id} scan={scan} target={targetFor(scan)} findings={findings} previous={previous}
+            onBack={() => setSection("Assessments")} onOpen={id => openReportFindings(scan.id,id)}
+            onRescan={() => rescan(scan)} onDelete={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }} />;
+        })()}
+        {section === "Vulnerability Findings" && !findingScanFilter && <><p className="muted">Choose a scan to review its findings. Each run has its own results and exports.</p><ScanHistory scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={openScanResults} /></>}
         {section === "Assessment Progress" && liveScanId && <LiveAssessment key={liveScanId} scanId={liveScanId} targetName={processingTargetName}
           onBack={() => setSection("Dashboard")}
-          onReview={() => { void loadWorkspace().then(() => openReportFindings(liveScanId)).catch(() => { setNoticeError(true); setNotice("Could not reload findings. Please retry."); }); }} />}
+          onComplete={() => { void loadWorkspace().then(() => { setResultScanId(liveScanId); setSection("Scan Results"); }).catch(() => { setNoticeError(true); setNotice("Could not reload results. Please retry."); }); }}
+          onReview={() => { void loadWorkspace().then(() => { setResultScanId(liveScanId); setSection("Scan Results"); }).catch(() => { setNoticeError(true); setNotice("Could not reload findings. Please retry."); }); }} />}
         {section === "Assessment Progress" && !liveScanId && busy && <section className="panel"><div className="eyebrow">LIVE WEBSITE ASSESSMENT</div><h2>Preparing website assessment</h2><p>Checking the registered scope and connecting to the backend scanner…</p></section>}
         {section === "Assessment Progress" && !liveScanId && !(busy) && <section className="panel assessment-progress">
           <div className="progress-header"><div className={`progress-icon ${processingPhase === "complete" ? "complete" : "loading"}`}><IconActivity size={21} /></div><div className="progress-title"><div className="eyebrow">ZAP REPORT</div><h2>{processingPhase === "upload" ? "Importing your report" : processingPhase === "analysis" ? "Preparing your results" : "Assessment summary"}</h2><p>{processingTargetName} · {processingDataReady ? processingFindings.length : processingFindingCount} findings</p></div><span className={`pill ${processingPhase === "complete" ? "completed" : "processing"}`}><i />{processingPhase === "complete" ? "Ready to review" : "Processing"}</span></div>
@@ -1651,15 +1687,12 @@ export default function Home() {
           <h2>Running assessments</h2>{scans.filter(scan => scan.status === "running").map(scan => <div className="result-actions" key={scan.id}><span>{targetFor(scan)?.name ?? "Website assessment"}</span><button className="secondary" onClick={() => { setLiveScanId(scan.id); setProcessingScanId(scan.id); setProcessingTargetName(targetFor(scan)?.name ?? "Website"); setSection("Assessment Progress"); }}>View crawl progress</button></div>)}
         </section>}
 
-        {section === "Assessments" && <>
-          <div className="assessment-controls"><div className="filter-tabs" aria-label="Filter assessments">{Object.entries(assessmentCounts).map(([filter, count]) => <button key={filter} className={assessmentFilter === filter ? "selected" : ""} onClick={() => setAssessmentFilter(filter)}>{filter} ({count})</button>)}</div><InputGroup className="target-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search targets" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search target..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}</div>
-          {assessmentTable(filteredAssessments)}
-          <div className="table-footer">Showing {filteredAssessments.length} of {matchingAssessments.length} reports</div>
-        </>}
+        {section === "Assessments" && <ScanHistory scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={openScanResults} />}
 
-        {section === "Vulnerability Findings" && <>
+        {section === "Vulnerability Findings" && findingScanFilter && <>
           {!selectedFinding && <div className="finding-controls"><InputGroup className="finding-search-field"><InputGroupInput ref={findingSearchRef} type="search" aria-label="Search issues or pages" value={findingSearch} onChange={(event) => { setFindingPage(1); setFindingSearch(event.target.value); }} placeholder="Search issues or pages..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(issueUploaderFilter, (value) => { setFindingPage(1); setSelectedFindingId(""); setIssueUploaderFilter(value); }, "Uploaded by")}<FilterDropdown label="Filter by risk" value={findingSeverityFilter} icon={<IconFilter size={16} />} onChange={(value) => { setFindingPage(1); setFindingSeverityFilter(value); }} options={[{ label: "Any risk level", value: "Any risk level" }, ...severityOrder.map((risk) => ({ label: displaySeverityLabel(risk), value: displaySeverityLabel(risk) }))]} /><FilterDropdown label="Filter by review" value={findingReviewFilter} onChange={(value) => { setFindingPage(1); setFindingReviewFilter(value); }} options={[{ label: "Any status", value: "Any status" }, { label: "To review", value: "needs_review" }, { label: "Confirmed", value: "confirmed" }, { label: "Solved", value: "solved" }, { label: "Not an issue", value: "rejected" }]} /></div>}
-          {!selectedFinding && (findingPathFilter || findingScanFilter) && <div className="finding-filter"><span>{findingScanFilter ? `Showing findings from ${scans.find((scan) => scan.id === findingScanFilter)?.source ?? "selected assessment"}` : `Showing findings for ${findingPathFilter}`}</span><button className="textbutton" onClick={() => { setFindingPage(1); setFindingPathFilter(""); setFindingScanFilter(""); }}>Clear assessment filter</button></div>}
+          {findingScanFilter && <div className="finding-filter"><div><b>{scanLabel(scans.find(scan => scan.id === findingScanFilter)!, targetFor(scans.find(scan => scan.id === findingScanFilter)!)?.name)}</b><small style={{ display: "block", marginTop: 5 }}>Findings belong only to this scan.</small></div><button className="textbutton" onClick={() => openScanResults(findingScanFilter)}>Back to scan summary</button></div>}
+
           {!selectedFinding && showFindingPriority && <section className="finding-priority-strip finding-priority-compact" aria-label="AI review priority"><div className="finding-priority-message"><div className="finding-priority-label"><IconBrain size={15} /> Groq review order</div>{findingPriorityBusy ? <p>Ranking unique findings…</p> : topPrioritizedFinding && topFindingPriority ? <p><b>Start with {topPrioritizedFinding.title}</b> · {displaySeverityLabel(topPrioritizedFinding.scanner_severity)} · ~{topFindingPriority.estimated_minutes} min · {topFindingPriority.rationale}</p> : <p>{findingPriorityError || `No unique findings to rank (${sharedOpenFindingsCount} shared).`}</p>}{findingPriorityError && <p className="finding-priority-error" role="alert">{findingPriorityError}</p>}{topPrioritizedFinding && topFindingPriority && <details className="finding-priority-details"><summary>More about this ranking</summary><p><b>Safe first check:</b> {topFindingPriority.safe_first_check}</p><p>{findingPrioritySummary}</p></details>}</div><div className="finding-priority-strip-actions">{topPrioritizedFinding && <button className="textbutton" onClick={() => { setFindingPage(1); setSelectedFindingId(topPrioritizedFinding.id); }}>Open first</button>}<button className="textbutton" onClick={() => setShowFindingPriority(false)}>Hide</button></div></section>}
           {selectedFinding ? renderFindingCard(selectedFinding) : filteredFindings.length ? <>
             <div className="table-scroll findings-table-scroll">
@@ -1728,7 +1761,7 @@ export default function Home() {
       </div>
     </main>
 
-    {showForm && formMode === "assessment" && <NewAssessmentDialog busy={busy} error={noticeError ? notice : ""} onClose={() => setShowForm(false)} onStart={submitAssessment} />}
+    {showForm && formMode === "assessment" && <NewAssessmentDialog initial={rescanSetup} busy={busy} error={noticeError ? notice : ""} onClose={() => setShowForm(false)} onStart={submitAssessment} />}
     {showForm && formMode === "target" && <div className="modal-backdrop" role="presentation">
       <form className="modal" onSubmit={submit}>
         <div className="modalhead"><h2>Website settings</h2><button type="button" className="close" aria-label="Close website settings" onClick={() => setShowForm(false)}><IconX /></button></div>
