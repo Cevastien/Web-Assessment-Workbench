@@ -705,3 +705,5 @@
     animation-iteration-count: 1 !important;
   }
 }
+.assessment-run-options { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
+.assessment-run-options legend { padding: 0 6px; font-size: 12px; font-weight: 600; color: var(--ink); }

@@ -79,7 +79,7 @@ export function indexAssessments<T extends FindingData & { scan_id: string }>(
   return new Map(scans.map((scan) => {
     const rows = grouped.get(scan.id) ?? [];
     const stats = summarizeFindings(rows);
-    const status = scan.status === "running" ? "Processing" : scan.status === "failed" ? "Failed"
+    const status = scan.status === "running" ? "Processing" : ["failed", "cancelled"].includes(scan.status) ? "Failed"
       : stats.needsReview ? "Needs Review" : "Completed";
     const aiStatus = !rows.length ? "No findings" : stats.analyzed === rows.length ? "Complete"
       : stats.analyzed ? `${stats.analyzed} / ${rows.length} analyzed` : "Pending";

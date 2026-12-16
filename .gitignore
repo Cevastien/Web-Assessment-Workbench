@@ -8,6 +8,7 @@ __pycache__/
 *.py[cod]
 *.log
 *.db
+*.tsbuildinfo
 /docs/
 /AUTHENTICATION.md
 /test_groq_api.py

@@ -60,7 +60,7 @@ def assessment_summary(scan: Scan, findings: list[Finding]) -> dict:
         decisions[decision_for(item)] += 1
         solved += is_solved(item)
         analyzed += ai_reviewed(item)
-    status = {"running": "Processing", "failed": "Failed"}.get(
+    status = {"running": "Processing", "failed": "Failed", "cancelled": "Failed"}.get(
         scan.status, "Needs Review" if decisions["needs_review"] else "Completed"
     )
     return {
@@ -86,6 +86,6 @@ def report_method(scan: Scan) -> tuple[str, str]:
         method = scan.source or "No assessment method was recorded."
     limitation = ("Counts include all recorded observations. Only assessor decisions confirm findings. "
                   "AI guidance is advisory. A solved finding requires a passed retest.")
-    if scan.status in ("running", "failed"):
+    if scan.status in ("running", "failed", "cancelled"):
         limitation += " This assessment is incomplete and its results may change."
     return method, limitation

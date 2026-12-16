@@ -7,6 +7,11 @@ const scans = [
   { id: "a", status: "complete", findings_count: 33 },
   { id: "b", status: "complete" },
 ];
+
+test("a cancelled crawler is incomplete even when it has no findings", () => {
+  const result = indexAssessments([{ id: "cancelled", status: "cancelled" }], []);
+  assert.equal(result.get("cancelled").status, "Failed");
+});
 const original = {
   scan_id: "a", scanner_severity: "high", verification: "needs_review",
   ai_analysis: { result: { suggested_severity: "low" } },

@@ -2,11 +2,21 @@
 
 1. Sign in with GitHub. The workbench checks access to the configured target repository.
 2. Register a website you are authorized to assess. Define its in-scope and excluded paths, then confirm permission.
-3. Import a ZAP JSON report for that website.
+3. Select **New assessment**, choose **Run built-in website crawler and passive checks**, confirm permission, and start the assessment. The workbench launches ZAP from its backend; no desktop scanner or manual JSON upload is needed. Importing a saved ZAP JSON report remains available as a separate option.
 4. Review findings, evidence, AI explanations, and suggested fixes. Verify suggestions against the evidence before deciding.
 5. Record your review decision and open Reports to view assessment results.
 
 Use Settings to choose an AI provider. AI explanations depend on service availability and are advisory; they do not confirm vulnerabilities. Assess only systems for which you have explicit authorization.
+
+## Built-in website crawler
+
+The Next.js UI controls a backend-hosted OWASP ZAP daemon. The crawler discovers linked URLs within the registered scope, waits for passive analysis, and saves actual observations and evidence to the existing findings database. The assessment page shows scanner progress, discovered URLs, failures, and a stop action. Existing review decisions, AI reviews, HTML reports, PDF exports, and JSON imports continue to use the same records.
+
+For Docker, configure the existing GitHub OAuth settings and a non-default `ZAP_API_KEY` in your local environment, then run `docker compose up -d --build frontend backend database zap`. The backend uses `ZAP_BASE_URL=http://zap:8080` from Compose. Keep one backend process per scanner daemon: each run uses an isolated ZAP session and the backend serializes scan starts. A scanner timeout is an incomplete assessment, not a clean bill of health. If the API restarts during a run, use **View crawl progress → Stop assessment** before starting a new one.
+
+For a local backend without Docker, run a ZAP daemon separately and set server-side `ZAP_BASE_URL` and `ZAP_API_KEY`. `ZAP_API_URL` remains a supported legacy alias. If Docker forwards a different external port to ZAP's listening port, set `ZAP_API_HOST_HEADER=zap` so ZAP identifies API calls correctly. The browser never receives the scanner key. A hosted Vercel frontend also needs a reachable, long-lived backend and ZAP daemon; this repository's current free Render configuration does not provision ZAP. Starting an assessment fails clearly when the scanner is unavailable.
+
+This version provides a traditional link crawler and passive HTTP-response checks. It does not claim to run Nmap, Nuclei, authenticated browser crawling, active SQL injection, or the full multi-tool pipeline shown in other projects. JavaScript-only navigation and pages behind a sign-in require a browser/authentication integration. Findings remain observations until assessed by a person.
 
 ## GitHub repository context
 

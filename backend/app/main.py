@@ -658,14 +658,15 @@ async def check_http(url: str | None, path: str = "") -> dict:
 @app.get("/health")
 @app.get("/api/health")
 async def health():
-    zap_base = os.getenv("ZAP_BASE_URL", "").strip()
+    from .scanner import scanner_headers
+    zap_base = (os.getenv("ZAP_BASE_URL") or os.getenv("ZAP_API_URL") or "").strip()
     zap_key = os.getenv("ZAP_API_KEY", "").strip()
     if not zap_base or not zap_key:
         zap = {"status": "disconnected", "detail": "Hosted ZAP scanner is not configured"}
     else:
         try:
             async with httpx.AsyncClient(timeout=5) as client:
-                response = await client.get(zap_url("/JSON/core/view/version/"), params={"apikey": zap_key})
+                response = await client.get(zap_url("/JSON/core/view/version/"), headers=scanner_headers())
             if response.is_success and response.json().get("version"):
                 zap = {"status": "connected", "detail": "Hosted OWASP ZAP scanner is ready"}
             else:
@@ -969,187 +970,161 @@ def scan_payload(scan: Scan, db: Session, *, findings: list[Finding] | None = No
             "pentest_completed_by_email": scan.pentest_completed_by_email,
             "pentest_completed_by_surname": scan.pentest_completed_by_surname,
             "pentest_completed_at": scan.pentest_completed_at.isoformat() if scan.pentest_completed_at else None,
-            "discovered_endpoints": (scan.raw_output or {}).get("discovered_endpoints", [])}
+            "discovered_endpoints": (scan.raw_output or {}).get("discovered_endpoints", []),
+            "execution": {key: (scan.raw_output or {}).get(key) for key in ("stage", "progress", "detail", "cancel_requested", "passive_records_remaining")}}
 
 def zap_url(path: str) -> str:
-    base = os.getenv("ZAP_API_URL", "").rstrip("/")
-    if not base or not os.getenv("ZAP_API_KEY"):
-        raise HTTPException(status_code=503, detail="The hosted OWASP ZAP scanner is not configured.")
-    if not base.startswith(("http://", "https://")):
-        base = "http://" + base
-    return base + path
+    from .scanner import scanner_base_url
+    return scanner_base_url() + path
+
 
 async def run_passive_zap_scan(scan_id: str):
-    """Run bounded ZAP recon and passive checks inside an explicit scope context."""
-    db = SessionLocal()
-    try:
+    from .scanner import ScanCancelled, crawl_and_analyze
+    with SessionLocal() as db:
         scan = db.get(Scan, scan_id)
         target = db.get(Target, scan.target_id) if scan else None
-        if not scan or not target:
+        if not scan or not target or scan.status != "running":
             return
-        key = os.getenv("ZAP_API_KEY", "")
-        async with SCAN_LOCK, httpx.AsyncClient(timeout=httpx.Timeout(20, connect=5), follow_redirects=False) as client:
-            # Isolate each run in a fresh ZAP session and constrain crawling with a context.
-            await client.get(zap_url("/JSON/core/action/newSession/"), params={"apikey": key, "name": scan_id, "overwrite": "true"})
-            context_name = "assessment_" + scan_id.replace("-", "")
-            created = await client.get(zap_url("/JSON/context/action/newContext/"), params={"apikey": key, "contextName": context_name})
-            created.raise_for_status()
-            for listed_url in target.in_scope:
-                safe_url = validate_public_http_url(listed_url)
-                if not url_in_scope(safe_url, target):
-                    continue
-                context_scope = scope_regex(safe_url)
-                added = await client.get(zap_url("/JSON/context/action/includeInContext/"), params={"apikey": key, "contextName": context_name, "regex": context_scope})
-                added.raise_for_status()
-            for excluded_url in target.out_of_scope:
-                excluded = validate_public_http_url(excluded_url)
-                response = await client.get(zap_url("/JSON/context/action/excludeFromContext/"), params={"apikey": key, "contextName": context_name, "regex": scope_regex(excluded)})
-                response.raise_for_status()
-            start_url = target.in_scope[0]
-            scan_request = scan.configuration
-            spider_response = await client.get(zap_url("/JSON/spider/action/scan/"), params={
-                "apikey": key, "url": start_url, "contextName": context_name, "subtreeOnly": "true",
-                "maxDepth": scan_request.get("max_depth", 2), "maxChildren": scan_request.get("max_children", 10),
-            })
-            spider_response.raise_for_status()
-            spider_id = str(spider_response.json().get("scan", ""))
-            if not spider_id.isdigit():
-                raise RuntimeError("ZAP did not return a spider scan identifier")
-            for _ in range(180):
-                status_response = await client.get(zap_url("/JSON/spider/view/status/"), params={"apikey": key, "scanId": spider_id})
-                status_response.raise_for_status()
-                percent = int(status_response.json().get("status", 0))
-                if percent >= 100:
-                    break
-                await asyncio.sleep(1)
-            else:
-                await client.get(zap_url("/JSON/spider/action/stop/"), params={"apikey": key, "scanId": spider_id})
-                raise RuntimeError("The bounded ZAP spider exceeded its 3-minute limit")
-            results_response = await client.get(zap_url("/JSON/spider/view/results/"), params={"apikey": key, "scanId": spider_id})
-            results_response.raise_for_status()
-            discovered = []
-            for endpoint in results_response.json().get("results", []):
-                if isinstance(endpoint, str) and url_in_scope(endpoint, target) and endpoint not in discovered:
-                    discovered.append(endpoint)
-                if len(discovered) >= 250:
-                    break
-            # Passive checks analyze spidered requests without sending attack payloads.
-            for _ in range(120):
-                pending_response = await client.get(zap_url("/JSON/pscan/view/recordsToScan/"), params={"apikey": key})
-                pending_response.raise_for_status()
-                pending = int(pending_response.json().get("recordsToScan", 0))
-                if pending <= 0:
-                    break
-                await asyncio.sleep(1)
-            active_scan_status = "not_requested"
-            if scan_request.get("active_scan"):
-                await client.get(zap_url("/JSON/ascan/action/setOptionMaxScanDurationInMins/"), params={"apikey": key, "Integer": 2})
-                await client.get(zap_url("/JSON/ascan/action/setOptionMaxRuleDurationInMins/"), params={"apikey": key, "Integer": 1})
-                active_response = await client.get(zap_url("/JSON/ascan/action/scan/"), params={
-                    "apikey": key, "url": start_url, "contextId": created.json().get("contextId"), "recurse": "true",
-                    "scanPolicyName": "Default Policy",
-                })
-                active_response.raise_for_status()
-                active_id = str(active_response.json().get("scan", ""))
-                if not active_id.isdigit():
-                    raise RuntimeError("ZAP did not return an active scan identifier")
-                for _ in range(150):
-                    status_response = await client.get(zap_url("/JSON/ascan/view/status/"), params={"apikey": key, "scanId": active_id})
-                    status_response.raise_for_status()
-                    if int(status_response.json().get("status", 0)) >= 100:
-                        active_scan_status = "complete"
-                        break
-                    await asyncio.sleep(1)
-                else:
-                    await client.get(zap_url("/JSON/ascan/action/stop/"), params={"apikey": key, "scanId": active_id})
-                    raise RuntimeError("The controlled active scan exceeded its 2-minute limit")
-            alerts_response = await client.get(zap_url("/JSON/core/view/alerts/"), params={"apikey": key, "baseurl": target.url, "start": 0, "count": 1000})
-            alerts_response.raise_for_status()
-            alerts = alerts_response.json().get("alerts", [])
-            for alert in alerts:
-                url = str(alert.get("url") or "")
-                if not url_in_scope(url, target):
-                    continue
-                safe_url = redact_sensitive_text(url)
-                title = redact_sensitive_text(str(alert.get("alert") or "ZAP alert"))
-                severity = normalized_zap_risk(alert)
-                description = redact_sensitive_text(str(alert.get("desc") or alert.get("description") or ""))
-                remediation = redact_sensitive_text(str(alert.get("solution") or ""))
-                evidence = redact_sensitive_text(str(alert.get("evidence") or ""))
-                observation = sanitize_json({"target_url": redact_sensitive_text(target.url), **{k: alert.get(k) for k in ("alert", "risk", "riskdesc", "confidence", "url", "method", "param", "attack", "evidence", "reference", "pluginId")}})
-                db.add(Finding(id=str(uuid.uuid4()), scan_id=scan_id, title=title, url=safe_url,
-                    category=redact_sensitive_text(str(alert.get("name") or "OWASP ZAP passive scan")), scanner_severity=severity.lower(),
-                    description=description, remediation=remediation, evidence=evidence,
-                    classification={"cwe": alert.get("cweid"), "wasc": alert.get("wascid"), "reference": alert.get("reference")}, scanner_observation=observation,
-                    target_url=redact_sensitive_text(target.url), vuln_name=title, risk_level=severity,
-                    raw_description=description, evidence_url=safe_url, status="Needs Review"))
-        scan.status = "complete"
-        scan.raw_output = sanitize_json({"alerts_returned": len(alerts), "mode": "recon_passive_active" if scan_request.get("active_scan") else "recon_passive",
-                           "discovered_endpoints": discovered, "spider_status": "complete", "active_scan_status": active_scan_status,
-                           "passive_records_remaining": max(0, pending)})
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        scan = db.get(Scan, scan_id)
-        if scan:
-            scan.status = "failed"
-            scan.raw_output = {"error": type(exc).__name__, "detail": str(exc)[:500]}
+
+        def progress(stage: str, percent: int, details: dict):
+            db.refresh(scan)
+            if (scan.raw_output or {}).get("cancel_requested"):
+                raise ScanCancelled()
+            scan.raw_output = sanitize_json({**(scan.raw_output or {}), **details,
+                                            "stage": stage, "progress": percent,
+                                            "updated_at": datetime.now(timezone.utc).isoformat()})
             db.commit()
-    finally:
-        db.close()
+
+        try:
+            async with SCAN_LOCK:
+                result = await crawl_and_analyze(target, scan.configuration, progress, scan_id)
+                seen = set()
+                for alert in result.pop("alerts"):
+                    url = str(alert.get("url") or "")
+                    fingerprint = finding_fingerprint(alert, alert, url)
+                    if fingerprint in seen:
+                        continue
+                    seen.add(fingerprint)
+                    safe_url = redact_sensitive_text(url)
+                    title = redact_sensitive_text(str(alert.get("alert") or "ZAP observation"))
+                    severity = normalized_zap_risk(alert)
+                    description = redact_sensitive_text(str(alert.get("desc") or alert.get("description") or ""))
+                    remediation = redact_sensitive_text(str(alert.get("solution") or ""))
+                    evidence = redact_sensitive_text(str(alert.get("evidence") or ""))
+                    observation = sanitize_json({"target_url": target.url, **{key: alert.get(key) for key in
+                        ("alert", "risk", "riskdesc", "confidence", "url", "method", "param", "attack", "evidence", "reference", "pluginId")}})
+                    db.add(Finding(id=str(uuid.uuid4()), scan_id=scan.id, title=title, url=safe_url,
+                        category=redact_sensitive_text(str(alert.get("name") or "OWASP ZAP passive check")),
+                        scanner_severity=severity.lower(), description=description, remediation=remediation, evidence=evidence,
+                        classification=sanitize_json({"cwe": alert.get("cweid"), "wasc": alert.get("wascid"), "reference": alert.get("reference")}),
+                        scanner_observation=observation, duplicate_fingerprint=fingerprint,
+                        target_url=redact_sensitive_text(target.url), vuln_name=title, risk_level=severity,
+                        raw_description=description, evidence_url=safe_url, status="Needs Review"))
+                scan.status = "complete"
+                scan.raw_output = sanitize_json({**(scan.raw_output or {}), **result, "stage": "complete", "progress": 100,
+                                                "mode": "recon_passive", "findings_saved": len(seen)})
+                db.commit()
+        except Exception as exc:
+            db.rollback()
+            scan = db.get(Scan, scan_id)
+            if scan:
+                cancelled = isinstance(exc, ScanCancelled)
+                scan.status = "cancelled" if cancelled else "failed"
+                if cancelled:
+                    message = "The assessment was stopped by its owner. Results are incomplete."
+                elif isinstance(exc, httpx.HTTPError):
+                    message = "The scanner connection failed. Check the OWASP ZAP service and retry."
+                elif isinstance(exc, HTTPException):
+                    message = str(exc.detail)
+                elif isinstance(exc, RuntimeError):
+                    message = str(exc)
+                else:
+                    message = "The assessment could not finish. Check the backend logs and scanner connection."
+                scan.raw_output = {**(scan.raw_output or {}), "stage": scan.status,
+                                   "detail": redact_sensitive_text(message, limit=500), "error": type(exc).__name__}
+                db.commit()
+
 
 @app.post("/targets/{target_id}/scans", status_code=202)
 async def start_passive_scan(target_id: str, config: ScanRequest, request: Request,
                              background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    from .scanner import zap_call
     identity = request_identity(request)
     if config.active_scan:
-        raise HTTPException(status_code=400, detail="Only bounded spidering and passive checks are enabled. Active scans are not available from this workspace.")
-    # Free Render scanner services sleep when idle. If the daemon is not ready,
-    # tell the assessor to retry after it has woken instead of saving a dead scan.
-    try:
-        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
-            scanner_check = await client.get(zap_url("/JSON/core/view/version/"),
-                                             params={"apikey": os.getenv("ZAP_API_KEY", "").strip()})
-        try:
-            scanner_ready = scanner_check.is_success and bool(scanner_check.json().get("version"))
-        except ValueError:
-            scanner_ready = False
-        if not scanner_ready:
-            raise HTTPException(status_code=503, detail="The free ZAP scanner may be waking up. Wait about one minute, then try starting the scan again.")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="The free ZAP scanner may be waking up. Wait about one minute, then try starting the scan again.") from exc
+        raise HTTPException(400, "This assessment uses bounded crawling and passive checks. Active attack tools are not enabled.")
     target = db.get(Target, target_id)
     if not target:
-        raise HTTPException(status_code=404, detail="Website not found. Add it in Settings first.")
+        raise HTTPException(404, "Website not found. Add it in Settings first.")
     if not target.authorization_confirmed or not target.in_scope:
-        raise HTTPException(status_code=403, detail="Recorded authorization and at least one in-scope URL are required before scanning.")
-    running = db.scalar(select(Scan).where(Scan.status == "running").limit(1))
-    if running:
-        raise HTTPException(status_code=409, detail="A ZAP scan is already running. Wait for it to finish before starting another.")
-    safe_scope = []
-    for listed_url in target.in_scope:
-        safe_url = validate_public_http_url(listed_url)
-        if not url_in_scope(safe_url, target):
-            raise HTTPException(status_code=422, detail="A saved in-scope URL no longer matches the registered website scope.")
-        safe_scope.append(safe_url)
-    for excluded_url in target.out_of_scope:
-        validate_public_http_url(excluded_url)
+        raise HTTPException(403, "Recorded authorization and at least one in-scope URL are required before scanning.")
+    for value in target.in_scope:
+        if not url_in_scope(validate_public_http_url(value), target):
+            raise HTTPException(422, "A saved in-scope URL no longer matches the registered website scope.")
+    for value in target.out_of_scope:
+        validate_public_http_url(value)
+    # Serialize starts with the scanner: a second request cannot reset an active ZAP session.
+    if SCAN_LOCK.locked() or db.scalar(select(Scan.id).where(Scan.status == "running").limit(1)):
+        raise HTTPException(409, "An assessment is already running. Wait for it to finish or stop your assessment.")
+    async with SCAN_LOCK:
+        if db.scalar(select(Scan.id).where(Scan.status == "running").limit(1)):
+            raise HTTPException(409, "An assessment is already running.")
+        try:
+            async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+                scanner_check = await zap_call(client, "/JSON/core/view/version/")
+            if not scanner_check.get("version"):
+                raise RuntimeError("Scanner did not report a version.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, "The OWASP ZAP scanner is unavailable. Start the scanner service and retry. No assessment was created.") from exc
         scan = Scan(
-        id=str(uuid.uuid4()), target_id=target.id, source="OWASP ZAP API scan", status="running",
-        configuration={"source": "hosted_zap_api", "active_scan": False,
-                       "max_depth": config.max_depth, "max_children": config.max_children,
-                       "mode": "bounded_spider_and_passive_checks"},
-        raw_output={}, uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"],
-    )
-    db.add(scan)
-    record_activity(db, identity, "zap_scan_started", scan=scan, target=target,
-                    details={"mode": "bounded_spider_and_passive_checks", "scope_urls": len(safe_scope)})
-    db.commit()
-    background_tasks.add_task(run_passive_zap_scan, scan.id)
+            id=str(uuid.uuid4()), target_id=target.id, source="OWASP ZAP API scan", status="running",
+            configuration={"source": "workbench_zap_api", "active_scan": False,
+                           "max_depth": config.max_depth, "max_children": config.max_children,
+                           "mode": "bounded_spider_and_passive_checks"},
+            raw_output={"stage": "queued", "progress": 0, "discovered_endpoints": []},
+            uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"],
+        )
+        db.add(scan)
+        record_activity(db, identity, "zap_scan_started", scan=scan, target=target,
+                        details={"mode": "bounded_spider_and_passive_checks", "scope_urls": len(target.in_scope)})
+        db.commit()
+        background_tasks.add_task(run_passive_zap_scan, scan.id)
     return {"scan_id": scan.id, "status": scan.status, "target": target_payload(target),
-            "message": "Bounded OWASP ZAP spidering and passive checks started."}
+            "message": "Website crawling and passive checks started."}
+
+
+@app.get("/scans/{scan_id}/progress")
+def scan_progress(scan_id: str, db: Session = Depends(get_db)):
+    scan = db.get(Scan, scan_id)
+    if not scan:
+        raise HTTPException(404, "Assessment not found.")
+    output = scan.raw_output or {}
+    return {"scan_id": scan.id, "status": scan.status, "progress": output.get("progress", 0),
+            "stage": output.get("stage", scan.status), "detail": output.get("detail", ""),
+            "discovered_endpoints": output.get("discovered_endpoints", []),
+            "passive_records_remaining": output.get("passive_records_remaining")}
+
+
+@app.post("/scans/{scan_id}/cancel")
+def cancel_scan(scan_id: str, request: Request, db: Session = Depends(get_db)):
+    scan = db.get(Scan, scan_id)
+    if not scan:
+        raise HTTPException(404, "Assessment not found.")
+    actor = request_identity(request)
+    if (scan.uploaded_by_email or "").casefold() != actor["email"].casefold():
+        raise HTTPException(403, "Only the person who started this assessment can stop it.")
+    if scan.status != "running":
+        raise HTTPException(409, "This assessment is no longer running.")
+    scan.raw_output = {**(scan.raw_output or {}), "cancel_requested": True}
+    # A run interrupted by a backend restart has no task left to acknowledge it.
+    if not SCAN_LOCK.locked():
+        scan.status = "cancelled"
+        scan.raw_output = {**scan.raw_output, "stage": "cancelled", "detail": "Assessment stopped. Results are incomplete."}
+    record_activity(db, actor, "zap_scan_cancel_requested", scan=scan, target=db.get(Target, scan.target_id))
+    db.commit()
+    return {"scan_id": scan.id, "status": "stopping"}
+
 
 @app.get("/targets")
 def list_targets(db: Session = Depends(get_db)):
@@ -1257,6 +1232,8 @@ def delete_scan(scan_id: str, request: Request, db: Session = Depends(get_db)):
     scan = db.get(Scan, scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Imported audit not found.")
+    if scan.status == "running":
+        raise HTTPException(409, "Stop the running assessment before deleting its report.")
     identity = request_identity(request)
     owner_email = (scan.uploaded_by_email or "").casefold()
     owner_surname = scan.uploaded_by_surname or ""
@@ -1286,6 +1263,8 @@ def complete_pentest(scan_id: str, request: Request, db: Session = Depends(get_d
     scan = db.get(Scan, scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Assessment report not found.")
+    if scan.status != "complete":
+        raise HTTPException(409, "The assessment must finish successfully before its review can be completed.")
     target = db.get(Target, scan.target_id)
     findings = db.scalars(select(Finding).where(Finding.scan_id == scan_id)).all()
     pending = sum(decision_for(finding) == "needs_review" for finding in findings)

@@ -5,6 +5,7 @@ import {
   effectiveSeverity, hasAnyGroqReview, indexAssessments, isSolved, needsReview, severityOrder, summarizeFindings,
 } from "@/lib/assessment-stats";
 import { Logo } from "./components/Logo";
+import { LiveAssessment } from "@/components/scans/live-assessment";
 import { GridBackground } from "./components/GridBackground";
 import { Button } from "./components/ui/button";
 import { FindingDetail, type Decision as FindingDecision, type Finding as FindingDetailModel, type FindingReviewSection } from "@/components/findings/finding-detail";
@@ -418,6 +419,11 @@ export default function Home() {
   const [formMode, setFormMode] = useState<"target" | "assessment">("target");
   const [assessmentTargetId, setAssessmentTargetId] = useState("new");
   const [assessmentFile, setAssessmentFile] = useState<File | null>(null);
+  const [assessmentMode, setAssessmentMode] = useState<"scan" | "import">("scan");
+  const [crawlAuthorized, setCrawlAuthorized] = useState(false);
+  const [crawlDepth, setCrawlDepth] = useState(2);
+  const [crawlChildren, setCrawlChildren] = useState(10);
+  const [liveScanId, setLiveScanId] = useState("");
   const [processingScanId, setProcessingScanId] = useState("");
   const [processingTargetName, setProcessingTargetName] = useState("");
   const [processingFindingCount, setProcessingFindingCount] = useState(0);
@@ -770,6 +776,8 @@ export default function Home() {
   }
 
   function startNewAssessment() {
+    setAssessmentMode("scan");
+    setCrawlAuthorized(false);
     setNotice("");
     setNoticeError(false);
     setAiError("");
@@ -853,7 +861,12 @@ export default function Home() {
 
   async function submitAssessment(event: React.FormEvent) {
     event.preventDefault();
-    if (!assessmentFile) {
+    if (assessmentMode === "scan" && !crawlAuthorized) {
+      setNotice("Confirm permission to crawl this website.");
+      setNoticeError(true);
+      return;
+    }
+    if (assessmentMode === "import" && !assessmentFile) {
       setNotice("Choose a ZAP .json report.");
       setNoticeError(true);
       return;
@@ -861,6 +874,7 @@ export default function Home() {
     setBusy(true);
     setNotice("");
     setNoticeError(false);
+    setLiveScanId("");
     setProcessingPhase("upload");
     setProcessingDataReady(false);
     setProcessingFindingCount(0);
@@ -893,8 +907,25 @@ export default function Home() {
       }
       if (!assessmentTarget) throw new Error("Choose or register a target before importing the report.");
 
+      if (assessmentMode === "scan") {
+        const response = await apiFetch(`${API}/targets/${assessmentTarget.id}/scans`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ max_depth: crawlDepth, max_children: crawlChildren, active_scan: false }),
+        });
+        const result = await readApiJson(response);
+        if (!response.ok) throw new Error(result.detail || "The crawler could not be started.");
+        const scanId = String(result.scan_id || "");
+        if (!scanId) throw new Error("The API did not return an assessment identifier.");
+        setProcessingScanId(scanId);
+        setLiveScanId(scanId);
+        setProcessingTargetName(assessmentTarget.name);
+        setNotice("");
+        setShowForm(false);
+        await loadWorkspace();
+        return;
+      }
       const form = new FormData();
-      form.append("file", assessmentFile);
+      form.append("file", assessmentFile!);
       const response = await apiFetch(`${API}/targets/${assessmentTarget.id}/scans/import-zap`, { method: "POST", body: form });
       const result = await readApiJson(response);
       if (!response.ok) throw new Error(result.detail || "Report import failed");
@@ -912,7 +943,7 @@ export default function Home() {
     } catch (error) {
       setSection(returnSection);
       setShowForm(true);
-      setNotice(error instanceof TypeError ? "Could not reach the assessment API. Check the connection and retry." : error instanceof Error ? error.message : "Could not import the ZAP report.");
+      setNotice(error instanceof TypeError ? "Could not reach the assessment API. Check the connection and retry." : error instanceof Error ? error.message : "The assessment could not be started.");
       setNoticeError(true);
     } finally {
       setBusy(false);
@@ -1472,8 +1503,8 @@ export default function Home() {
 
   const titles: Record<string, string> = {
     Dashboard: "Overview",
-    "New Assessment": "Upload ZAP report",
-    "Assessment Progress": "Preparing your review",
+    "New Assessment": "New assessment",
+    "Assessment Progress": liveScanId ? "Website assessment" : "Preparing your review",
     Assessments: "Reports",
     "Vulnerability Findings": "Findings",
     "AI Review": "AI review",
@@ -1494,8 +1525,8 @@ export default function Home() {
         <section className="panel empty-state"><GridBackground />
           <div className="empty-icon"><IconListDetails /></div>
           <h2>{scans.length ? "No reports match these filters" : "No reports yet"}</h2>
-          <p>{scans.length ? "Clear the status filter or search another target." : "Upload an OWASP ZAP JSON report to get started."}</p>
-          {!scans.length && <button className="primary" onClick={startNewAssessment}><IconPlus size={16} /> Upload ZAP report</button>}
+          <p>{scans.length ? "Clear the status filter or search another target." : "Start a website assessment or import a saved ZAP report."}</p>
+          {!scans.length && <button className="primary" onClick={startNewAssessment}><IconPlus size={16} /> New assessment</button>}
         </section>
       );
     }
@@ -1514,7 +1545,7 @@ export default function Home() {
               <td><span className={`pill ${summary.status.toLowerCase().replaceAll(" ", "-")}`}><i />{summary.status}</span></td>
               <td>{summary.total}</td>
               {!compact && <><td>{summary.criticalHigh}</td><td><span className={`ai-state ${summary.aiStatus === "Complete" ? "complete" : summary.aiStatus === "Unavailable" ? "unavailable" : ""}`}>{summary.aiStatus}</span></td><td>{!summary.total ? "No findings" : summary.needsReview ? `${summary.needsReview} need review` : "Reviewed"}</td></>}
-              <td><div className="row-actions"><button className="table-action" onClick={() => openReportFindings(scan.id)}>Findings</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">PDF</a><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></div></td>
+              <td><div className="row-actions">{scan.source === "OWASP ZAP API scan" && <button className="table-action" onClick={() => { setLiveScanId(scan.id); setProcessingScanId(scan.id); setProcessingTargetName(targetFor(scan)?.name ?? "Website"); setSection("Assessment Progress"); }}>Crawl</button>}<button className="table-action" onClick={() => openReportFindings(scan.id)}>Findings</button><a className="table-action" href={`${API}/reports/${scan.id}/pdf`} target="_blank" rel="noreferrer">PDF</a><button className="table-action delete-report-action" aria-label={`Delete report uploaded by ${uploaderName(scan)}`} onClick={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }}>Delete</button></div></td>
             </tr>;
           })}</tbody>
         </table>
@@ -1654,7 +1685,7 @@ export default function Home() {
 
     <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{pageTitle}</div></header>
       <div className="content">
-        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Upload a ZAP report for an authorized website." : section === "Vulnerability Findings" ? "Review findings from uploaded ZAP reports." : section === "Assessments" ? "View, download, and remove uploaded ZAP reports." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "Upload ZAP report"}</Button>}</div>}
+        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Crawl an authorized website and review real scanner observations." : section === "Vulnerability Findings" ? "Review findings from website assessments and imported reports." : section === "Assessments" ? "View, download, and manage website assessments." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1713,7 +1744,11 @@ export default function Home() {
           {pentestActivityEvents.length ? <><div className="table-scroll"><table className="data-table activity-events-table"><caption className="sr-only">Recent pentest uploads, reviews, effort timers, and presentation-pool choices</caption><thead><tr><th>Person</th><th>Activity</th><th>Target / vulnerability</th><th>Details</th><th>When</th></tr></thead><tbody>{paginatedPentestActivityEvents.map((event) => { const actionNames: Record<string, string> = { report_uploaded: "Uploaded ZAP report", finding_ai_reviewed: "Requested AI review", finding_reviewed: `Marked ${String(event.details.decision ?? "reviewed").replaceAll("_", " ")}`, pentest_completed: "Completed pentest", report_deleted: "Removed report", finding_effort_started: "Started work timer", finding_effort_stopped: "Stopped work timer", final_presentation_selected: "Selected final vulnerability", final_presentation_deselected: "Removed final vulnerability" }; const seconds = Number(event.details.duration_seconds ?? 0); return <tr key={event.id}><td><b>{event.user_surname}</b><small>{event.user_email}</small></td><td>{actionNames[event.action] ?? event.action}</td><td><b>{event.target_name === "Contnental" ? "Contnental Fitness Gym" : event.target_name || "Workspace"}</b>{event.finding_title && <small>{event.finding_title}</small>}</td><td>{event.action === "finding_effort_stopped" ? formatEffort(seconds) : event.action === "report_uploaded" ? `${String(event.details.findings_imported ?? 0)} findings · ${Array.isArray(event.details.vulnerability_types) ? event.details.vulnerability_types.slice(0, 3).join(", ") : ""}` : event.action === "finding_reviewed" ? String(event.details.risk ?? "") : event.action === "pentest_completed" ? `${String(event.details.findings_reviewed ?? 0)} findings reviewed` : event.action === "report_deleted" ? `${String(event.details.findings_deleted ?? 0)} findings removed` : event.action === "final_presentation_selected" ? `For ${String(event.details.owner_surname ?? "Unknown")} · max 2 per uploader` : event.action === "final_presentation_deselected" ? "Removed from final pool" : event.action === "finding_ai_reviewed" ? "Groq" : ""}</td><td>{event.created_at ? new Date(event.created_at).toLocaleString() : "—"}</td></tr>; })}</tbody></table></div><div className="pagination activity-pagination" aria-label="Recent activity pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={activityPageSize} onChange={(event) => { setActivityPageSize(Number(event.target.value)); setActivityPage(1); }} aria-label="Recent activity rows per page">{[10, 25, 50].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {pentestActivityEvents.length ? (currentActivityPage - 1) * activityPageSize + 1 : 0}–{Math.min(currentActivityPage * activityPageSize, pentestActivityEvents.length)} of {pentestActivityEvents.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setActivityPage(Math.max(1, currentActivityPage - 1))} disabled={currentActivityPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentActivityPage} of {activityPageCount}</span><button className="secondary" onClick={() => setActivityPage(Math.min(activityPageCount, currentActivityPage + 1))} disabled={currentActivityPage === activityPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <p className="activity-empty-note">Uploads and review actions will appear here.</p>}
         </>}
 
-        {section === "Assessment Progress" && <section className="panel assessment-progress">
+        {section === "Assessment Progress" && liveScanId && <LiveAssessment key={liveScanId} scanId={liveScanId} targetName={processingTargetName}
+          onBack={() => setSection("Dashboard")}
+          onReview={() => { void loadWorkspace().then(() => openReportFindings(liveScanId)).catch(() => { setNoticeError(true); setNotice("Could not reload findings. Please retry."); }); }} />}
+        {section === "Assessment Progress" && !liveScanId && busy && assessmentMode === "scan" && <section className="panel"><div className="eyebrow">LIVE WEBSITE ASSESSMENT</div><h2>Preparing website assessment</h2><p>Checking the registered scope and connecting to the backend scanner…</p></section>}
+        {section === "Assessment Progress" && !liveScanId && !(busy && assessmentMode === "scan") && <section className="panel assessment-progress">
           <div className="progress-header"><div className={`progress-icon ${processingPhase === "complete" ? "complete" : "loading"}`}><IconActivity size={21} /></div><div className="progress-title"><div className="eyebrow">ZAP REPORT</div><h2>{processingPhase === "upload" ? "Importing your report" : processingPhase === "analysis" ? "Preparing your results" : "Assessment summary"}</h2><p>{processingTargetName} · {processingDataReady ? processingFindings.length : processingFindingCount} findings</p></div><span className={`pill ${processingPhase === "complete" ? "completed" : "processing"}`}><i />{processingPhase === "complete" ? "Ready to review" : "Processing"}</span></div>
           {processingPhase !== "complete" && <><div className="progress-summary"><span>{processingPhase === "upload" ? "Importing your report" : "Preparing your summary"}</span><b>{processingPercent}%</b></div><div className="assessment-progress-bar" role="progressbar" aria-valuenow={processingPercent} aria-valuemin={0} aria-valuemax={100}><span className="indeterminate" style={{ width: `${processingPercent}%` }} /></div><div className="progress-steps"><div className="progress-step done"><span>✓</span><div><b>Report imported</b></div><em>Done</em></div><div className="progress-step active"><span>2</span><div><b>Preparing summary</b></div><em>Working</em></div></div><div className="progress-note">This uses your uploaded report. It does not start a new website scan. AI runs only when you ask it to review an issue.</div></>}
           {processingPhase === "complete" && <>
@@ -1740,11 +1775,15 @@ export default function Home() {
         {section === "New Assessment" && <>
           {targets.length > 1 && <label className="target-selector">Website<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
           {registered ? <>
-            <section className="panel import-workflow"><div className="eyebrow">{registered.name}</div><h2>Upload a ZAP report</h2><p>Choose a report generated for <b>{new URL(registered.url).hostname}</b>. Only pages you approved are included. This does not scan your website.</p><label className="primary import-upload"><IconUpload size={17} />{busy ? "Importing…" : "Choose report"}<input type="file" accept=".json,application/json" disabled={busy} onChange={importZap} /></label><small className="import-help">AI suggestions are for guidance. You make the final decision.</small></section>
+            <section className="panel import-workflow"><div className="eyebrow">{registered.name}</div><h2>Run a website assessment</h2><p>Launch the built-in crawler to discover approved URLs and collect passive security observations.</p><button className="primary" onClick={startNewAssessment}>Start assessment</button><h3>Or import a saved report</h3><p>Choose a report generated for <b>{new URL(registered.url).hostname}</b>. Only pages you approved are included. This does not scan your website.</p><label className="primary import-upload"><IconUpload size={17} />{busy ? "Importing…" : "Choose report"}<input type="file" accept=".json,application/json" disabled={busy} onChange={importZap} /></label><small className="import-help">AI suggestions are for guidance. You make the final decision.</small></section>
             <section className="workflow-steps" aria-label="What happens next"><div className="workflow-step current"><span>01</span><b>Upload report</b><small>Your saved report</small></div><div className="workflow-step"><span>02</span><b>Check website</b><small>Approved pages only</small></div><div className="workflow-step"><span>03</span><b>AI suggestions</b><small>Plain-language help</small></div><div className="workflow-step"><span>04</span><b>Your review</b><small>Confirm or dismiss</small></div><div className="workflow-step"><span>05</span><b>Report</b><small>Your decisions</small></div></section>
             <section className="panel selected-target"><IconGlobe size={18} /><div><b>{registered.name}</b><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><button className="textbutton" onClick={() => { setSection("Settings"); setSettingsView("Target & scope"); }}>Edit pages</button></section>
           </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconGlobe /></div><h2>Add your website first</h2><p>Then upload its ZAP report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Add website</button></section>}
         </>}
+
+        {(section === "Dashboard" || section === "Assessments") && scans.some(scan => scan.status === "running") && <section className="panel">
+          <h2>Running assessments</h2>{scans.filter(scan => scan.status === "running").map(scan => <div className="result-actions" key={scan.id}><span>{targetFor(scan)?.name ?? "Website assessment"}</span><button className="secondary" onClick={() => { setLiveScanId(scan.id); setProcessingScanId(scan.id); setProcessingTargetName(targetFor(scan)?.name ?? "Website"); setSection("Assessment Progress"); }}>View crawl progress</button></div>)}
+        </section>}
 
         {section === "Assessments" && <>
           <div className="assessment-controls"><div className="filter-tabs" aria-label="Filter assessments">{Object.entries(assessmentCounts).map(([filter, count]) => <button key={filter} className={assessmentFilter === filter ? "selected" : ""} onClick={() => setAssessmentFilter(filter)}>{filter} ({count})</button>)}</div><InputGroup className="target-search-field"><InputGroupInput ref={assessmentSearchRef} type="search" aria-label="Search targets" value={assessmentSearch} onChange={(event) => setAssessmentSearch(event.target.value)} placeholder="Search target..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon><InputGroupAddon align="inline-end" aria-label={`Keyboard shortcut ${shortcutModifier} K`}><Kbd>{shortcutModifier}</Kbd><Kbd>K</Kbd></InputGroupAddon></InputGroup>{uploaderFilterControl(uploaderFilter, setUploaderFilter)}</div>
@@ -1805,7 +1844,7 @@ export default function Home() {
           <div className="stat-grid dashboard-stats ai-review-stats"><article className="stat"><div>REVIEWED BY AI <IconBrain size={17} /></div><strong>{aiStats.analyzed}</strong></article><article className="stat"><div>WAITING FOR AI <IconBrain size={17} /></div><strong>{aiStats.total - aiStats.analyzed}</strong></article><article className="stat"><div>NEEDS YOUR DECISION <IconAlertTriangle size={17} /></div><strong>{aiStats.awaitingDecision}</strong></article></div>
           {!DEMO_MODE && health?.services?.ai?.status !== "configured" && <div className="ai-review-key-note"><p>Groq is not configured on the backend yet.</p><button className="textbutton" onClick={() => { setSettingsView("AI provider"); setSection("Settings"); }}>View Groq service status</button></div>}
           <div className="ai-review-controls"><InputGroup className="ai-review-search-field"><InputGroupInput type="search" aria-label="Search AI findings" value={aiReviewSearch} onChange={(event) => { setAiReviewPage(1); setAiReviewSearch(event.target.value); }} placeholder="Search findings..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon></InputGroup>{uploaderFilterControl(aiReviewUploaderFilter, (value) => { setAiReviewPage(1); setAiReviewUploaderFilter(value); }, "Uploaded by")}<span className="result-count">{filteredAiReviewQueue.length} findings</span></div>
-          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scanById.get(item.scan_id); const analysis = item.ai_analysis?.result; const focusedReview = Object.values(item.ai_review_sections || {}).some((result) => result?.summary); const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = effectiveSeverity(item); const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">{focusedReview ? "Focused Groq guidance available" : "Not reviewed by AI"}</span>}</td><td><span className={`decision ${item.verification}`}>{isSolved(item) ? "Solved" : needsReview(item) ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => openReportFindings(item.scan_id, item.id)}>Review</button> : <button className="table-action" onClick={() => openReportFindings(item.scan_id, item.id)}>Review</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> Upload ZAP report</button>}</section>}
+          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scanById.get(item.scan_id); const analysis = item.ai_analysis?.result; const focusedReview = Object.values(item.ai_review_sections || {}).some((result) => result?.summary); const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = effectiveSeverity(item); const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">{focusedReview ? "Focused Groq guidance available" : "Not reviewed by AI"}</span>}</td><td><span className={`decision ${item.verification}`}>{isSolved(item) ? "Solved" : needsReview(item) ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => openReportFindings(item.scan_id, item.id)}>Review</button> : <button className="table-action" onClick={() => openReportFindings(item.scan_id, item.id)}>Review</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New assessment</button>}</section>}
         </>}
 
         {section === "Settings" && <>
@@ -1825,8 +1864,8 @@ export default function Home() {
 
     {showForm && <div className="modal-backdrop" role="presentation">
       <form className={`modal ${formMode === "assessment" ? "assessment-modal" : ""}`} autoComplete="off" onSubmit={formMode === "assessment" ? submitAssessment : submit}>
-        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New report" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setShowForm(false)}><IconX /></button></div>
-        {formMode === "assessment" ? <p className="formintro">Choose a website and upload its ZAP report.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Add the website details and choose which pages to check.</p>}
+        <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New assessment" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setShowForm(false)}><IconX /></button></div>
+        {formMode === "assessment" ? <p className="formintro">Choose a website, then run the built-in crawler or import an existing report.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Add the website details and choose which pages to check.</p>}
         {formMode === "assessment" && targets.length > 0 && <label>Website<select value={assessmentTargetId} onChange={(event) => {
           const id = event.target.value;
           setAssessmentTargetId(id);
@@ -1842,9 +1881,18 @@ export default function Home() {
           {!DEMO_MODE && <><label>Your name or contact<input required value={target.owner_contact} onChange={(event) => setTarget({ ...target, owner_contact: event.target.value })} placeholder="Name or contact details" autoComplete="name" /></label><label>Pages to check <small>One web address per line.</small><textarea required rows={2} value={target.in_scope} onChange={(event) => setTarget({ ...target, in_scope: event.target.value })} placeholder="https://example.org/" /></label><label>Pages to skip <small>One per line</small><textarea rows={2} value={target.out_of_scope} onChange={(event) => setTarget({ ...target, out_of_scope: event.target.value })} placeholder="https://example.org/billing" /></label></>}
           <label className="check"><input type="checkbox" checked={target.authorized} onChange={(event) => setTarget({ ...target, authorized: event.target.checked })} />I have permission to check this website{DEMO_MODE ? "." : " and the pages listed above."}</label>
         </>}
-        {formMode === "assessment" && <><section className="assessment-target-summary"><IconBrandGithub size={20} /><div><b>Repository context · {githubConnection.status === "connected" ? "Connected" : "UNVERIFIED repository"}</b><span>{githubConnection.status === "connected" ? `${githubConnection.repository_identity} · ${githubConnection.branch} · ${githubConnection.commit_sha}` : "Connect GitHub in Settings to attach verified source context to AI reviews."}</span></div>{githubConnection.status !== "connected" && <button type="button" className="textbutton" onClick={() => { setShowForm(false); setSection("Settings"); setSettingsView("Repository access"); }}>Manage</button>}</section><label className="report-picker"><span>OWASP ZAP JSON report <small>Choose a .json file exported from ZAP.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label></>}
+        {formMode === "assessment" && <><section className="assessment-target-summary"><IconBrandGithub size={20} /><div><b>Repository context · {githubConnection.status === "connected" ? "Connected" : "UNVERIFIED repository"}</b><span>{githubConnection.status === "connected" ? `${githubConnection.repository_identity} · ${githubConnection.branch} · ${githubConnection.commit_sha}` : "Connect GitHub in Settings to attach verified source context to AI reviews."}</span></div>{githubConnection.status !== "connected" && <button type="button" className="textbutton" onClick={() => { setShowForm(false); setSection("Settings"); setSettingsView("Repository access"); }}>Manage</button>}</section><fieldset className="assessment-run-options"><legend>Assessment method</legend>
+          <label className="check"><input type="radio" name="assessment-method" checked={assessmentMode === "scan"} onChange={() => setAssessmentMode("scan")} />Run built-in website crawler and passive checks</label>
+          <label className="check"><input type="radio" name="assessment-method" checked={assessmentMode === "import"} onChange={() => setAssessmentMode("import")} />Import an existing ZAP JSON report</label>
+        </fieldset>
+        {assessmentMode === "scan" ? <>
+          <label>Crawl depth<select value={crawlDepth} onChange={event => setCrawlDepth(Number(event.target.value))}>{[1,2,3].map(depth => <option key={depth} value={depth}>{depth} link level{depth > 1 ? "s" : ""}</option>)}</select></label>
+          <label>Maximum child pages per node<input type="number" min={1} max={10} value={crawlChildren} onChange={event => setCrawlChildren(Number(event.target.value))} required /></label>
+          <p className="formintro">The backend will crawl approved pages and run passive security checks. No external ZAP application or JSON upload is needed. JavaScript-only routes and signed-in pages need a future browser crawler integration.</p>
+          <label className="check"><input type="checkbox" checked={crawlAuthorized} onChange={event => setCrawlAuthorized(event.target.checked)} required />I have permission to crawl this website within the saved scope.</label>
+        </> : <label className="report-picker"><span>OWASP ZAP JSON report <small>Choose a .json file exported from ZAP.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label>}</>}
         {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The report can still be imported and findings reviewed." : notice}</div>}
-        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !assessmentFile)}>{busy ? formMode === "assessment" ? "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
+        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && (assessmentMode === "import" ? !assessmentFile : !crawlAuthorized))}>{busy ? formMode === "assessment" ? assessmentMode === "scan" ? "Starting crawler…" : "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? assessmentMode === "scan" ? "Start assessment" : selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
       </form>
     </div>}
 
