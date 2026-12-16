@@ -15,6 +15,7 @@ const stages = [
   { id: "nmap", name: "Nmap port scan", description: "TCP connect scan of the host’s web ports", icon: Radar },
   { id: "zap", name: "OWASP ZAP", description: "Passive HTTP-response security checks", icon: ShieldCheck },
   { id: "sqli", name: "SQL injection", description: "Active tests using ZAP SQL rule 40018", icon: ShieldCheck },
+  { id: "ai", name: "AI analysis", description: "One consolidated report after the scan tools", icon: ShieldCheck },
 ] as const;
 
 export function LiveAssessment({ scanId, targetName, onReview, onBack, onComplete }: {
@@ -87,18 +88,18 @@ export function LiveAssessment({ scanId, targetName, onReview, onBack, onComplet
   const urls = execution?.discovered_endpoints ?? [];
   return <section className={`panel ${styles.root}`} aria-live="polite">
     <div className={styles.header}>
-      <div><div className="eyebrow">LIVE WEBSITE ASSESSMENT</div><h2>{complete ? "Assessment complete" : status === "connecting" ? "Connecting to assessment" : unavailable ? "Assessment unavailable" : interrupted ? status === "cancelled" ? "Assessment stopped" : "Assessment failed" : "Crawling and analyzing your website"}</h2><p>{targetName}</p></div>
+      <div><div className="eyebrow">LIVE WEBSITE ASSESSMENT</div><h2>{complete ? "Assessment complete" : status === "connecting" ? "Connecting to assessment" : unavailable ? "Assessment unavailable" : interrupted ? status === "cancelled" ? "Assessment stopped" : "Assessment failed" : "Assessing your website"}</h2><p>{targetName}</p></div>
       <span className={`pill ${complete ? "completed" : "processing"}`}>{status === "running" && <LoaderCircle size={14} className={styles.spinner} />}{complete ? "Ready to review" : unavailable ? "Unavailable" : status === "connecting" ? "Connecting" : interrupted ? "Incomplete" : stopping ? "Stopping…" : "Running"}</span>
     </div>
     <div className={styles.progressLabel}><span>{complete ? "Checks complete" : interrupted ? "Assessment incomplete" : execution?.stage === "save" ? "Saving evidence" : stages.find(stage => stage.id === ({ crawl: "crawler", passive: "zap" }[execution?.stage ?? ""] ?? execution?.stage))?.name ?? "Connecting to scanner"}</span><strong>{percent}%</strong></div>
     <progress className={styles.progress} value={percent} max={100} aria-label="Assessment progress" />
-    <p>{selectedTools ? `${completedTools} / ${selectedTools} selected tools completed` : "Loading tool status…"}</p>
+    <p>{selectedTools ? `${completedTools} / ${selectedTools} pipeline stages completed` : "Loading tool status…"}</p>
     <div className={styles.pipeline}>
       {stages.map(stage => {
         const tool = execution?.tool_results?.[stage.id];
         const done = tool?.status === "complete";
         const active = status === "running" && tool?.status === "running";
-        const label = done ? `${tool.findings} observations` : tool?.status === "skipped" ? "Not selected" : active ? "Running" : tool?.status === "failed" ? "Failed" : interrupted ? "Incomplete" : "Waiting";
+        const label = done ? stage.id === "ai" ? "Scan report ready" : `${tool.findings} observations` : tool?.status === "skipped" ? "Not selected" : active ? "Running" : tool?.status === "unavailable" ? "Unavailable" : tool?.status === "cancelled" ? "Stopped" : tool?.status === "failed" ? "Failed" : interrupted ? "Incomplete" : "Waiting";
         const Icon = stage.icon;
         return <div key={stage.id} className={`${styles.tool} ${done ? styles.done : active ? styles.active : ""}`}>
           {done ? <Check size={20} /> : <Icon size={20} />}<b>{stage.name}</b><small>{label}</small><span>{tool?.detail ?? stage.description}</span>

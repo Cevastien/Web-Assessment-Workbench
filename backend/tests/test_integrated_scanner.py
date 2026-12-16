@@ -35,6 +35,7 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
             patch("app.main.request_identity", return_value=self.actor),
             patch.dict(os.environ, {"ZAP_BASE_URL": "http://scanner:8080", "ZAP_API_KEY": "test-scanner-key"}),
             patch("app.scanner.POLL_SECONDS", 0),
+            patch("app.scan_ai.analyze_scan", new=AsyncMock(return_value={"status": "unavailable", "detail": "Test AI not configured"})),
         ]
         for item in self.patches:
             item.start()
@@ -97,6 +98,21 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
             await tasks()
         seeds = [params["url"] for path, params in self.calls if path == "/JSON/spider/action/scan/"]
         self.assertEqual(seeds, self.target.in_scope)
+
+    async def test_ai_runs_after_findings_are_saved_and_persists_one_scan_report(self):
+        async def analyze(findings, sanitize):
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(findings[0].verification, "needs_review")
+            return {"status": "complete", "summary": "Review this scan's header configuration.", "priorities": []}
+        with patch("app.scanner.zap_call", side_effect=self.zap), patch("app.scan_ai.analyze_scan", new=AsyncMock(side_effect=analyze)) as ai:
+            result, tasks = await self.start()
+            await tasks()
+        ai.assert_awaited_once()
+        self.db.expire_all()
+        scan = self.db.get(Scan, result["scan_id"])
+        self.assertEqual(scan.status, "complete")
+        self.assertEqual(scan.raw_output["tool_results"]["ai"]["status"], "complete")
+        self.assertIn("header configuration", scan.raw_output["ai_report"]["summary"])
 
     async def test_crawler_only_skips_passive_checks_and_findings(self):
         tasks = BackgroundTasks()
@@ -210,8 +226,9 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
         scan = self.db.get(Scan, result["scan_id"])
         self.assertEqual(scan.status, "complete", scan.raw_output)
         tools = scan.raw_output["tool_results"]
-        self.assertEqual(set(tools), {"crawler", "nmap", "zap", "sqli"})
-        self.assertTrue(all(tool["status"] == "complete" for tool in tools.values()))
+        self.assertEqual(set(tools), {"crawler", "nmap", "zap", "sqli", "ai"})
+        self.assertTrue(all(tools[key]["status"] == "complete" for key in ("crawler", "nmap", "zap", "sqli")))
+        self.assertEqual(tools["ai"]["status"], "unavailable")
         self.assertEqual(tools["sqli"]["findings"], 1)
         self.assertEqual(tools["nmap"]["findings"], 1)
         enabled = [params["ids"] for path,params in self.calls if path == "/JSON/ascan/action/enableScanners/"]

@@ -1024,11 +1024,31 @@ def scan_payload(scan: Scan, db: Session, *, findings: list[Finding] | None = No
             "pentest_completed_by_surname": scan.pentest_completed_by_surname,
             "pentest_completed_at": scan.pentest_completed_at.isoformat() if scan.pentest_completed_at else None,
             "discovered_endpoints": (scan.raw_output or {}).get("discovered_endpoints", []),
+            "ai_report": (scan.raw_output or {}).get("ai_report"),
             "execution": {key: (scan.raw_output or {}).get(key) for key in ("stage", "progress", "detail", "cancel_requested", "passive_records_remaining", "tool_results", "network_ports")}}
 
 def zap_url(path: str) -> str:
     from .scanner import scanner_base_url
     return scanner_base_url() + path
+
+
+def scan_has_ai_report(db: Session, scan_id: str) -> bool:
+    scan = db.get(Scan, scan_id)
+    return bool(scan and ((scan.raw_output or {}).get("ai_report") or {}).get("status") == "complete")
+
+
+async def finish_scan_ai(scan: Scan, db: Session, progress):
+    from .scan_ai import analyze_scan
+    tools = {**(scan.raw_output or {}).get("tool_results", {}), "ai": {"status": "running", "findings": 0, "detail": "Preparing one consolidated scan report"}}
+    progress("ai", 97, {"tool_results": tools, "ai_report": {"status": "running"}})
+    findings = db.scalars(select(Finding).where(Finding.scan_id == scan.id)).all()
+    try:
+        report = await analyze_scan(findings, sanitize_json)
+    except Exception:
+        report = {"status": "failed", "detail": "AI analysis could not finish. Scanner results are saved; retry the AI report later."}
+    tools["ai"] = {"status": report["status"], "findings": 0,
+                   "detail": "Consolidated scan report ready" if report["status"] == "complete" else report.get("detail", "AI report unavailable")}
+    progress("ai", 99, {"tool_results": tools, "ai_report": report})
 
 
 async def run_passive_zap_scan(scan_id: str):
@@ -1043,6 +1063,8 @@ async def run_passive_zap_scan(scan_id: str):
             db.refresh(scan)
             if (scan.raw_output or {}).get("cancel_requested"):
                 raise ScanCancelled()
+            if "tool_results" in details:
+                details = {**details, "tool_results": {**(scan.raw_output or {}).get("tool_results", {}), **details["tool_results"]}}
             scan.raw_output = sanitize_json({**(scan.raw_output or {}), **details,
                                             "stage": stage, "progress": percent,
                                             "updated_at": datetime.now(timezone.utc).isoformat()})
@@ -1073,9 +1095,12 @@ async def run_passive_zap_scan(scan_id: str):
                         scanner_observation=observation, duplicate_fingerprint=fingerprint,
                         target_url=redact_sensitive_text(target.url), vuln_name=title, risk_level=severity,
                         raw_description=description, evidence_url=safe_url, status="Needs Review"))
-                scan.status = "complete"
-                scan.raw_output = sanitize_json({**(scan.raw_output or {}), **result, "stage": "complete", "progress": 100,
+                scan.raw_output = sanitize_json({**(scan.raw_output or {}), **result,
                                                 "mode": "recon_passive_active" if scan.configuration.get("active_scan") else "recon_passive", "findings_saved": len(seen)})
+                db.commit()
+                await finish_scan_ai(scan, db, progress)
+                scan.status = "complete"
+                scan.raw_output = {**scan.raw_output, "stage": "complete", "progress": 100}
                 db.commit()
         except Exception as exc:
             db.rollback()
@@ -1146,7 +1171,7 @@ async def start_passive_scan(target_id: str, config: ScanRequest, request: Reque
                            "mode": "recon_passive_active" if config.active_scan else "bounded_spider_and_passive_checks"},
             raw_output={"stage": "queued", "progress": 0, "discovered_endpoints": [], "tool_results": {
                 key: {"status": "pending" if enabled else "skipped", "findings": 0}
-                for key, enabled in {"crawler": True, "nmap": config.nmap_scan, "zap": config.passive_scan, "sqli": config.active_scan}.items()
+                for key, enabled in {"crawler": True, "nmap": config.nmap_scan, "zap": config.passive_scan, "sqli": config.active_scan, "ai": True}.items()
             }},
             uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"],
         )
@@ -1170,6 +1195,48 @@ def scan_progress(scan_id: str, db: Session = Depends(get_db)):
             "discovered_endpoints": output.get("discovered_endpoints", []),
             "passive_records_remaining": output.get("passive_records_remaining"),
             "tool_results": output.get("tool_results", {}), "network_ports": output.get("network_ports", [])}
+
+
+async def run_saved_scan_ai(scan_id: str):
+    from .scanner import ScanCancelled
+    async with SCAN_LOCK:
+        with SessionLocal() as db:
+            scan = db.get(Scan, scan_id)
+            if not scan or scan.status != "running":
+                return
+            def progress(stage, percent, details):
+                db.refresh(scan)
+                if scan.raw_output.get("cancel_requested"):
+                    raise ScanCancelled()
+                scan.raw_output = {**scan.raw_output, **details, "stage": stage, "progress": percent}
+                db.commit()
+            try:
+                await finish_scan_ai(scan, db, progress)
+            except ScanCancelled:
+                scan.raw_output = {**scan.raw_output, "ai_report": {"status": "cancelled", "detail": "AI analysis stopped; scanner results are preserved."},
+                    "tool_results": {**scan.raw_output.get("tool_results", {}), "ai": {"status": "cancelled", "findings": 0, "detail": "AI analysis stopped"}}}
+            scan.status = "complete"
+            scan.raw_output = {**scan.raw_output, "stage": "complete", "progress": 100, "cancel_requested": False}
+            db.commit()
+
+
+@app.post("/scans/{scan_id}/ai-report", status_code=202)
+async def create_scan_ai_report(scan_id: str, request: Request, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    identity = request_identity(request)
+    scan = db.get(Scan, scan_id)
+    if not scan:
+        raise HTTPException(404, "Assessment not found.")
+    if ((scan.raw_output or {}).get("ai_report") or {}).get("status") == "complete":
+        return {"scan_id": scan.id, "status": "complete"}
+    if scan.status != "complete" or SCAN_LOCK.locked() or db.scalar(select(Scan.id).where(Scan.status == "running").limit(1)):
+        raise HTTPException(409, "Wait for the running assessment to finish before generating a scan report.")
+    scan.status = "running"
+    scan.raw_output = {**(scan.raw_output or {}), "stage": "ai", "progress": 97, "cancel_requested": False,
+        "ai_report": {"status": "pending"}, "tool_results": {**(scan.raw_output or {}).get("tool_results", {}), "ai": {"status": "pending", "findings": 0}}}
+    record_activity(db, identity, "scan_ai_report_requested", scan=scan, target=db.get(Target, scan.target_id))
+    db.commit()
+    background_tasks.add_task(run_saved_scan_ai, scan.id)
+    return {"scan_id": scan.id, "status": "running"}
 
 
 @app.post("/scans/{scan_id}/cancel")
@@ -3080,7 +3147,7 @@ def verify_finding(finding_id: str, decision: VerificationRequest, request: Requ
     finding = db.get(Finding, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
-    if decision.verification == "confirmed" and not (finding.ai_analysis or finding.ai_review_sections):
+    if decision.verification == "confirmed" and not (finding.ai_analysis or finding.ai_review_sections or scan_has_ai_report(db, finding.scan_id)):
         raise HTTPException(status_code=409, detail="Run an AI review and check its evidence and fix guidance before confirming this finding.")
     actor = request_identity(request) if isinstance(request, Request) else {"email": "assessor@example.invalid", "surname": "Assessor"}
     finding.verification = decision.verification
@@ -3119,7 +3186,7 @@ def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, reques
     finding = db.get(Finding, finding_id)
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
-    if decision.action == "Confirm" and not (finding.ai_analysis or finding.ai_review_sections):
+    if decision.action == "Confirm" and not (finding.ai_analysis or finding.ai_review_sections or scan_has_ai_report(db, finding.scan_id)):
         raise HTTPException(status_code=409, detail="Run an AI review and check its evidence and fix guidance before confirming this finding.")
     finding.verification = "confirmed" if decision.action == "Confirm" else "rejected"
     finding.status = "Confirmed" if decision.action == "Confirm" else "Rejected"
@@ -3289,6 +3356,14 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
     uploader_label = uploader.get("uploaded_by_surname") or "Unknown"
     if uploader.get("uploaded_by_email"):
         uploader_label += " (" + uploader["uploaded_by_email"] + ")"
+    ai_report = (scan.raw_output or {}).get("ai_report") or {}
+    ai_html = ""
+    if ai_report.get("status") == "complete":
+        ai_html = "<h2>Consolidated AI analysis</h2><p>" + html.escape(str(ai_report.get("summary", ""))) + "</p>"
+        for priority in ai_report.get("priorities", []):
+            ai_html += "<h3>" + html.escape(str(priority.get("title", ""))) + "</h3><p>" + html.escape(str(priority.get("reason", ""))) + "</p><p>" + html.escape(str(priority.get("recommended_action", ""))) + "</p>"
+        for heading, key in (("Next steps", "next_steps"), ("AI limitations", "limitations")):
+            ai_html += "<h3>" + heading + "</h3><ul>" + "".join("<li>" + html.escape(str(value)) + "</li>" for value in ai_report.get(key, [])) + "</ul>"
     report = (
         "<!doctype html><html><meta charset='utf-8'><title>Assessment report</title>"
         "<style>body{font:16px/1.6 Arial,sans-serif;max-width:850px;margin:40px auto;color:#191919}"
@@ -3307,7 +3382,7 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
         "<p><b>Assessment date:</b> " + html.escape(scan.created_at.isoformat()) + "</p>"
         "<p><b>Confirmed findings:</b> " + str(len(confirmed)) + " · <b>Unconfirmed:</b> " + str(len(findings)-len(confirmed)) + "</p>"
         "<h2>All recorded findings in this scan</h2><table><thead><tr><th>Finding</th><th>Severity</th><th>URL</th><th>Assessor decision</th></tr></thead><tbody>" + observations_html + "</tbody></table>"
-        "<h2>Confirmed vulnerabilities</h2>" + (rows or "<p>No findings have been confirmed by an assessor.</p>")
+        + ai_html + "<h2>Confirmed vulnerabilities</h2>" + (rows or "<p>No findings have been confirmed by an assessor.</p>")
         + "<h2>Limitations</h2><p>" + html.escape(limitations) + "</p>"
         "<h2>Conclusion</h2><p>" + str(len(confirmed)) + " finding(s) were marked Confirmed by the assessor. "
         "This result is limited to the recorded scanner output and assessor review.</p></html>"

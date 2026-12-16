@@ -10,6 +10,9 @@ export type ResultFinding = {
 export type ResultScan = {
   id: string; target_id: string; status: string; source: string; created_at: string;
   configuration?: Record<string, unknown>; uploaded_by_surname?: string;
+  ai_report?: { status: string; detail?: string; summary?: string; provider?: string; generated_at?: string;
+    coverage?: { total_findings: number; total_groups: number; groups_analyzed: number };
+    priorities?: { title: string; reason: string; recommended_action: string }[]; next_steps?: string[]; limitations?: string[] } | null;
   discovered_endpoints?: string[];
   execution?: { progress?: number; detail?: string; tool_results?: Record<string, { status: string; findings: number; detail?: string }> | null };
 };

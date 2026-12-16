@@ -61,7 +61,7 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
       <div className={styles.body}>
         <label className={styles.label} htmlFor="scan-url">Website URL</label>
         <div className={styles.url}><Globe size={19} /><input id="scan-url" name="url" autoFocus type="text" inputMode="url" autoComplete="url" spellCheck={false} placeholder="https://your-website.com" value={url} onChange={event => setUrl(event.target.value)} required disabled={busy} /></div>
-        <p className={styles.hint}>The scan stays within this website’s approved scope.</p>
+        <p className={styles.hint}>The scan stays within this website’s approved scope. AI analysis runs automatically afterward.</p>
         <fieldset className={styles.fieldset}><legend>Scan type</legend><div className={styles.presets}>
           {scanPresets.map(preset => <label key={preset.id} className={`${styles.preset} ${type === preset.id ? styles.selected : ""}`}>
             <input type="radio" name="scan-type" value={preset.id} checked={type === preset.id} onChange={() => choosePreset(preset.id)} disabled={busy} />

@@ -253,6 +253,14 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
     else:
         story.append(Paragraph("No findings were recorded for this assessment.", _BODY))
 
+    ai = scan.get("ai_report") or {}
+    if ai.get("status") == "complete":
+        story.append(Paragraph("Consolidated AI analysis", _HEADING))
+        story.append(Paragraph(_safe(ai.get("summary")), _BODY))
+        for priority in ai.get("priorities", []):
+            _add(story, priority.get("title", "Priority"), str(priority.get("reason", "")) + "\n" + str(priority.get("recommended_action", "")))
+        _add(story, "Next steps", "\n".join(ai.get("next_steps", [])))
+        _add(story, "AI limitations", "\n".join(ai.get("limitations", [])))
     confirmed = [(i, item) for i, item in enumerate(findings, 1) if item.get("verification") == "confirmed"]
     if confirmed:
         story.extend([CondPageBreak(165), Paragraph("Confirmed findings", _HEADING)])

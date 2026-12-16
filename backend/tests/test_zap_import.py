@@ -62,7 +62,9 @@ class ZapImportTests(unittest.TestCase):
         response = assessment_report(imported["scan_id"], self.session)
         self.assertIn(b"Missing security header", response.body)
         self.assertIn(b"confirmed vulnerabilities", response.body.lower())
-        self.assertNotIn(b"Cookie observation", response.body)
+        self.assertIn(b"Cookie observation", response.body)
+        confirmed_section = response.body.split(b"<h2>Confirmed vulnerabilities</h2>", 1)[1]
+        self.assertNotIn(b"Cookie observation", confirmed_section)
 
     def test_normalized_fingerprint_keeps_parameters_and_removes_fragment(self):
         from app.main import normalized_finding_url

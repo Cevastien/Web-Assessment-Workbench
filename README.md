@@ -73,3 +73,9 @@ The local URL-entry flow requires `ALLOW_CUSTOM_TARGETS=true` on the backend. Pu
 ## Reviewing separate scan runs
 
 Open **Scans** (or **Findings**) and choose a run by its timestamp and scan ID. The results page shows severity counts, the recorded tool pipeline, grouped finding types, category counts, and saved AI guidance for that run only. Click a severity card to filter the groups, then expand a group to review each URL and its evidence. PDF and HTML exports contain only the selected scan. **Compare** shows severity counts against the preceding run for the same target. **Re-scan** opens the URL and tool configuration for confirmation before creating another run. Completed live scans open their results automatically.
+
+## Automatic scan AI analysis
+
+After the scanner tools finish, a fifth **AI analysis** stage generates one consolidated Groq report and saves it with the scan. It summarizes repeated finding types, priorities, recommended actions, next steps, and limitations. The report opens automatically and is included in PDF/HTML exports. Older completed scans can use **AI analysis → Analyze this scan** without repeating any scanner requests. Provider errors preserve the scan and allow an AI-only retry.
+
+The report uses redacted grouped observations, severity totals, and sample URL paths, with at most 30 groups and a bounded input size. The report shows how many groups were analyzed. Raw HTTP evidence, request query values, authentication headers, and credentials are excluded. AI does not change finding severity, assessor decisions, or retest status.

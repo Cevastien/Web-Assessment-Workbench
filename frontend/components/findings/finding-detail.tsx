@@ -77,6 +77,7 @@ export function FindingDetail({
   sectionError = "",
   onDecide,
   onBack,
+  onScanAnalysis,
 }: {
   finding: Finding;
   onReviewSection: (section: "explain" | "check" | "fix", refresh: boolean) => Promise<boolean>;
@@ -84,6 +85,7 @@ export function FindingDetail({
   sectionError?: string;
   onDecide?: (decision: Decision, note: string) => void;
   onBack?: () => void;
+  onScanAnalysis?: () => void;
 }) {
   // A saved assessment stays hidden until this user deliberately requests Groq review.
   const [requestedSections, setRequestedSections] = React.useState<Record<string, boolean>>({});
@@ -226,7 +228,7 @@ export function FindingDetail({
       <section className="finding-detail-section">
         <h2>Finding summary</h2>
         <p>{finding.summary || "The uploaded ZAP report did not include a description for this finding."}</p>
-        <p>Ask Groq for a finding-specific explanation, browser check, or fix proposal. Each action uses only the report evidence it needs; repository context is included for fix guidance when available.</p>
+        <p>Read the consolidated scan AI analysis for priorities and next steps, then review the recorded evidence before making an assessor decision.</p>
       </section>
 
       {finding.excerpts.length > 0 && <details className="finding-detail-evidence">
@@ -234,7 +236,7 @@ export function FindingDetail({
         <ol className="finding-evidence-list">{finding.excerpts.slice(0, 3).map((excerpt, index) => {
           const githubUrl = githubExcerptUrl(excerpt.path, excerpt.lineRange);
           return <li className="finding-evidence-item" key={`${excerpt.path}-${index}`}>
-            <div className="finding-evidence-explanation"><span className="finding-evidence-number">{index + 1}</span><p>{excerpt.explanation ? cleanAiText(excerpt.explanation) : "No excerpt-specific explanation is available yet. Ask Groq to explain this finding for evidence context."}</p></div>
+            <div className="finding-evidence-explanation"><span className="finding-evidence-number">{index + 1}</span><p>{excerpt.explanation ? cleanAiText(excerpt.explanation) : "No excerpt-specific explanation is available yet. Read the scan AI analysis for additional context."}</p></div>
             <div className="finding-evidence-code-card">
               <header><div>{githubUrl ? <a href={githubUrl} target="_blank" rel="noopener noreferrer">{excerpt.path}:{excerpt.lineRange}</a> : <span>{excerpt.path}:{excerpt.lineRange}</span>}</div><button type="button" className="finding-evidence-copy" aria-live="polite" aria-label={copiedExcerpt === excerpt.path ? "Copied excerpt" : "Copy source excerpt"} onClick={() => void copyExcerpt(excerpt.path, excerpt.snippet)}>{copiedExcerpt === excerpt.path ? <><Check size={15} /> Copied</> : <><Copy size={15} /> Copy</>}</button></header>
               <pre>{excerpt.snippet}</pre>
@@ -244,7 +246,7 @@ export function FindingDetail({
       </details>}
       {finding.excerpts.length === 0 && finding.repositoryNote && <p className="finding-detail-repo-note">{finding.repositoryNote}</p>}
 
-      <section className="finding-detail-ai" aria-live="polite">
+      {onScanAnalysis ? <section className="finding-detail-ai"><h2>Scan AI analysis</h2><p>One consolidated analysis covers this scan’s findings, priorities, and next steps.</p><button type="button" className="primary" onClick={onScanAnalysis}>View scan analysis</button></section> : <section className="finding-detail-ai" aria-live="polite">
         <div className="finding-detail-ai-heading"><Sparkles size={17} /><div><h2>Groq review</h2><p>Choose a focused review. Each request uses only the evidence that section needs.</p></div></div>
         <div className="finding-groq-actions">{reviewActions.map((action) => {
           const active = requestedSections[action.key] ? finding.reviewSections?.[action.key] : undefined;
@@ -256,7 +258,7 @@ export function FindingDetail({
             </button>
           </div>;
         })}</div>
-      </section>
+      </section>}
 
       {portalRoot && activeSection && activeAction && createPortal(<div className="finding-ai-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) dismissReview(); }}>
         <section ref={modalRef} className="finding-ai-modal" role="dialog" aria-modal="true" aria-labelledby="finding-ai-modal-title" aria-busy={reviewBusy}>

@@ -69,7 +69,7 @@ const nav = [
   { label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
   { label: "Assessments", name: "Scans", icon: IconListDetails },
   { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
-  { label: "AI Review", name: "AI review", icon: IconBrain },
+  { label: "AI Review", name: "AI analysis", icon: IconBrain },
   { label: "Pentest activity", name: "Pentest activity", icon: IconClipboardList },
   { label: "Settings", name: "Settings", icon: IconSettings },
 ];
@@ -243,6 +243,7 @@ type Scan = {
   pentest_completed_at?: string | null;
   configuration?: Record<string, unknown>;
   execution?: ResultScan["execution"];
+  ai_report?: ResultScan["ai_report"];
 };
 type ActivityEvent = {
   id: string; user_email: string; user_surname: string; action: string;
@@ -449,6 +450,7 @@ export default function Home() {
   const [findingPathFilter, setFindingPathFilter] = useState("");
   const [findingScanFilter, setFindingScanFilter] = useState("");
   const [resultScanId, setResultScanId] = useState("");
+  const [resultTab, setResultTab] = useState("Overview");
   const [rescanSetup, setRescanSetup] = useState<Partial<ScanSetup> | undefined>();
   const [findingSearch, setFindingSearch] = useState("");
   const [findingSeverityFilter, setFindingSeverityFilter] = useState("Any risk level");
@@ -1380,7 +1382,7 @@ export default function Home() {
     Assessments: "Scans",
     "Scan Results": "Scan results",
     "Vulnerability Findings": "Findings",
-    "AI Review": "AI review",
+    "AI Review": "AI analysis",
     "Pentest activity": "Pentest activity",
     Settings: "Settings",
   };
@@ -1509,7 +1511,7 @@ export default function Home() {
       setLiveScanId(scanId); setProcessingScanId(scanId); setProcessingTargetName(targetFor(scan)?.name ?? "Website");
       setSection("Assessment Progress"); return;
     }
-    setResultScanId(scanId); setSelectedFindingId(""); setSection("Scan Results");
+    setResultScanId(scanId); setResultTab("Overview"); setSelectedFindingId(""); setSection("Scan Results");
   }
   function rescan(scan: Scan) {
     const config = scan.configuration ?? {};
@@ -1546,6 +1548,7 @@ export default function Home() {
       sectionLoading={groqSectionRunning.find((key) => key.startsWith(`${item.id}:`))?.split(":").at(-1)}
       sectionError={groqSectionError}
       onReviewSection={(section: GroqReviewSectionKey, refresh: boolean) => reviewFindingSection(item, section, refresh)}
+      onScanAnalysis={() => { setResultScanId(item.scan_id); setResultTab("AI analysis"); setSection("Scan Results"); }}
       onBack={() => setSelectedFindingId("")}
     />;
   }
@@ -1647,15 +1650,23 @@ export default function Home() {
           const scan = scans.find(row => row.id === resultScanId);
           if (!scan) return <section className="panel"><p>This scan is no longer available.</p><button className="secondary" onClick={() => setSection("Assessments")}>Back to scans</button></section>;
           const previous = scans.filter(row => row.target_id === scan.target_id && row.id !== scan.id && row.status !== "running" && new Date(row.created_at) < new Date(scan.created_at)).sort((a,b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
-          return <ScanResults key={scan.id} scan={scan} target={targetFor(scan)} findings={findings} previous={previous}
+          return <ScanResults key={`${scan.id}-${resultTab}`} initialTab={resultTab} scan={scan} target={targetFor(scan)} findings={findings} previous={previous}
             onBack={() => setSection("Assessments")} onOpen={id => openReportFindings(scan.id,id)}
+            onAnalyze={() => { void (async () => {
+              try {
+                const response = await apiFetch(`${API}/scans/${scan.id}/ai-report`, { method: "POST" });
+                const result = await readApiJson(response);
+                if (!response.ok) throw new Error(result.detail || "Could not start scan analysis.");
+                setLiveScanId(scan.id); setProcessingTargetName(targetFor(scan)?.name ?? "Website"); setSection("Assessment Progress");
+              } catch(error) { setNoticeError(true); setNotice(error instanceof Error ? error.message : "Could not start scan analysis."); }
+            })(); }}
             onRescan={() => rescan(scan)} onDelete={() => { setDeleteAuditTarget(scan); setClearAuditConfirmText(""); }} />;
         })()}
         {section === "Vulnerability Findings" && !findingScanFilter && <><p className="muted">Choose a scan to review its findings. Each run has its own results and exports.</p><ScanHistory scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={openScanResults} /></>}
         {section === "Assessment Progress" && liveScanId && <LiveAssessment key={liveScanId} scanId={liveScanId} targetName={processingTargetName}
           onBack={() => setSection("Dashboard")}
-          onComplete={() => { void loadWorkspace().then(() => { setResultScanId(liveScanId); setSection("Scan Results"); }).catch(() => { setNoticeError(true); setNotice("Could not reload results. Please retry."); }); }}
-          onReview={() => { void loadWorkspace().then(() => { setResultScanId(liveScanId); setSection("Scan Results"); }).catch(() => { setNoticeError(true); setNotice("Could not reload findings. Please retry."); }); }} />}
+          onComplete={() => { void loadWorkspace().then(() => { setResultScanId(liveScanId); setResultTab("AI analysis"); setSection("Scan Results"); }).catch(() => { setNoticeError(true); setNotice("Could not reload results. Please retry."); }); }}
+          onReview={() => { void loadWorkspace().then(() => { setResultScanId(liveScanId); setResultTab("AI analysis"); setSection("Scan Results"); }).catch(() => { setNoticeError(true); setNotice("Could not reload findings. Please retry."); }); }} />}
         {section === "Assessment Progress" && !liveScanId && busy && <section className="panel"><div className="eyebrow">LIVE WEBSITE ASSESSMENT</div><h2>Preparing website assessment</h2><p>Checking the registered scope and connecting to the backend scanner…</p></section>}
         {section === "Assessment Progress" && !liveScanId && !(busy) && <section className="panel assessment-progress">
           <div className="progress-header"><div className={`progress-icon ${processingPhase === "complete" ? "complete" : "loading"}`}><IconActivity size={21} /></div><div className="progress-title"><div className="eyebrow">ZAP REPORT</div><h2>{processingPhase === "upload" ? "Importing your report" : processingPhase === "analysis" ? "Preparing your results" : "Assessment summary"}</h2><p>{processingTargetName} · {processingDataReady ? processingFindings.length : processingFindingCount} findings</p></div><span className={`pill ${processingPhase === "complete" ? "completed" : "processing"}`}><i />{processingPhase === "complete" ? "Ready to review" : "Processing"}</span></div>
@@ -1739,12 +1750,7 @@ export default function Home() {
           </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconAlertTriangle /></div><h2>{findings.length ? "No issues match these filters" : "No issues yet"}</h2><p>{findings.length ? "Change or clear the filters to see more." : "Upload a ZAP report to see issues here."}</p>{!findings.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New report</button>}</section>}
         </>}
 
-        {section === "AI Review" && <>
-          <div className="stat-grid dashboard-stats ai-review-stats"><article className="stat"><div>REVIEWED BY AI <IconBrain size={17} /></div><strong>{aiStats.analyzed}</strong></article><article className="stat"><div>WAITING FOR AI <IconBrain size={17} /></div><strong>{aiStats.total - aiStats.analyzed}</strong></article><article className="stat"><div>NEEDS YOUR DECISION <IconAlertTriangle size={17} /></div><strong>{aiStats.awaitingDecision}</strong></article></div>
-          {!DEMO_MODE && health?.services?.ai?.status !== "configured" && <div className="ai-review-key-note"><p>Groq is not configured on the backend yet.</p><button className="textbutton" onClick={() => { setSettingsView("AI provider"); setSection("Settings"); }}>View Groq service status</button></div>}
-          <div className="ai-review-controls"><InputGroup className="ai-review-search-field"><InputGroupInput type="search" aria-label="Search AI findings" value={aiReviewSearch} onChange={(event) => { setAiReviewPage(1); setAiReviewSearch(event.target.value); }} placeholder="Search findings..." /><InputGroupAddon><IconSearch size={16} /></InputGroupAddon></InputGroup>{uploaderFilterControl(aiReviewUploaderFilter, (value) => { setAiReviewPage(1); setAiReviewUploaderFilter(value); }, "Uploaded by")}<span className="result-count">{filteredAiReviewQueue.length} findings</span></div>
-          {filteredAiReviewQueue.length ? <><div className="table-scroll ai-review-table-scroll"><table className="data-table ai-review-table"><caption className="sr-only">AI reviewed findings and assessor actions</caption><colgroup><col className="ai-col-finding" /><col className="ai-col-uploader" /><col className="ai-col-review" /><col className="ai-col-status" /><col className="ai-col-action" /></colgroup><thead><tr><th scope="col">Finding</th><th scope="col">Uploaded by</th><th scope="col">AI review</th><th scope="col">Assessor status</th><th scope="col">Actions</th></tr></thead><tbody>{paginatedAiReviewQueue.map((item) => { const scan = scanById.get(item.scan_id); const analysis = item.ai_analysis?.result; const focusedReview = Object.values(item.ai_review_sections || {}).some((result) => result?.summary); const uploader = item.uploaded_by_surname || (scan ? uploaderName(scan) : "Unknown"); const email = item.uploaded_by_email || (scan ? uploaderContact(scan) : "Uploader not recorded"); const severity = effectiveSeverity(item); const targetName = scan ? targetFor(scan)?.name ?? "Website" : "Website"; return <tr key={item.id}><td><b title={item.title}>{item.title}</b><small>{targetName} · {item.category}</small></td><td><b>{uploader}</b><small className="ai-review-uploader-email" title={email}>{email}</small></td><td>{analysis ? <><span className={severityChipClass(severity)}>{displaySeverityLabel(severity)}</span><small className="ai-review-explanation" title={analysis.explanation}>{analysis.explanation}</small></> : <span className="decision needs_review">{focusedReview ? "Focused Groq guidance available" : "Not reviewed by AI"}</span>}</td><td><span className={`decision ${item.verification}`}>{isSolved(item) ? "Solved" : needsReview(item) ? "To review" : item.verification === "rejected" ? "Not an issue" : "Confirmed"}</span></td><td>{analysis ? <button className="table-action" onClick={() => openReportFindings(item.scan_id, item.id)}>Review</button> : <button className="table-action" onClick={() => openReportFindings(item.scan_id, item.id)}>Review</button>}</td></tr>; })}</tbody></table></div><div className="pagination ai-review-pagination" aria-label="AI review pages"><div className="pagination-summary"><label className="pagination-page-size">Rows per page<select value={aiReviewPageSize} onChange={(event) => { setAiReviewPageSize(Number(event.target.value)); setAiReviewPage(1); }} aria-label="AI review rows per page">{[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span>Showing {(currentAiReviewPage - 1) * aiReviewPageSize + 1}–{Math.min(currentAiReviewPage * aiReviewPageSize, filteredAiReviewQueue.length)} of {filteredAiReviewQueue.length}</span></div><div className="pagination-controls"><button className="secondary" onClick={() => setAiReviewPage((page) => Math.max(1, page - 1))} disabled={currentAiReviewPage === 1}><IconChevronLeft size={16} />Previous</button><span>Page {currentAiReviewPage} of {aiReviewPageCount}</span><button className="secondary" onClick={() => setAiReviewPage((page) => Math.min(aiReviewPageCount, page + 1))} disabled={currentAiReviewPage === aiReviewPageCount}>Next<IconChevronRight size={16} /></button></div></div></> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconBrain /></div><h2>{aiReviewQueue.length ? "No findings match these filters" : "No findings to review yet"}</h2><p>{aiReviewQueue.length ? "Change your search or uploader filter to see more." : "Upload a ZAP report to see AI explanations and review findings here."}</p>{!aiReviewQueue.length && <button className="primary" onClick={startNewAssessment}><IconUpload size={16} /> New assessment</button>}</section>}
-        </>}
+        {section === "AI Review" && <><p>Choose a scan to read its consolidated AI analysis.</p><ScanHistory scans={visibleScans} findings={findings} targetFor={scan => targetFor(scan as Scan)} onOpen={id => { setResultScanId(id); setResultTab("AI analysis"); setSection("Scan Results"); }} /></>}
 
         {section === "Settings" && <>
           <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI keys</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
