@@ -371,3 +371,18 @@ body { font-variant-numeric: tabular-nums; }
 :root[data-theme] .shell .wb-severity-card[data-severity=low] { --metric-color:var(--chip-low-text); }
 :root[data-theme] .shell .wb-severity-card[data-severity=informational] { --metric-color:var(--chip-info-text); }
 :root[data-theme] .shell .wb-severity-card strong,:root[data-theme] .shell .wb-severity-card i { color:var(--metric-color); }
+
+/* One aligned control row: all filters share a label, baseline and pill shape. */
+:root[data-theme] .shell .finding-controls.review-controls { display:grid; grid-template-columns:minmax(240px,1fr) minmax(240px,320px) minmax(150px,200px); align-items:end; gap:12px; }
+.review-controls>label { display:grid; gap:7px; min-width:0; margin:0; width:100%; }
+.review-controls>label>span { font:400 12px/1.5 var(--font-sans); color:var(--text-muted); }
+:root[data-theme] .shell .review-controls .finding-search-field,:root[data-theme] .shell .review-controls .workbench-select { width:100%; min-height:44px; height:44px; border:1px solid var(--border-strong); border-radius:999px; background:var(--surface-2); box-sizing:border-box; margin:0; }
+:root[data-theme] .shell .review-controls .finding-search-field input { height:42px; min-width:0; padding-block:0; }
+:root[data-theme] .shell .review-controls .workbench-select { padding:9px 16px; }
+.scan-actions-menu { min-width:210px; max-width:calc(100vw - 24px); z-index:400; padding:6px; border:1px solid var(--border-strong); border-radius:16px; background:var(--surface); color:var(--text); box-shadow:0 12px 36px #0003; }
+.scan-actions-menu [role=menuitem] { display:flex; align-items:center; gap:10px; padding:11px 12px; border-radius:10px; font:400 13px/1.5 var(--font-sans); text-decoration:none; color:var(--text); outline:none; cursor:pointer; }
+.scan-actions-menu [role=menuitem][data-highlighted] { background:var(--surface-2); }.scan-actions-menu [role=menuitem][data-disabled] { opacity:.45; pointer-events:none; }.scan-actions-menu .destructive { color:var(--err); }.scan-actions-menu [role=separator] { height:1px; margin:5px; background:var(--border); }
+@media(max-width:1000px) { :root[data-theme] .shell .finding-controls.review-controls { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }.review-controls .review-search-filter { grid-column:1/-1; } }
+@media(max-width:520px) { :root[data-theme] .shell .finding-controls.review-controls { grid-template-columns:minmax(0,1fr); } }
+
+:root[data-theme] .shell .review-controls .finding-search-field input { background:transparent!important; border:0; box-shadow:none; }

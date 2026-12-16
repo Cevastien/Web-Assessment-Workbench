@@ -101,3 +101,15 @@ button.card:hover { border-color:var(--accent,#603bfa); }
 .reviewSummary { display:flex; flex-wrap:wrap; align-items:center; gap:12px 24px; font-size:12px; color:var(--text-muted); }
 .reviewSummary>span { display:inline-flex; align-items:center; gap:6px; }.reviewSummary b { color:var(--text); font-weight:500; }.reviewSummary small { margin-left:auto; font-size:11px; }
 @media(max-width:600px) { .cards { grid-template-columns:repeat(2,minmax(0,1fr)); }.cards .severityCard { padding:16px; min-height:116px; }.reviewSummary small { margin-left:0; width:100%; } }
+
+/* Quiet scan overview: navigation first, secondary execution information on demand. */
+.header>div:first-child { flex:1; min-width:0; }.header h1 { font-size:clamp(20px,2vw,26px); }
+.quietNote { display:flex; align-items:center; gap:8px; color:var(--text-muted); font-size:12px; margin:0; }.quietNote svg { flex-shrink:0; }
+.executionDetails { border:1px solid var(--border); border-radius:var(--radius-card); background:var(--surface); padding:0!important; }
+.executionDetails>summary { list-style:none; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:18px 22px; cursor:pointer; }
+.executionDetails>summary::-webkit-details-marker { display:none; }.executionDetails>summary>div { display:grid; gap:6px; }.executionDetails>summary b { font-size:13px; font-weight:500; }.executionDetails>summary span { font-size:12px; color:var(--text-muted); }
+.executionDetails>summary>svg { flex-shrink:0; color:var(--text-muted); transition:transform 160ms ease; }.executionDetails[open]>summary>svg { transform:rotate(180deg); }
+.executionBody { border-top:1px solid var(--border); padding:20px; display:grid; gap:18px; }
+.executionUrls { font-size:12px; color:var(--text-muted); }.executionUrls>summary { cursor:pointer; padding:8px 0; }
+@media(max-width:760px) { .header { gap:16px; }.executionDetails>summary { padding:18px; }.executionBody { padding:16px; }.quietNote { align-items:flex-start; line-height:1.6; } }
+@media(prefers-reduced-motion:reduce) { .executionDetails>summary>svg { transition:none; } }
