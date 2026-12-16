@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Globe, LoaderCircle, Radar, ShieldCheck, Square } from "lucide-react";
+import { Check, Globe, LoaderCircle, Radar, ShieldCheck, Square, Sparkles, Database } from "lucide-react";
 import styles from "./live-assessment.module.css";
 
 type Execution = {
@@ -14,8 +14,8 @@ const stages = [
   { id: "crawler", name: "Website crawler", description: "Linked URLs within the approved scope", icon: Globe },
   { id: "nmap", name: "Nmap port scan", description: "TCP connect scan of the host’s web ports", icon: Radar },
   { id: "zap", name: "OWASP ZAP", description: "Passive HTTP-response security checks", icon: ShieldCheck },
-  { id: "sqli", name: "SQL injection", description: "Active tests using ZAP SQL rule 40018", icon: ShieldCheck },
-  { id: "ai", name: "AI analysis", description: "One consolidated report after the scan tools", icon: ShieldCheck },
+  { id: "sqli", name: "SQL injection", description: "Active tests using ZAP SQL rule 40018", icon: Database },
+  { id: "ai", name: "AI analysis", description: "One consolidated report after the scan tools", icon: Sparkles },
 ] as const;
 
 export function LiveAssessment({ scanId, targetName, onReview, onBack, onComplete }: {

@@ -32,7 +32,7 @@ export function scanLabel(scan: ResultScan, name = "Website") {
 export type ScanGuidance = { group_id: string; title: string; severity: string; plain_english: string; technical_details: string;
   how_to_check: { action: string; expected_result: string }[]; how_to_fix: string[];
   verify_fix: { action: string; expected_result: string }[]; false_positive_notes: string; evidence_to_record: string[] };
-export type ScanAiReport = { status: string; schema_version?: number; detail?: string; summary?: string; provider?: string; generated_at?: string;
+export type ScanAiReport = { status: string; schema_version?: number; detail?: string; summary?: string; provider?: string; model?: string; generated_at?: string;
   coverage?: { total_findings: number; total_groups: number; groups_analyzed: number };
   priorities?: { title: string; reason: string; recommended_action: string }[];
   next_steps?: string[]; limitations?: string[]; guidance?: ScanGuidance[] };

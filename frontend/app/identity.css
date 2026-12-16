@@ -355,3 +355,19 @@ body { font-variant-numeric: tabular-nums; }
 @media(max-width:1000px) { :root[data-theme] .shell .finding-review-workspace { grid-template-columns:minmax(0,1fr); }:root[data-theme] .shell .finding-review-workspace>.finding-detail-decision { grid-column:1; grid-row:1; position:static; }.finding-review-evidence { grid-column:1; grid-row:2; }.review-scan-filter { width:100%; min-width:0; } }
 
 .review-assessment-context { color:var(--text-muted); font-size:12px; margin:0 0 20px; }
+
+/* Compact table actions use the same pill geometry as the rest of the workspace. */
+:root[data-theme] .shell .finding-row-actions { display:flex; align-items:center; gap:8px; }
+:root[data-theme] .shell .finding-row-actions .finding-open-action { min-width:72px; width:auto; height:34px; min-height:34px; padding:6px 14px; font:500 12px/1.4 var(--font-sans); border-radius:999px; display:inline-flex; align-items:center; justify-content:center; }
+:root[data-theme] .shell .finding-row-actions .finding-actions-menu>summary { width:34px; height:34px; min-height:34px; padding:0; display:inline-flex; align-items:center; justify-content:center; border-radius:999px; }
+.ai-source-label { display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; color:var(--link); background:var(--accent-soft); border:1px solid var(--border); padding:6px 10px; border-radius:999px; font:500 11px/1.5 var(--font-sans); margin:8px 0 12px; }
+.ai-source-label svg { flex-shrink:0; }
+:root[data-theme] .shell :is(.finding-row-actions,.wb-actions) svg { width:15px; height:15px; stroke-width:1.75; }
+
+:root[data-theme] .shell .wb-severity-card { --metric-color:var(--text); min-height:120px; padding:16px; gap:6px; }
+:root[data-theme] .shell .wb-severity-card[data-severity=critical] { --metric-color:var(--chip-critical-text); }
+:root[data-theme] .shell .wb-severity-card[data-severity=high] { --metric-color:var(--chip-high-text); }
+:root[data-theme] .shell .wb-severity-card[data-severity=medium] { --metric-color:var(--chip-medium-text); }
+:root[data-theme] .shell .wb-severity-card[data-severity=low] { --metric-color:var(--chip-low-text); }
+:root[data-theme] .shell .wb-severity-card[data-severity=informational] { --metric-color:var(--chip-info-text); }
+:root[data-theme] .shell .wb-severity-card strong,:root[data-theme] .shell .wb-severity-card i { color:var(--metric-color); }

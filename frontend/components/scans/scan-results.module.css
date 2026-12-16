@@ -89,3 +89,15 @@ button.card:hover { border-color:var(--accent,#603bfa); }
 @media(max-width:760px) { .libraryFilters { grid-template-columns:1fr; }.librarySummary small { margin-left:0; width:100%; }.historyRow { padding:20px; }.historyBadges { justify-content:flex-start; } }
 
 .root>[role="tabpanel"] { display:grid; gap:var(--space-section,24px); min-width:0; }
+
+/* Compact evidence metrics with a useful share of the scan, not empty statistic tiles. */
+.cards .severityCard { min-height:120px; padding:18px; gap:8px; text-align:left; align-items:stretch; justify-content:start; }
+.severityCard .metricLabel { display:flex; align-items:center; gap:8px; font-size:10px; letter-spacing:.035em; color:var(--text-muted); }
+.metricLabel svg { flex-shrink:0; }
+.severityCard strong { font-size:28px; line-height:1.15; }
+.severityCard small { color:var(--text-muted); font-size:11px; }
+.metricTrack { height:3px; border-radius:999px; background:var(--surface-2); overflow:hidden; margin-top:4px; }
+.metricTrack i { display:block; height:100%; background:currentColor; opacity:.65; border-radius:inherit; }
+.reviewSummary { display:flex; flex-wrap:wrap; align-items:center; gap:12px 24px; font-size:12px; color:var(--text-muted); }
+.reviewSummary>span { display:inline-flex; align-items:center; gap:6px; }.reviewSummary b { color:var(--text); font-weight:500; }.reviewSummary small { margin-left:auto; font-size:11px; }
+@media(max-width:600px) { .cards { grid-template-columns:repeat(2,minmax(0,1fr)); }.cards .severityCard { padding:16px; min-height:116px; }.reviewSummary small { margin-left:0; width:100%; } }
