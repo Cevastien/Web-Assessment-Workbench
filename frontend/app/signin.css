@@ -99,3 +99,6 @@
 
 @keyframes signin-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .signin-loader { animation-duration: 2.4s; } }
+.signin-field { display: block; width: 100%; margin: 18px 0; text-align: left; font-size: 13px; font-weight: 500; }
+.signin-field input { display: block; box-sizing: border-box; width: 100%; margin-top: 7px; padding: 12px 14px; border: 1px solid #c9cfdc; border-radius: 9px; background: white; color: #24262e; font: inherit; }
+.signin-field input:focus { outline: 2px solid #603bfa; outline-offset: 2px; }

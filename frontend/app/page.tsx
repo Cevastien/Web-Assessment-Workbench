@@ -413,13 +413,14 @@ export default function Home() {
   const [authenticated, setAuthenticated] = useState(false);
   const [authConfigured, setAuthConfigured] = useState(true);
   const [loginError, setLoginError] = useState("");
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
   const [section, setSection] = useState("Dashboard");
   const [health, setHealth] = useState<Health | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [formMode, setFormMode] = useState<"target" | "assessment">("target");
   const [assessmentTargetId, setAssessmentTargetId] = useState("new");
-  const [assessmentFile, setAssessmentFile] = useState<File | null>(null);
-  const [assessmentMode, setAssessmentMode] = useState<"scan" | "import">("scan");
   const [crawlAuthorized, setCrawlAuthorized] = useState(false);
   const [crawlDepth, setCrawlDepth] = useState(2);
   const [crawlChildren, setCrawlChildren] = useState(10);
@@ -541,34 +542,17 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
-    const githubErrors: Record<string, string> = {
-      not_configured: "GitHub OAuth is not configured for this website.",
-      state: "The GitHub sign-in request expired or could not be verified. Try again.",
-      cancelled: "GitHub sign-in was cancelled.",
-      exchange: "GitHub could not complete sign-in.",
-      backend_unavailable: "The workbench could not verify repository access. Try again later.",
-      network: "Could not reach GitHub or the workbench API.",
-    };
-    const query = new URLSearchParams(window.location.search);
-    const githubErrorCode = query.get("github_error");
-    const githubConnected = query.get("github") === "connected";
-    const githubUnverified = query.get("github") === "unverified";
-    if (githubErrorCode) setGithubError(githubErrors[githubErrorCode] ?? "GitHub connection could not be completed.");
-    if (githubConnected) setNotice("GitHub repository access connected.");
-    if (githubUnverified) setNotice("Signed in with GitHub. Repository access is UNVERIFIED; code evidence is unavailable until access to the configured repository is granted.");
-    if (githubErrorCode) setLoginError(githubErrors[githubErrorCode] ?? "GitHub sign-in could not be completed.");
-    if (githubErrorCode || githubConnected || githubUnverified) window.history.replaceState(null, "", window.location.pathname);
     void Promise.all([
       fetch(`${API}/auth/session`, { credentials: "same-origin", cache: "no-store" }).then((response) => response.json()),
-      fetch("/api/auth/github/config", { cache: "no-store" }).then((response) => response.json()),
+      Promise.resolve({ configured: false }),
     ]).then(([session, github]) => {
       if (!active) return;
-      setAuthConfigured(Boolean(session.configured && github.configured));
+      setAuthConfigured(Boolean(session.configured));
       setAuthenticated(Boolean(session.authenticated));
       setUserSurname(String(session.surname ?? ""));
       setUserEmail(String(session.email ?? "").toLowerCase());
       setGithubOAuthReady(Boolean(github.configured));
-      if (session.authenticated) void refreshGithubConnection();
+      if (session.authenticated && session.provider === "github") void refreshGithubConnection();
       if (session.authenticated && !visitLoggedRef.current) {
         visitLoggedRef.current = true;
         void apiFetch(`${API}/activity/visit`, { method: "POST" }).then(() => refreshActivity()).catch(() => undefined);
@@ -576,7 +560,7 @@ export default function Home() {
     }).catch(() => {
       if (active) {
         setAuthConfigured(false);
-        setLoginError("The sign-in service cannot be reached. For local use, start the backend service on port 8000, then reload this page.");
+        setLoginError("The sign-in service cannot be reached. For local use, start the backend service on port 8011, then reload this page.");
       }
     }).finally(() => { if (active) setAuthLoading(false); });
     const expired = () => {
@@ -776,7 +760,6 @@ export default function Home() {
   }
 
   function startNewAssessment() {
-    setAssessmentMode("scan");
     setCrawlAuthorized(false);
     setNotice("");
     setNoticeError(false);
@@ -805,7 +788,6 @@ export default function Home() {
         out_of_scope: "",
       });
     }
-    setAssessmentFile(null);
     setFormMode("assessment");
     setShowForm(true);
   }
@@ -861,33 +843,16 @@ export default function Home() {
 
   async function submitAssessment(event: React.FormEvent) {
     event.preventDefault();
-    if (assessmentMode === "scan" && !crawlAuthorized) {
-      setNotice("Confirm permission to crawl this website.");
-      setNoticeError(true);
-      return;
-    }
-    if (assessmentMode === "import" && !assessmentFile) {
-      setNotice("Choose a ZAP .json report.");
-      setNoticeError(true);
-      return;
-    }
-    setBusy(true);
-    setNotice("");
-    setNoticeError(false);
-    setLiveScanId("");
-    setProcessingPhase("upload");
-    setProcessingDataReady(false);
-    setProcessingFindingCount(0);
-    setProcessingTargetName(selectedAssessmentTarget?.name ?? target.name);
+    if (!crawlAuthorized) { setNotice("Confirm authorization for port scanning and active SQL injection checks."); setNoticeError(true); return; }
+    setBusy(true); setNotice(""); setNoticeError(false); setLiveScanId("");
     const returnSection = section;
-    setSection("Assessment Progress");
-    setShowForm(false);
+    setSection("Assessment Progress"); setShowForm(false);
     try {
       let assessmentTarget = targets.find((row) => row.id === assessmentTargetId)
         ?? (registered?.id === assessmentTargetId ? registered : null);
       if (assessmentTargetId === "new") {
         if (DEMO_MODE) {
-          throw new Error("The preview can save a target locally, but report import needs the connected API.");
+          throw new Error("The preview can save a target locally, but live assessment needs the connected API.");
         }
         const targetResponse = await apiFetch(`${API}/targets/validate`, {
           method: "POST",
@@ -905,78 +870,25 @@ export default function Home() {
         setTargets((rows) => [assessmentTarget!, ...rows.filter((row) => row.id !== assessmentTarget!.id)]);
         setAssessmentTargetId(assessmentTarget.id);
       }
-      if (!assessmentTarget) throw new Error("Choose or register a target before importing the report.");
+      if (!assessmentTarget) throw new Error("Choose or register a target before starting the assessment.");
 
-      if (assessmentMode === "scan") {
-        const response = await apiFetch(`${API}/targets/${assessmentTarget.id}/scans`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ max_depth: crawlDepth, max_children: crawlChildren, active_scan: false }),
-        });
-        const result = await readApiJson(response);
-        if (!response.ok) throw new Error(result.detail || "The crawler could not be started.");
-        const scanId = String(result.scan_id || "");
-        if (!scanId) throw new Error("The API did not return an assessment identifier.");
-        setProcessingScanId(scanId);
-        setLiveScanId(scanId);
-        setProcessingTargetName(assessmentTarget.name);
-        setNotice("");
-        setShowForm(false);
-        await loadWorkspace();
-        return;
-      }
-      const form = new FormData();
-      form.append("file", assessmentFile!);
-      const response = await apiFetch(`${API}/targets/${assessmentTarget.id}/scans/import-zap`, { method: "POST", body: form });
+      const response = await apiFetch(`${API}/targets/${assessmentTarget.id}/scans`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ max_depth: crawlDepth, max_children: crawlChildren,
+                               nmap_scan: true, active_scan: true, active_scan_authorized: true }),
+      });
       const result = await readApiJson(response);
-      if (!response.ok) throw new Error(result.detail || "Report import failed");
+      if (!response.ok) throw new Error(result.detail || "The assessment could not be started.");
       const scanId = String(result.scan_id || "");
-      const importedCount = Number(result.findings_imported || 0);
-      setProcessingScanId(scanId);
-      setProcessingFindingCount(importedCount);
-      setProcessingTargetName(assessmentTarget.name);
-      setProcessingPhase(importedCount > 0 ? "analysis" : "complete");
-      setNotice("");
-      setNoticeError(false);
-      setShowForm(false);
+      if (!scanId) throw new Error("The API did not return an assessment identifier.");
+      setProcessingScanId(scanId); setLiveScanId(scanId); setProcessingTargetName(assessmentTarget.name);
       await loadWorkspace();
-      setProcessingDataReady(true);
     } catch (error) {
-      setSection(returnSection);
-      setShowForm(true);
-      setNotice(error instanceof TypeError ? "Could not reach the assessment API. Check the connection and retry." : error instanceof Error ? error.message : "The assessment could not be started.");
-      setNoticeError(true);
-    } finally {
-      setBusy(false);
-    }
+      setSection(returnSection); setShowForm(true); setNoticeError(true);
+      setNotice(error instanceof Error ? error.message : "Could not start assessment.");
+    } finally { setBusy(false); }
   }
 
-  async function importZap(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file || !registered) return;
-    setBusy(true);
-    setNotice("");
-    setNoticeError(false);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const response = await apiFetch(`${API}/targets/${registered.id}/scans/import-zap`, { method: "POST", body: form });
-      let data: Record<string, unknown>;
-      try {
-        data = await response.json();
-      } catch {
-        throw new Error("The API returned an unreadable response. Check the hosted API status and try again.");
-      }
-      if (!response.ok) throw new Error(String(data.detail || "Report import failed"));
-      setNotice(`Imported ${data.findings_imported} scanner observations. ${data.instances_skipped_outside_scope} out-of-scope instances were skipped.`);
-      await loadWorkspace();
-    } catch (error) {
-      setNotice(error instanceof TypeError ? "Could not reach the hosted API. It may be waking up; wait briefly and retry." : error instanceof Error ? error.message : "Could not import the ZAP report");
-      setNoticeError(true);
-    } finally {
-      setBusy(false);
-      event.target.value = "";
-    }
-  }
 
   async function decideFinding(item: Finding, verification: "confirmed" | "rejected" | "needs_review", comment = item.assessor_comment || "") {
     try {
@@ -1525,7 +1437,7 @@ export default function Home() {
         <section className="panel empty-state"><GridBackground />
           <div className="empty-icon"><IconListDetails /></div>
           <h2>{scans.length ? "No reports match these filters" : "No reports yet"}</h2>
-          <p>{scans.length ? "Clear the status filter or search another target." : "Start a website assessment or import a saved ZAP report."}</p>
+          <p>{scans.length ? "Clear the status filter or search another target." : "Start a live website assessment to discover findings."}</p>
           {!scans.length && <button className="primary" onClick={startNewAssessment}><IconPlus size={16} /> New assessment</button>}
         </section>
       );
@@ -1661,17 +1573,25 @@ export default function Home() {
   if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Pentest Workbench" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
 
   if (!authenticated) return <main className="signin-page">
-    <div className="signin-main">
+    <form className="signin-main" onSubmit={async event => {
+      event.preventDefault(); setLoginBusy(true); setLoginError("");
+      try {
+        const response = await fetch(`${API}/auth/local/login`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: loginUsername, password: loginPassword }) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || "Sign-in failed.");
+        setLoginPassword(""); setUserSurname(result.surname); setUserEmail(result.email); setAuthenticated(true);
+      } catch (error) { setLoginError(error instanceof Error ? error.message : "Could not reach the local sign-in service."); }
+      finally { setLoginBusy(false); }
+    }}>
       <Logo className="signin-logo" title="Pentest Workbench" />
-      <h1 className="signin-title">Sign in</h1>
-      {!authConfigured && <p className="signin-error" role="alert">GitHub sign-in is not configured yet.</p>}
+      <h1 className="signin-title">Admin sign in</h1>
+      {!authConfigured && <p className="signin-error" role="alert">Configure the local administrator username and password hash on the backend.</p>}
       {loginError && <p className="signin-error" role="alert">{loginError}</p>}
-      <button className="signin-btn" type="button" disabled={!authConfigured} onClick={() => window.location.assign("/api/auth/github/start")}>
-        <IconBrandGithub size={20} aria-hidden="true" />
-        Continue with GitHub
-      </button>
-      <p className="signin-note">Use your GitHub account to sign in. Repository access is checked after authentication.</p>
-    </div>
+      <label className="signin-field">Username<input name="username" autoComplete="username" required value={loginUsername} onChange={event => setLoginUsername(event.target.value)} /></label>
+      <label className="signin-field">Password<input name="password" type="password" autoComplete="current-password" required value={loginPassword} onChange={event => setLoginPassword(event.target.value)} /></label>
+      <button className="signin-btn" disabled={!authConfigured || loginBusy} type="submit">{loginBusy ? "Signing in…" : "Sign in"}</button>
+      <p className="signin-note">Local administrator access. No GitHub account is required.</p>
+    </form>
   </main>;
 
   return <div className="shell">
@@ -1685,7 +1605,7 @@ export default function Home() {
 
     <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb">{pageTitle}</div></header>
       <div className="content">
-        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Crawl an authorized website and review real scanner observations." : section === "Vulnerability Findings" ? "Review findings from website assessments and imported reports." : section === "Assessments" ? "View, download, and manage website assessments." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
+        {section !== "Assessment Progress" && <div className="pagehead"><div><div className="eyebrow">WEBSITE SECURITY REVIEW</div><h1>{pageTitle}</h1><p>{section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "View, download, and manage website assessments." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1747,10 +1667,10 @@ export default function Home() {
         {section === "Assessment Progress" && liveScanId && <LiveAssessment key={liveScanId} scanId={liveScanId} targetName={processingTargetName}
           onBack={() => setSection("Dashboard")}
           onReview={() => { void loadWorkspace().then(() => openReportFindings(liveScanId)).catch(() => { setNoticeError(true); setNotice("Could not reload findings. Please retry."); }); }} />}
-        {section === "Assessment Progress" && !liveScanId && busy && assessmentMode === "scan" && <section className="panel"><div className="eyebrow">LIVE WEBSITE ASSESSMENT</div><h2>Preparing website assessment</h2><p>Checking the registered scope and connecting to the backend scanner…</p></section>}
-        {section === "Assessment Progress" && !liveScanId && !(busy && assessmentMode === "scan") && <section className="panel assessment-progress">
+        {section === "Assessment Progress" && !liveScanId && busy && <section className="panel"><div className="eyebrow">LIVE WEBSITE ASSESSMENT</div><h2>Preparing website assessment</h2><p>Checking the registered scope and connecting to the backend scanner…</p></section>}
+        {section === "Assessment Progress" && !liveScanId && !(busy) && <section className="panel assessment-progress">
           <div className="progress-header"><div className={`progress-icon ${processingPhase === "complete" ? "complete" : "loading"}`}><IconActivity size={21} /></div><div className="progress-title"><div className="eyebrow">ZAP REPORT</div><h2>{processingPhase === "upload" ? "Importing your report" : processingPhase === "analysis" ? "Preparing your results" : "Assessment summary"}</h2><p>{processingTargetName} · {processingDataReady ? processingFindings.length : processingFindingCount} findings</p></div><span className={`pill ${processingPhase === "complete" ? "completed" : "processing"}`}><i />{processingPhase === "complete" ? "Ready to review" : "Processing"}</span></div>
-          {processingPhase !== "complete" && <><div className="progress-summary"><span>{processingPhase === "upload" ? "Importing your report" : "Preparing your summary"}</span><b>{processingPercent}%</b></div><div className="assessment-progress-bar" role="progressbar" aria-valuenow={processingPercent} aria-valuemin={0} aria-valuemax={100}><span className="indeterminate" style={{ width: `${processingPercent}%` }} /></div><div className="progress-steps"><div className="progress-step done"><span>✓</span><div><b>Report imported</b></div><em>Done</em></div><div className="progress-step active"><span>2</span><div><b>Preparing summary</b></div><em>Working</em></div></div><div className="progress-note">This uses your uploaded report. It does not start a new website scan. AI runs only when you ask it to review an issue.</div></>}
+          {processingPhase !== "complete" && <><div className="progress-summary"><span>{processingPhase === "upload" ? "Importing your report" : "Preparing your summary"}</span><b>{processingPercent}%</b></div><div className="assessment-progress-bar" role="progressbar" aria-valuenow={processingPercent} aria-valuemin={0} aria-valuemax={100}><span className="indeterminate" style={{ width: `${processingPercent}%` }} /></div><div className="progress-steps"><div className="progress-step done"><span>✓</span><div><b>Report imported</b></div><em>Done</em></div><div className="progress-step active"><span>2</span><div><b>Preparing summary</b></div><em>Working</em></div></div><div className="progress-note">These records were produced by the live assessment. AI runs only when you ask it to review an issue.</div></>}
           {processingPhase === "complete" && <>
             <div className="report-severity-cards">
               <article className="report-severity-card low"><strong>{reportDecisionSummary.confirmed}</strong><span>Confirmed</span></article>
@@ -1772,14 +1692,7 @@ export default function Home() {
           <div className="result-actions"><button className="secondary" onClick={() => { setSection("Dashboard"); setProcessingScanId(""); setProcessingDataReady(false); }}>Dashboard</button><button className="primary progress-review" onClick={() => { openReportFindings(processingScanId); setProcessingScanId(""); setProcessingDataReady(false); }} disabled={!processingScanId}>Review findings</button></div>
         </section>}
 
-        {section === "New Assessment" && <>
-          {targets.length > 1 && <label className="target-selector">Website<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
-          {registered ? <>
-            <section className="panel import-workflow"><div className="eyebrow">{registered.name}</div><h2>Run a website assessment</h2><p>Launch the built-in crawler to discover approved URLs and collect passive security observations.</p><button className="primary" onClick={startNewAssessment}>Start assessment</button><h3>Or import a saved report</h3><p>Choose a report generated for <b>{new URL(registered.url).hostname}</b>. Only pages you approved are included. This does not scan your website.</p><label className="primary import-upload"><IconUpload size={17} />{busy ? "Importing…" : "Choose report"}<input type="file" accept=".json,application/json" disabled={busy} onChange={importZap} /></label><small className="import-help">AI suggestions are for guidance. You make the final decision.</small></section>
-            <section className="workflow-steps" aria-label="What happens next"><div className="workflow-step current"><span>01</span><b>Upload report</b><small>Your saved report</small></div><div className="workflow-step"><span>02</span><b>Check website</b><small>Approved pages only</small></div><div className="workflow-step"><span>03</span><b>AI suggestions</b><small>Plain-language help</small></div><div className="workflow-step"><span>04</span><b>Your review</b><small>Confirm or dismiss</small></div><div className="workflow-step"><span>05</span><b>Report</b><small>Your decisions</small></div></section>
-            <section className="panel selected-target"><IconGlobe size={18} /><div><b>{registered.name}</b><a href={registered.url} target="_blank" rel="noreferrer">{registered.url}</a></div><button className="textbutton" onClick={() => { setSection("Settings"); setSettingsView("Target & scope"); }}>Edit pages</button></section>
-          </> : <section className="panel empty-state"><GridBackground /><div className="empty-icon"><IconGlobe /></div><h2>Add your website first</h2><p>Then upload its ZAP report.</p><button className="primary" onClick={openRegisterForm}><IconPlus size={16} /> Add website</button></section>}
-        </>}
+        {section === "New Assessment" && <section className="panel import-workflow"><h2>Run a live website assessment</h2><p>Website crawler · Nmap · OWASP ZAP · SQL injection checks</p><button className="primary" onClick={startNewAssessment}>New assessment</button></section>}
 
         {(section === "Dashboard" || section === "Assessments") && scans.some(scan => scan.status === "running") && <section className="panel">
           <h2>Running assessments</h2>{scans.filter(scan => scan.status === "running").map(scan => <div className="result-actions" key={scan.id}><span>{targetFor(scan)?.name ?? "Website assessment"}</span><button className="secondary" onClick={() => { setLiveScanId(scan.id); setProcessingScanId(scan.id); setProcessingTargetName(targetFor(scan)?.name ?? "Website"); setSection("Assessment Progress"); }}>View crawl progress</button></div>)}
@@ -1848,8 +1761,8 @@ export default function Home() {
         </>}
 
         {section === "Settings" && <>
-          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI keys</button><button className={settingsView === "Repository access" ? "selected" : ""} onClick={() => setSettingsView("Repository access")}>Repository access</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
-          {settingsView === "Repository access" && <section className="panel ai-provider-settings"><div className="eyebrow">TARGET REPOSITORY</div><h2>GitHub access</h2><p>Connect the account that can read the approved Contnental Gym repository. The access token stays encrypted in the backend and is never sent to Groq.</p><div className="service"><div><b>{githubConnection.status === "connected" ? githubConnection.github_login : githubConnection.status === "unverified" ? "UNVERIFIED repository" : "Not connected"}</b><small>{githubConnection.status === "connected" ? `${githubConnection.repository_identity} · ${githubConnection.branch} · ${githubConnection.commit_sha}` : githubConnection.detail ?? "Source context requires verified access to Cevastien/contnental-gym on main."}</small></div><span className={`status ${githubConnection.status === "connected" ? "connected" : githubConnection.status === "unverified" ? "error" : "starting"}`}><i />{githubConnection.status === "connected" ? "Connected" : githubConnection.status === "unverified" ? "UNVERIFIED repository" : "Not connected"}</span></div><div className="btn-row">{githubConnection.status === "connected" ? <button type="button" className="secondary" disabled={githubBusy} onClick={() => void disconnectGithub()}>{githubBusy ? "Disconnecting…" : "Disconnect GitHub"}</button> : <button type="button" className="primary" disabled={!githubOAuthReady || githubBusy} onClick={() => window.location.assign("/api/auth/github/start")}>{githubOAuthReady ? "Connect GitHub" : "GitHub OAuth not configured"}</button>}<button type="button" className="secondary" onClick={() => void refreshGithubConnection()}>Refresh status</button></div>{githubError && <p className="groq-test-result error" role="alert">{githubError}</p>}</section>}
+          <div className="settings-tabs"><button className={settingsView === "Target & scope" ? "selected" : ""} onClick={() => setSettingsView("Target & scope")}>Website</button><button className={settingsView === "AI provider" ? "selected" : ""} onClick={() => setSettingsView("AI provider")}>AI keys</button><button className={settingsView === "Connected services" ? "selected" : ""} onClick={() => setSettingsView("Connected services")}>Services</button><button className={settingsView === "Appearance" ? "selected" : ""} onClick={() => setSettingsView("Appearance")}>Appearance</button></div>
+
           {settingsView === "Appearance" && <section className="panel appearance-settings"><div className="eyebrow">DISPLAY</div><h2>Workspace appearance</h2><p>The navigation and workspace use the dark theme.</p><div className="appearance-preview"><span className="appearance-preview-sidebar">Dark navigation</span><span className="appearance-preview-content">Dark workspace</span></div></section>}
           {settingsView === "Target & scope" && <>
             {targets.length > 1 && <label className="target-selector">Selected target<select value={registered?.id ?? ""} onChange={(event) => setRegistered(targets.find((item) => item.id === event.target.value) ?? null)}>{targets.map((item) => <option key={item.id} value={item.id}>{item.name} · {new URL(item.url).hostname}</option>)}</select></label>}
@@ -1865,7 +1778,7 @@ export default function Home() {
     {showForm && <div className="modal-backdrop" role="presentation">
       <form className={`modal ${formMode === "assessment" ? "assessment-modal" : ""}`} autoComplete="off" onSubmit={formMode === "assessment" ? submitAssessment : submit}>
         <div className="modalhead"><div><div className="eyebrow">{formMode === "assessment" ? "NEW ASSESSMENT" : "TARGET REGISTRATION"}</div><h2>{formMode === "assessment" ? "New assessment" : DEMO_MODE ? "Add a website URL" : "Add website details"}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setShowForm(false)}><IconX /></button></div>
-        {formMode === "assessment" ? <p className="formintro">Choose a website, then run the built-in crawler or import an existing report.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Add the website details and choose which pages to check.</p>}
+        {formMode === "assessment" ? <p className="formintro">Choose an authorized website and start the four-tool assessment.</p> : DEMO_MODE ? <p className="formintro">Browser-only preview. This saves the URL on this device; it does not contact or validate the site.</p> : <p className="formintro">Add the website details and choose which pages to check.</p>}
         {formMode === "assessment" && targets.length > 0 && <label>Website<select value={assessmentTargetId} onChange={(event) => {
           const id = event.target.value;
           setAssessmentTargetId(id);
@@ -1881,18 +1794,14 @@ export default function Home() {
           {!DEMO_MODE && <><label>Your name or contact<input required value={target.owner_contact} onChange={(event) => setTarget({ ...target, owner_contact: event.target.value })} placeholder="Name or contact details" autoComplete="name" /></label><label>Pages to check <small>One web address per line.</small><textarea required rows={2} value={target.in_scope} onChange={(event) => setTarget({ ...target, in_scope: event.target.value })} placeholder="https://example.org/" /></label><label>Pages to skip <small>One per line</small><textarea rows={2} value={target.out_of_scope} onChange={(event) => setTarget({ ...target, out_of_scope: event.target.value })} placeholder="https://example.org/billing" /></label></>}
           <label className="check"><input type="checkbox" checked={target.authorized} onChange={(event) => setTarget({ ...target, authorized: event.target.checked })} />I have permission to check this website{DEMO_MODE ? "." : " and the pages listed above."}</label>
         </>}
-        {formMode === "assessment" && <><section className="assessment-target-summary"><IconBrandGithub size={20} /><div><b>Repository context · {githubConnection.status === "connected" ? "Connected" : "UNVERIFIED repository"}</b><span>{githubConnection.status === "connected" ? `${githubConnection.repository_identity} · ${githubConnection.branch} · ${githubConnection.commit_sha}` : "Connect GitHub in Settings to attach verified source context to AI reviews."}</span></div>{githubConnection.status !== "connected" && <button type="button" className="textbutton" onClick={() => { setShowForm(false); setSection("Settings"); setSettingsView("Repository access"); }}>Manage</button>}</section><fieldset className="assessment-run-options"><legend>Assessment method</legend>
-          <label className="check"><input type="radio" name="assessment-method" checked={assessmentMode === "scan"} onChange={() => setAssessmentMode("scan")} />Run built-in website crawler and passive checks</label>
-          <label className="check"><input type="radio" name="assessment-method" checked={assessmentMode === "import"} onChange={() => setAssessmentMode("import")} />Import an existing ZAP JSON report</label>
-        </fieldset>
-        {assessmentMode === "scan" ? <>
+        {formMode === "assessment" && <>
+          <div className="assessment-run-options"><b>Four-tool scan pipeline</b><p>Website crawler, Nmap web-port scan, OWASP ZAP passive checks, and active SQL injection checks using ZAP rule 40018.</p></div>
           <label>Crawl depth<select value={crawlDepth} onChange={event => setCrawlDepth(Number(event.target.value))}>{[1,2,3].map(depth => <option key={depth} value={depth}>{depth} link level{depth > 1 ? "s" : ""}</option>)}</select></label>
           <label>Maximum child pages per node<input type="number" min={1} max={10} value={crawlChildren} onChange={event => setCrawlChildren(Number(event.target.value))} required /></label>
-          <p className="formintro">The backend will crawl approved pages and run passive security checks. No external ZAP application or JSON upload is needed. JavaScript-only routes and signed-in pages need a future browser crawler integration.</p>
-          <label className="check"><input type="checkbox" checked={crawlAuthorized} onChange={event => setCrawlAuthorized(event.target.checked)} required />I have permission to crawl this website within the saved scope.</label>
-        </> : <label className="report-picker"><span>OWASP ZAP JSON report <small>Choose a .json file exported from ZAP.</small></span><input type="file" accept=".json,application/json" required onChange={(event) => setAssessmentFile(event.target.files?.[0] ?? null)} />{assessmentFile && <small className="selected-file">{assessmentFile.name}</small>}</label>}</>}
-        {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The report can still be imported and findings reviewed." : notice}</div>}
-        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && (assessmentMode === "import" ? !assessmentFile : !crawlAuthorized))}>{busy ? formMode === "assessment" ? assessmentMode === "scan" ? "Starting crawler…" : "Saving & importing…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? assessmentMode === "scan" ? "Start assessment" : selectedAssessmentTarget ? "Import report" : "Save & import" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
+          <label className="check"><input type="checkbox" checked={crawlAuthorized} onChange={event => setCrawlAuthorized(event.target.checked)} required />I have permission to crawl, scan the web ports, and run active SQL injection tests against this website within the saved scope.</label>
+        </>}
+        {notice && <div className="formerror" role="alert">{formMode === "assessment" && noticeError && aiError ? "The AI is unavailable. The assessment and manual review can still be used." : notice}</div>}
+        <div className="modalactions"><button type="button" className="secondary" disabled={busy} onClick={() => setShowForm(false)}>Cancel</button><button className="primary" disabled={busy || !target.authorized || (formMode === "assessment" && !crawlAuthorized)}>{busy ? formMode === "assessment" ? "Starting assessment…" : DEMO_MODE ? "Saving…" : "Checking…" : formMode === "assessment" ? "Start assessment" : DEMO_MODE ? "Save preview target" : "Save website"}</button></div>
       </form>
     </div>}
 

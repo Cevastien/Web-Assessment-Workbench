@@ -8,7 +8,7 @@
 .progress::-webkit-progress-bar { background: #ece8f7; }
 .progress::-webkit-progress-value { background: #603bfa; transition: width .2s; }
 .progress::-moz-progress-bar { background: #603bfa; }
-.pipeline { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin: 24px 0; }
+.pipeline { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin: 24px 0; }
 .tool { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; border: 1px solid #dce0e9; border-radius: 12px; padding: 20px; }
 .tool b { font-size: 14px; }
 .tool small, .tool span { font-size: 12px; color: #626b7b; line-height: 1.5; }

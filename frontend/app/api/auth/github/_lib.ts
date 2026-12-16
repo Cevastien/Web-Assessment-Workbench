@@ -38,5 +38,5 @@ export function oauthStartValues() {
 }
 
 export function githubOAuthConfigured() {
-  return Boolean(process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_REDIRECT_URI?.trim() && (process.env.AUTH_SESSION_SECRET?.length ?? 0) >= 32);
+  return process.env.AUTH_MODE !== "local" && Boolean(process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_REDIRECT_URI?.trim() && (process.env.AUTH_SESSION_SECRET?.length ?? 0) >= 32);
 }

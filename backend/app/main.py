@@ -54,9 +54,14 @@ def auth_configuration():
 def allowed_origins() -> set[str]:
     return {value.strip().rstrip("/") for value in os.getenv("FRONTEND_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if value.strip()}
 
-def sign_session(subject: str, email: str, expiry: int, secret: str, github_login: str = "", display_name: str = "") -> str:
-    claims = json.dumps({"sub": subject, "email": email, "provider": "github", "github_login": github_login,
+def sign_session(subject: str, email: str, expiry: int, secret: str, github_login: str = "", display_name: str = "", provider: str = "github") -> str:
+    claims = json.dumps({"sub": subject, "email": email, "provider": provider, "github_login": github_login,
                          "name": display_name, "exp": expiry}, separators=(",", ":"), sort_keys=True).encode()
+    if provider == "local":
+        from .local_auth import credential_version
+        value = json.loads(claims)
+        value.update(role="admin", credential_version=credential_version())
+        claims = json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
     payload = base64.urlsafe_b64encode(claims).decode().rstrip("=")
     signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
     return f"{payload}.{signature}"
@@ -78,10 +83,14 @@ def session_identity(token: str | None, config) -> dict | None:
         return None
     expiry = claims.get("exp")
     email = str(claims.get("email", "")).casefold()
-    if claims.get("provider") != "github" or not claims.get("sub") or not email or not isinstance(expiry, int):
+    if claims.get("provider") not in {"github", "local"} or not claims.get("sub") or not email or not isinstance(expiry, int):
         return None
     if expiry < int(time.time()) or expiry > int(time.time()) + SESSION_TTL_SECONDS + 60:
         return None
+    if claims.get("provider") == "local":
+        from .local_auth import configured, credential_version
+        if not configured() or claims.get("credential_version") != credential_version() or claims.get("sub") != os.getenv("LOCAL_ADMIN_USERNAME"):
+            return None
     return claims
 
 def surname_from_email(email: str) -> str:
@@ -97,7 +106,7 @@ def request_identity(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Please sign in to continue.")
     email = str(identity.get("email", "")).casefold()
     return {"email": email, "surname": str(identity.get("name") or identity.get("github_login") or surname_from_email(email))[:100],
-            "github_login": str(identity.get("github_login") or "")}
+            "github_login": str(identity.get("github_login") or ""), "role": identity.get("role", "assessor")}
 
 def record_activity(db: Session, identity: dict, action: str, *, scan: Scan | None = None,
                     finding: Finding | None = None, target: Target | None = None,
@@ -113,22 +122,28 @@ def record_activity(db: Session, identity: dict, action: str, *, scan: Scan | No
 
 @app.middleware("http")
 async def require_login(request: Request, call_next):
+    if request.url.path.endswith("/scans/import-zap") or request.url.path == "/api/scans/import":
+        return Response("JSON uploads are disabled. Start a live assessment.", status_code=410)
     if request.method == "OPTIONS" or request.url.path in {
-        "/health", "/api/health", "/auth/session", "/auth/logout"
+        "/health", "/api/health", "/auth/session", "/auth/logout", "/auth/local/login"
     }:
         response = await call_next(request)
         if request.url.path.startswith("/auth/"):
             response.headers["Cache-Control"] = "no-store"
         return response
+    from .local_auth import mode
+    if mode() == "local" and request.url.path.startswith("/auth/github/"):
+        return Response("GitHub sign-in is disabled. Use the local administrator account.", status_code=410)
     config = auth_configuration()
     if not config:
-        return Response("GitHub sign-in is not configured on the server.", status_code=503, media_type="text/plain")
+        return Response("Administrator sign-in is not configured on the server.", status_code=503, media_type="text/plain")
     if request.url.path == "/auth/github/complete":
         bridge = request.headers.get("x-auth-bridge", "")
         if not hmac.compare_digest(bridge, config["secret"]):
             return Response("GitHub sign-in request could not be verified.", status_code=401, media_type="text/plain")
         return await call_next(request)
-    if not session_identity(request.cookies.get(AUTH_COOKIE), config):
+    current_identity = session_identity(request.cookies.get(AUTH_COOKIE), config)
+    if not current_identity or (mode() == "local" and current_identity.get("provider") != "local"):
         return Response("Please sign in to continue.", status_code=401, media_type="text/plain")
     if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
         request_origin = request.headers.get("origin", "").rstrip("/")
@@ -220,15 +235,46 @@ async def github_login(body: GithubLoginRequest, request: Request, db: Session =
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
 
+class LocalLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=60)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@app.post("/auth/local/login")
+async def local_login(body: LocalLoginRequest, request: Request, db: Session = Depends(get_db)):
+    from . import local_auth
+    check_same_origin(request)
+    if local_auth.mode() != "local" or not local_auth.configured() or not auth_configuration():
+        raise HTTPException(503, "The local admin account is not configured.")
+    address = request.client.host if request.client else "local"
+    if not local_auth.allow_attempt(address):
+        raise HTTPException(429, "Too many sign-in attempts. Wait five minutes and retry.")
+    if not await asyncio.to_thread(local_auth.verify, body.username, body.password):
+        raise HTTPException(401, "Username or password is incorrect.")
+    username = os.environ["LOCAL_ADMIN_USERNAME"]
+    email = username.lower() + "@workbench.local"
+    token = sign_session(username, email, int(time.time()) + SESSION_TTL_SECONDS,
+                         auth_configuration()["secret"], display_name=username, provider="local")
+    record_activity(db, {"email": email, "surname": username}, "signed_in", details={"provider": "local", "role": "admin"})
+    db.commit()
+    response = Response(content=json.dumps({"authenticated": True, "email": email, "surname": username, "role": "admin"}), media_type="application/json")
+    response.set_cookie(AUTH_COOKIE, token, max_age=SESSION_TTL_SECONDS, httponly=True,
+                        secure=os.getenv("AUTH_COOKIE_SECURE", "false").lower() == "true", samesite="lax", path="/")
+    return response
+
+
 @app.get("/auth/session")
 async def get_session(request: Request):
+    from . import local_auth
     config = auth_configuration()
-    if not config:
-        return {"authenticated": False, "configured": False}
-    identity = session_identity(request.cookies.get(AUTH_COOKIE), config)
-    return {"authenticated": bool(identity), "configured": True, "email": identity["email"] if identity else None,
+    ready = bool(config and (local_auth.configured() if local_auth.mode() == "local" else True))
+    identity = session_identity(request.cookies.get(AUTH_COOKIE), config) if ready else None
+    if identity and local_auth.mode() == "local" and identity.get("provider") != "local":
+        identity = None
+    return {"authenticated": bool(identity), "configured": ready, "auth_mode": local_auth.mode(),
+            "email": identity["email"] if identity else None,
             "surname": (identity.get("name") or identity.get("github_login") or surname_from_email(identity["email"])) if identity else None,
-            "provider": "github" if identity else None}
+            "provider": identity.get("provider") if identity else None, "role": identity.get("role") if identity else None}
 
 def repository_context_for_ui(context: dict, zap_finding: dict | None = None) -> dict:
     """Keep verified repo metadata and a bounded, line-numbered route excerpt for the finding UI."""
@@ -613,6 +659,7 @@ class ScanRequest(BaseModel):
     max_children: int = Field(default=10, ge=1, le=10)
     active_scan: bool = False
     active_scan_authorized: bool = False
+    nmap_scan: bool = False
 
 def validate_public_http_url(value: str) -> str:
     try:
@@ -739,9 +786,11 @@ def validate_target(target: TargetRequest, db: Session = Depends(get_db)):
     if not target.authorized:
         raise HTTPException(status_code=400, detail="Explicit authorization is required before registering a target.")
     root = validate_public_http_url(target.url)
+    training_target = (os.getenv("ENABLE_TRAINING_LAB") == "true" and
+                       urlsplit(root).scheme == "http" and urlsplit(root).hostname == "juice-shop" and urlsplit(root).port == 3000)
     try:
         repository = repository_config()
-        if urlsplit(root).scheme != "https" or (urlsplit(root).hostname or "").lower().rstrip(".") not in approved_domains(repository):
+        if not training_target and (urlsplit(root).scheme != "https" or (urlsplit(root).hostname or "").lower().rstrip(".") not in approved_domains(repository)):
             raise HTTPException(status_code=422, detail="Only the configured Contnental repository's approved HTTPS deployment domains can be registered.")
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=503, detail="The configured Contnental repository identity is unavailable.") from exc
@@ -750,7 +799,7 @@ def validate_target(target: TargetRequest, db: Session = Depends(get_db)):
     if any(urlsplit(item).hostname != root_host or origin(urlsplit(item)) != origin(urlsplit(root)) for item in normalized_scope):
         raise HTTPException(status_code=422, detail="Every in-scope URL must use the registered target host, scheme, and port.")
     normalized_out = [validate_public_http_url(item) for item in target.out_of_scope]
-    if any((urlsplit(item).hostname or "").lower().rstrip(".") not in approved_domains(repository) for item in normalized_scope + normalized_out):
+    if not training_target and any((urlsplit(item).hostname or "").lower().rstrip(".") not in approved_domains(repository) for item in normalized_scope + normalized_out):
         raise HTTPException(status_code=422, detail="Scope entries must use an explicitly approved Contnental deployment domain.")
     identity = target_identity(root)
     existing = [item for item in db.scalars(select(Target)).all() if target_identity(item.url) == identity]
@@ -971,7 +1020,7 @@ def scan_payload(scan: Scan, db: Session, *, findings: list[Finding] | None = No
             "pentest_completed_by_surname": scan.pentest_completed_by_surname,
             "pentest_completed_at": scan.pentest_completed_at.isoformat() if scan.pentest_completed_at else None,
             "discovered_endpoints": (scan.raw_output or {}).get("discovered_endpoints", []),
-            "execution": {key: (scan.raw_output or {}).get(key) for key in ("stage", "progress", "detail", "cancel_requested", "passive_records_remaining")}}
+            "execution": {key: (scan.raw_output or {}).get(key) for key in ("stage", "progress", "detail", "cancel_requested", "passive_records_remaining", "tool_results", "network_ports")}}
 
 def zap_url(path: str) -> str:
     from .scanner import scanner_base_url
@@ -1022,7 +1071,7 @@ async def run_passive_zap_scan(scan_id: str):
                         raw_description=description, evidence_url=safe_url, status="Needs Review"))
                 scan.status = "complete"
                 scan.raw_output = sanitize_json({**(scan.raw_output or {}), **result, "stage": "complete", "progress": 100,
-                                                "mode": "recon_passive", "findings_saved": len(seen)})
+                                                "mode": "recon_passive_active" if scan.configuration.get("active_scan") else "recon_passive", "findings_saved": len(seen)})
                 db.commit()
         except Exception as exc:
             db.rollback()
@@ -1050,8 +1099,12 @@ async def start_passive_scan(target_id: str, config: ScanRequest, request: Reque
                              background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     from .scanner import zap_call
     identity = request_identity(request)
-    if config.active_scan:
-        raise HTTPException(400, "This assessment uses bounded crawling and passive checks. Active attack tools are not enabled.")
+    if config.active_scan and (not config.active_scan_authorized or os.getenv("ENABLE_ACTIVE_SCANS", "false").lower() != "true"):
+        raise HTTPException(400, "SQL injection checks require explicit active-testing permission and ENABLE_ACTIVE_SCANS=true on the backend.")
+    if config.nmap_scan:
+        import shutil
+        if not shutil.which("nmap"):
+            raise HTTPException(503, "Nmap is not installed on the backend. Rebuild the backend Docker image.")
     target = db.get(Target, target_id)
     if not target:
         raise HTTPException(404, "Website not found. Add it in Settings first.")
@@ -1079,9 +1132,9 @@ async def start_passive_scan(target_id: str, config: ScanRequest, request: Reque
             raise HTTPException(503, "The OWASP ZAP scanner is unavailable. Start the scanner service and retry. No assessment was created.") from exc
         scan = Scan(
             id=str(uuid.uuid4()), target_id=target.id, source="OWASP ZAP API scan", status="running",
-            configuration={"source": "workbench_zap_api", "active_scan": False,
+            configuration={"source": "workbench_zap_api", "active_scan": config.active_scan, "nmap_scan": config.nmap_scan,
                            "max_depth": config.max_depth, "max_children": config.max_children,
-                           "mode": "bounded_spider_and_passive_checks"},
+                           "mode": "recon_passive_active" if config.active_scan else "bounded_spider_and_passive_checks"},
             raw_output={"stage": "queued", "progress": 0, "discovered_endpoints": []},
             uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"],
         )
@@ -1103,7 +1156,7 @@ def scan_progress(scan_id: str, db: Session = Depends(get_db)):
     return {"scan_id": scan.id, "status": scan.status, "progress": output.get("progress", 0),
             "stage": output.get("stage", scan.status), "detail": output.get("detail", ""),
             "discovered_endpoints": output.get("discovered_endpoints", []),
-            "passive_records_remaining": output.get("passive_records_remaining")}
+            "passive_records_remaining": output.get("passive_records_remaining", "tool_results", "network_ports")}
 
 
 @app.post("/scans/{scan_id}/cancel")
@@ -1112,7 +1165,7 @@ def cancel_scan(scan_id: str, request: Request, db: Session = Depends(get_db)):
     if not scan:
         raise HTTPException(404, "Assessment not found.")
     actor = request_identity(request)
-    if (scan.uploaded_by_email or "").casefold() != actor["email"].casefold():
+    if actor.get("role") != "admin" and (scan.uploaded_by_email or "").casefold() != actor["email"].casefold():
         raise HTTPException(403, "Only the person who started this assessment can stop it.")
     if scan.status != "running":
         raise HTTPException(409, "This assessment is no longer running.")
@@ -1241,11 +1294,11 @@ def delete_scan(scan_id: str, request: Request, db: Session = Depends(get_db)):
         previous_upload = db.scalar(select(ActivityEvent).where(ActivityEvent.scan_id == scan.id, ActivityEvent.action == "report_uploaded").order_by(ActivityEvent.created_at.desc()).limit(1))
         if previous_upload:
             owner_email, owner_surname = previous_upload.user_email.casefold(), previous_upload.user_surname
-    if owner_email and owner_email != identity["email"]:
+    if identity.get("role") != "admin" and owner_email and owner_email != identity["email"]:
         raise HTTPException(status_code=403, detail="Only the report uploader can remove this report.")
-    if not owner_email and owner_surname and owner_surname.casefold() != identity["surname"].casefold():
+    if identity.get("role") != "admin" and not owner_email and owner_surname and owner_surname.casefold() != identity["surname"].casefold():
         raise HTTPException(status_code=403, detail="Only the report uploader can remove this report.")
-    if not owner_email and not owner_surname:
+    if identity.get("role") != "admin" and not owner_email and not owner_surname:
         raise HTTPException(status_code=403, detail="This report has no recorded uploader, so it cannot be safely deleted.")
     target = db.get(Target, scan.target_id)
     finding_ids = list(db.scalars(select(Finding.id).where(Finding.scan_id == scan_id)).all())
@@ -1463,7 +1516,7 @@ def _import_zap(target_id: str, request: Request | None, file: UploadFile, db: S
 
 @app.post("/targets/{target_id}/scans/import-zap")
 def import_zap_route(target_id: str, request: Request, file: UploadFile = File(...), db: Session = Depends(get_db)):
-    return _import_zap(target_id, request, file, db)
+    raise HTTPException(410, "JSON report uploads are disabled. Start a live assessment instead.")
 
 def import_zap(target_id: str, file: UploadFile, db: Session):
     """Test compatibility helper; HTTP callers use the authenticated route above."""
@@ -1471,7 +1524,7 @@ def import_zap(target_id: str, file: UploadFile, db: Session):
 
 @app.post("/api/scans/import")
 def import_zap_api(request: Request, target_id: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
-    return _import_zap(target_id, request, file, db)
+    raise HTTPException(410, "JSON report uploads are disabled. Start a live assessment instead.")
 
 @app.get("/findings")
 def list_findings(target_id: str | None = None, verification: str | None = None, db: Session = Depends(get_db)):

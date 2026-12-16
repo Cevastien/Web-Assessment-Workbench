@@ -6,6 +6,7 @@ services:
         ASSESSMENT_API_ORIGIN: http://backend:8000
     ports: ["127.0.0.1:3000:3000"]
     environment:
+      AUTH_MODE: ${AUTH_MODE:-local}
       NEXT_PUBLIC_API_BASE: ${NEXT_PUBLIC_API_BASE:-http://localhost:8000}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_REDIRECT_URI: ${GITHUB_REDIRECT_URI:-http://localhost:3000/api/auth/github/callback}
@@ -16,6 +17,10 @@ services:
     build: ./backend
     ports: ["127.0.0.1:8000:8000"]
     environment:
+      AUTH_MODE: ${AUTH_MODE:-local}
+      LOCAL_ADMIN_USERNAME: ${LOCAL_ADMIN_USERNAME:-}
+      LOCAL_ADMIN_PASSWORD_HASH: ${LOCAL_ADMIN_PASSWORD_HASH:-}
+      ENABLE_ACTIVE_SCANS: ${ENABLE_ACTIVE_SCANS:-false}
       DATABASE_URL: ${DATABASE_URL:-postgresql://assessment:assessment@database:5432/assessment}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}

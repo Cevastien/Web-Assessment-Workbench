@@ -1,28 +1,34 @@
 # Web Assessment Workbench
 
-1. Sign in with GitHub. The workbench checks access to the configured target repository.
-2. Register a website you are authorized to assess. Define its in-scope and excluded paths, then confirm permission.
-3. Select **New assessment**, choose **Run built-in website crawler and passive checks**, confirm permission, and start the assessment. The workbench launches ZAP from its backend; no desktop scanner or manual JSON upload is needed. Importing a saved ZAP JSON report remains available as a separate option.
-4. Review findings, evidence, AI explanations, and suggested fixes. Verify suggestions against the evidence before deciding.
-5. Record your review decision and open Reports to view assessment results.
+1. Sign in with the local administrator username and password.
+2. Register a website you are authorized to assess, define its scope and exclusions, and confirm permission.
+3. Start a live assessment. The pipeline runs **Website Crawler, Nmap, OWASP ZAP passive checks, and SQL Injection**.
+4. Review saved evidence and assessor decisions, then export HTML or PDF reports.
 
-Use Settings to choose an AI provider. AI explanations depend on service availability and are advisory; they do not confirm vulnerabilities. Assess only systems for which you have explicit authorization.
+JSON report uploads are disabled. Previously saved reports are retained. The browser never receives scanner or AI credentials. GitHub sign-in is disabled in local admin mode.
 
-## Built-in website crawler
+## Local admin setup
 
-The Next.js UI controls a backend-hosted OWASP ZAP daemon. The crawler discovers linked URLs within the registered scope, waits for passive analysis, and saves actual observations and evidence to the existing findings database. The assessment page shows scanner progress, discovered URLs, failures, and a stop action. Existing review decisions, AI reviews, HTML reports, PDF exports, and JSON imports continue to use the same records.
+Set `AUTH_MODE=local`, `AUTH_SESSION_SECRET` (at least 32 random characters), `LOCAL_ADMIN_USERNAME`, and `LOCAL_ADMIN_PASSWORD_HASH` on the backend. Use `python backend/create_local_admin.py --env-file /path/to/local.env` to create or change the admin account with a hidden password prompt. Passwords require at least 12 characters and are salted with scrypt; only the hash is configured on the server. Password changes invalidate existing admin sessions. Sign-in uses an HttpOnly, SameSite cookie and is rate-limited.
 
-For Docker, configure the existing GitHub OAuth settings and a non-default `ZAP_API_KEY` in your local environment, then run `docker compose up -d --build frontend backend database zap`. The backend uses `ZAP_BASE_URL=http://zap:8080` from Compose. Keep one backend process per scanner daemon: each run uses an isolated ZAP session and the backend serializes scan starts. A scanner timeout is an incomplete assessment, not a clean bill of health. If the API restarts during a run, use **View crawl progress → Stop assessment** before starting a new one.
+The current local installation keeps its runtime settings and initial credentials under the user's private `.codex/runtime/Web-Assessment-Workbench` folder, outside this repository. Do not commit credentials. Set `ENABLE_ACTIVE_SCANS=true` locally to enable explicitly authorized SQL injection checks.
 
-For a local backend without Docker, run a ZAP daemon separately and set server-side `ZAP_BASE_URL` and `ZAP_API_KEY`. `ZAP_API_URL` remains a supported legacy alias. If Docker forwards a different external port to ZAP's listening port, set `ZAP_API_HOST_HEADER=zap` so ZAP identifies API calls correctly. The browser never receives the scanner key. A hosted Vercel frontend also needs a reachable, long-lived backend and ZAP daemon; this repository's current free Render configuration does not provision ZAP. Starting an assessment fails clearly when the scanner is unavailable.
+## Four-tool assessment pipeline
 
-This version provides a traditional link crawler and passive HTTP-response checks. It does not claim to run Nmap, Nuclei, authenticated browser crawling, active SQL injection, or the full multi-tool pipeline shown in other projects. JavaScript-only navigation and pages behind a sign-in require a browser/authentication integration. Findings remain observations until assessed by a person.
+| Tool | Execution | Scope and evidence |
+| --- | --- | --- |
+| Website Crawler | OWASP ZAP traditional spider | Registered URLs and exclusions; bounded crawl depth and child pages |
+| Nmap | Installed Nmap binary, TCP connect scan | Only the registered host's target web port plus 80/443; open ports are informational observations |
+| OWASP ZAP | Passive scan rules | Actual crawler and scanner HTTP responses |
+| SQL Injection | Dedicated ZAP policy with only rule 40018 enabled | Authorized GET parameters within the registered context; bounded time and low attack strength |
 
-## GitHub repository context
+SQL injection checking shares the ZAP engine but has its own policy, execution status, and findings count. It is not represented as a separate SQLmap installation. Each tool's status is persisted; failures and skipped tools are never shown as successful. Reports preserve observations separately from confirmed vulnerabilities. HTML-link crawling does not cover JavaScript-only routes or authenticated browser state.
 
-Create a GitHub OAuth App with callback URL `https://web-assessment-workbench.vercel.app/api/auth/github/callback`. Set `GITHUB_CLIENT_ID`, `GITHUB_REDIRECT_URI`, and `AUTH_SESSION_SECRET` in Vercel. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI`, and the same `AUTH_SESSION_SECRET` in Render. The OAuth App requests `read:user repo`; GitHub's `repo` scope can grant broader repository access than this workbench uses, while the workbench itself is bound to `Cevastien/contnental-gym` on `main`.
+For Docker, configure your local environment and run `docker compose up -d --build frontend backend database zap`. Bind host ports to loopback. The backend uses `ZAP_BASE_URL=http://zap:8080` and an internal scanner key. Keep one backend process per ZAP daemon. If the scanner or backend restarts during a run, stop the incomplete assessment before starting another. The local setup uses port 3000 for the frontend and 8011 for the API to avoid the older Cyber Sentinel instance.
 
-GitHub is the workbench's only sign-in provider. After authentication, the backend verifies the configured repository and branch, pins the current commit SHA, and stores the OAuth token encrypted in the database. The token is never returned to the browser or sent to Groq. If the signed-in account cannot access the target repository, the workbench session still works and repository evidence is marked `UNVERIFIED repository`.
+For a standalone backend, install Nmap and start a ZAP daemon, then configure `ZAP_BASE_URL` and `ZAP_API_KEY`. The legacy `ZAP_API_URL` name is supported. If external port forwarding changes ZAP's API port, set `ZAP_API_HOST_HEADER=zap`.
+
+A hosted frontend alone cannot run scanner binaries. This work is intended for localhost/Docker; no deployment is required. AI review is optional and never confirms vulnerabilities automatically.
 
 ## Hosted Supabase test admin for the current target
 

@@ -7,13 +7,15 @@ import styles from "./live-assessment.module.css";
 type Execution = {
   scan_id: string; status: string; stage: string; progress: number;
   detail?: string; discovered_endpoints: string[]; passive_records_remaining?: number;
+  tool_results?: Record<string, { status: string; findings: number; detail?: string }>;
+  network_ports?: { port: number; protocol: string; state: string; service: string }[];
 };
 const stages = [
-  { id: "scope", name: "Scope validation", description: "Approved URLs and exclusions", icon: ShieldCheck },
-  { id: "crawl", name: "Website crawler", description: "Discover linked pages within scope", icon: Globe },
-  { id: "passive", name: "Passive security checks", description: "Analyze actual HTTP responses", icon: Radar },
+  { id: "crawler", name: "Website crawler", description: "Linked URLs within the approved scope", icon: Globe },
+  { id: "nmap", name: "Nmap port scan", description: "TCP connect scan of the host’s web ports", icon: Radar },
+  { id: "zap", name: "OWASP ZAP", description: "Passive HTTP-response security checks", icon: ShieldCheck },
+  { id: "sqli", name: "SQL injection", description: "Active tests using ZAP SQL rule 40018", icon: ShieldCheck },
 ] as const;
-const order = ["queued", "scope", "crawl", "passive", "save", "complete"];
 
 export function LiveAssessment({ scanId, targetName, onReview, onBack }: {
   scanId: string; targetName: string; onReview: () => void; onBack: () => void;
@@ -66,22 +68,25 @@ export function LiveAssessment({ scanId, targetName, onReview, onBack }: {
   const complete = status === "complete";
   const interrupted = status === "failed" || status === "cancelled";
   const percent = execution?.progress ?? 0;
-  const position = order.indexOf(execution?.stage ?? "queued");
+  const completedTools = Object.values(execution?.tool_results ?? {}).filter(tool => tool.status === "complete").length;
   const urls = execution?.discovered_endpoints ?? [];
   return <section className={`panel ${styles.root}`} aria-live="polite">
     <div className={styles.header}>
       <div><div className="eyebrow">LIVE WEBSITE ASSESSMENT</div><h2>{complete ? "Assessment complete" : interrupted ? status === "cancelled" ? "Assessment stopped" : "Assessment failed" : "Crawling and analyzing your website"}</h2><p>{targetName}</p></div>
       <span className={`pill ${complete ? "completed" : "processing"}`}>{status === "running" && <LoaderCircle size={14} className={styles.spinner} />}{complete ? "Ready to review" : interrupted ? "Incomplete" : stopping ? "Stopping…" : "Running"}</span>
     </div>
-    <div className={styles.progressLabel}><span>{complete ? "Checks complete" : interrupted ? "Assessment incomplete" : execution?.stage === "save" ? "Saving evidence" : stages.find(stage => stage.id === execution?.stage)?.name ?? "Connecting to scanner"}</span><strong>{percent}%</strong></div>
+    <div className={styles.progressLabel}><span>{complete ? "Checks complete" : interrupted ? "Assessment incomplete" : execution?.stage === "save" ? "Saving evidence" : stages.find(stage => stage.id === ({ crawl: "crawler", passive: "zap" }[execution?.stage ?? ""] ?? execution?.stage))?.name ?? "Connecting to scanner"}</span><strong>{percent}%</strong></div>
     <progress className={styles.progress} value={percent} max={100} aria-label="Assessment progress" />
+    <p>{completedTools} / 4 tools completed</p>
     <div className={styles.pipeline}>
       {stages.map(stage => {
-        const done = complete || (!interrupted && position > order.indexOf(stage.id));
-        const active = !interrupted && execution?.stage === stage.id;
+        const tool = execution?.tool_results?.[stage.id];
+        const done = tool?.status === "complete";
+        const active = status === "running" && tool?.status === "running";
+        const label = done ? `${tool.findings} observations` : tool?.status === "skipped" ? "Not selected" : active ? "Running" : tool?.status === "failed" ? "Failed" : interrupted ? "Incomplete" : "Waiting";
         const Icon = stage.icon;
         return <div key={stage.id} className={`${styles.tool} ${done ? styles.done : active ? styles.active : ""}`}>
-          {done ? <Check size={20} /> : <Icon size={20} />}<b>{stage.name}</b><small>{done ? "Completed" : active ? "Running" : interrupted ? "Incomplete" : "Waiting"}</small><span>{stage.description}</span>
+          {done ? <Check size={20} /> : <Icon size={20} />}<b>{stage.name}</b><small>{label}</small><span>{tool?.detail ?? stage.description}</span>
         </div>;
       })}
     </div>
@@ -90,7 +95,8 @@ export function LiveAssessment({ scanId, targetName, onReview, onBack }: {
     <details className={styles.endpoints} open><summary>Discovered in-scope URLs <strong>{urls.length}</strong></summary>
       {urls.length ? <ul>{urls.map(url => <li key={url}><a href={url} target="_blank" rel="noreferrer">{url}</a></li>)}</ul> : <p>{status === "running" ? "URLs will appear as the crawler discovers them." : "No in-scope URLs were recorded."}</p>}
     </details>
-    <p className={styles.note}>The built-in workflow sends your approved URLs to the backend scanner and stores its observations. This run uses a traditional link crawler and passive checks. It does not run Nmap, Nuclei, active SQL injection tests, or an authenticated browser crawl. Findings need assessor review.</p>
+    {Boolean(execution?.network_ports?.length) && <details className={styles.endpoints}><summary>Nmap port observations</summary><ul>{execution!.network_ports!.map(port => <li key={port.port}>{port.port}/{port.protocol} · {port.state} · {port.service || "Service not identified"}</li>)}</ul></details>}
+    <p className={styles.note}>These are actual tool observations, not confirmed vulnerabilities. SQL injection tests run only within the approved context using a dedicated SQL-only policy. Open ports are inventory information. The crawler follows HTML links; authenticated and JavaScript-only routes need additional browser coverage.</p>
     <div className={styles.actions}><button className="secondary" onClick={onBack}>Back to overview</button>
       {status === "running" ? <button className="secondary" onClick={stop} disabled={stopping}><Square size={14} />{stopping ? "Stopping…" : "Stop assessment"}</button> : <button className="primary" onClick={onReview}>Review findings</button>}
     </div>

@@ -169,3 +169,33 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
     def test_legacy_scanner_url_alias_is_supported(self):
         with patch.dict(os.environ, {"ZAP_BASE_URL": "", "ZAP_API_URL": "http://legacy:8080"}):
             self.assertEqual(scanner.scanner_base_url(), "http://legacy:8080")
+
+    async def test_four_tools_use_sql_only_policy_and_save_independent_tool_counts(self):
+        async def four_tool_zap(client, path, **params):
+            if path == "/JSON/ascan/view/scanners/":
+                return {"scanners": [{"id": "40018", "name": "SQL Injection"}]}
+            response = await self.zap(client, path, **params)
+            if path.endswith("/alerts/"):
+                response["alerts"].append({"alert": "SQL Injection", "url": self.target.url + "?id=1", "risk": "High", "pluginId": "40018", "param": "id"})
+            return response
+        config = main.ScanRequest(nmap_scan=True, active_scan=True, active_scan_authorized=True)
+        network = {"ports": [{"port": 443, "state": "open"}], "ports_requested": [80,443], "alerts": [{"alert": "Open TCP port 443", "url": self.target.url, "risk": "Informational", "pluginId": "nmap-443"}]}
+        tasks = BackgroundTasks()
+        with patch.dict(os.environ, {"ENABLE_ACTIVE_SCANS": "true"}), patch("shutil.which", return_value="nmap"), patch("app.network_scan.scan_web_ports", new=AsyncMock(return_value=network)), patch("app.scanner.zap_call", side_effect=four_tool_zap):
+            result = await main.start_passive_scan(self.target.id, config, self.request, tasks, self.db)
+            await tasks()
+        self.db.expire_all()
+        scan = self.db.get(Scan, result["scan_id"])
+        self.assertEqual(scan.status, "complete", scan.raw_output)
+        tools = scan.raw_output["tool_results"]
+        self.assertEqual(set(tools), {"crawler", "nmap", "zap", "sqli"})
+        self.assertTrue(all(tool["status"] == "complete" for tool in tools.values()))
+        self.assertEqual(tools["sqli"]["findings"], 1)
+        self.assertEqual(tools["nmap"]["findings"], 1)
+        enabled = [params["ids"] for path,params in self.calls if path == "/JSON/ascan/action/enableScanners/"]
+        self.assertEqual(enabled, ["40018"])
+
+    async def test_active_checks_require_additional_authorization(self):
+        with self.assertRaises(HTTPException) as error:
+            await main.start_passive_scan(self.target.id, main.ScanRequest(active_scan=True), self.request, BackgroundTasks(), self.db)
+        self.assertEqual(error.exception.status_code, 400)

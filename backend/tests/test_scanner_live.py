@@ -32,7 +32,9 @@ class LiveScannerTests(unittest.IsolatedAsyncioTestCase):
                                 owner_contact="Local test", authorization_confirmed=True)
                 db.add(target)
                 db.add(Scan(id=scan_id, target_id=target.id, source="OWASP ZAP API scan", status="running",
-                            configuration={"max_depth": 2, "max_children": 10}, raw_output={}))
+                            configuration={"max_depth": 2, "max_children": 10,
+                                           "nmap_scan": os.getenv("FOUR_TOOL_INTEGRATION") == "true",
+                                           "active_scan": os.getenv("FOUR_TOOL_INTEGRATION") == "true"}, raw_output={}))
                 db.commit()
             with patch("app.main.SessionLocal", sessions), patch.dict(os.environ, {
                 "ZAP_BASE_URL": os.environ["ZAP_INTEGRATION_URL"], "ENABLE_TRAINING_LAB": "true", "ZAP_API_HOST_HEADER": "zap",
@@ -50,6 +52,13 @@ class LiveScannerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all(item.verification == "needs_review" for item in findings))
                 self.assertTrue(all(item.url.startswith("http://juice-shop:3000/") for item in findings))
                 self.assertTrue(any(item.scanner_observation.get("pluginId") for item in findings))
+                if os.getenv("FOUR_TOOL_INTEGRATION") == "true":
+                    tools = scan.raw_output["tool_results"]
+                    self.assertEqual(len(tools), 4)
+                    self.assertTrue(all(tool["status"] == "complete" for tool in tools.values()), tools)
+                    self.assertGreater(tools["nmap"]["findings"], 0)
+                    self.assertGreater(tools["sqli"]["findings"], 0)
+                    print("Real four-tool validation:", {name: {"status": value["status"], "findings": value["findings"]} for name,value in tools.items()})
                 print(f"Real ZAP validation: {len(endpoints)} URLs, {len(findings)} recorded observations")
         finally:
             engine.dispose()
