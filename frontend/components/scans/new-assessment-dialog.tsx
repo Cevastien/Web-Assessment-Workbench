@@ -1,4 +1,5 @@
 "use client";
+import { WorkbenchSelect } from "@/components/workbench-select";
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, ChevronDown, Globe, LoaderCircle, Radar, ShieldCheck, SlidersHorizontal, X, Zap } from "lucide-react";
@@ -28,6 +29,7 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
     document.body.style.overflow = "hidden";
     if (window.matchMedia("(pointer: fine)").matches) form.current?.querySelector<HTMLInputElement>("#scan-url")?.focus();
     function keydown(event: KeyboardEvent) {
+      if (event.defaultPrevented || document.querySelector('[role="listbox"]')) return;
       if (event.key === "Escape" && !busyRef.current) closeRef.current();
       if (event.key !== "Tab") return;
       const nodes = Array.from(form.current?.querySelectorAll<HTMLElement>("button:not(:disabled),input:not(:disabled),select,textarea,summary") ?? []).filter(node => node.getClientRects().length);
@@ -78,7 +80,7 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
           </label>; })}
         </div></fieldset>
         <details className={styles.advanced}><summary><SlidersHorizontal size={16} />Advanced options<ChevronDown size={16} /></summary><div className={styles.advancedBody}>
-          <div className={styles.optionGrid}><label>Crawl depth<select value={depth} onChange={event => { setDepth(Number(event.target.value)); setType("custom"); }} disabled={busy}>{[1,2,3].map(value => <option key={value} value={value}>{value} link level{value > 1 ? "s" : ""}</option>)}</select></label><label>Child pages per node<input type="number" min={1} max={10} value={children} onChange={event => { setChildren(Number(event.target.value)); setType("custom"); }} required disabled={busy} /></label></div>
+          <div className={styles.optionGrid}><label>Crawl depth<WorkbenchSelect value={depth} onValueChange={nextValue => { setDepth(Number(nextValue)); setType("custom"); }} disabled={busy}>{[1,2,3].map(value => <option key={value} value={value}>{value} link level{value > 1 ? "s" : ""}</option>)}</WorkbenchSelect></label><label>Child pages per node<input type="number" min={1} max={10} value={children} onChange={event => { setChildren(Number(event.target.value)); setType("custom"); }} required disabled={busy} /></label></div>
           <label>Pages to skip <span>Optional · one path or URL per line</span><textarea value={excluded} onChange={event => setExcluded(event.target.value)} rows={2} placeholder={"/logout\n/billing"} disabled={busy} /></label>
         </div></details>
         <label className={styles.consent}><input type="checkbox" checked={authorized} onChange={event => setAuthorized(event.target.checked)} required disabled={busy} /><span>I own this website or have permission to run the selected checks.{active && <small>This includes active SQL injection tests.</small>}</span></label>

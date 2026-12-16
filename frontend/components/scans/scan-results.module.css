@@ -61,8 +61,11 @@ button.card:hover { border-color:var(--accent,#603bfa); }
 @media(max-width:600px) { .pipeline,.historyStats,.overviewStats { grid-template-columns:repeat(2,minmax(0,1fr)); } .cards { gap:8px; } .card { padding:16px 9px; } .card strong { font-size:23px; } .panel { padding:16px; } .group summary { gap:8px; flex-wrap:wrap; } .occurrence { flex-direction:column; align-items:flex-start; } .priority { flex-wrap:wrap; } }
 
 .filterField { display: grid; gap: 7px; font-size: 11px; color: var(--text-muted); min-width: 150px; flex: 1; }
-.filterField input,.filterField select { width: 100%; min-height: 40px; }
+.filterField input,.filterField :global(.workbench-select) { width: 100%; min-height: 40px; }
 .filters { align-items: flex-end; }
 .tool[data-state=complete]>svg { color:var(--ok); }
 .tool[data-state=complete] { background:var(--surface-2); color:var(--text); }
 .historyRow:focus-visible,.card:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+.overviewStats > div { padding: 18px; align-items: flex-start; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; }
+.overviewStats > div > span { order: -1; font-size: 11px; }

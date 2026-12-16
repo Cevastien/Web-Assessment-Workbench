@@ -39,7 +39,7 @@
 .advancedBody { padding: 0 14px 14px; }
 .advancedBody label { display: block; font-size: 11px; color: var(--text-muted); }
 .advancedBody label>span { margin-left: 6px; color: var(--text-faint); font-size: 10px; }
-.advancedBody select,.advancedBody input,.advancedBody textarea { width: 100%; box-sizing: border-box; margin-top: 7px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; }
+.advancedBody :global(.workbench-select),.advancedBody input,.advancedBody textarea { width: 100%; box-sizing: border-box; margin-top: 7px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; }
 .optionGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
 .consent { display: flex; gap: 10px; align-items: flex-start; font-size: 12px; line-height: 1.6; color: var(--text); margin: 0; cursor: pointer; }
 .consent input { width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--accent); flex-shrink: 0; }
@@ -48,7 +48,7 @@
 .footer { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--border); background: var(--surface-2); padding: 16px 28px; }
 .footer>span { font-size: 11px; color: var(--text-muted); }
 .footer>div { display: flex; gap: 9px; }
-.footer button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 9px; padding: 10px 16px; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.footer button { border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 9px; padding: 10px 16px; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
 .cancel { border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); }
 .start { border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); }
 .start:hover { background: var(--accent-hover); }
@@ -60,3 +60,5 @@
 
 .fieldError { margin: 7px 0 0; color: var(--err); font-size: 12px; }
 .url[aria-invalid="true"] { border-color: var(--err); }
+
+.footer .cancel,.footer .start { border-radius: 999px; }
