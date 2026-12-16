@@ -1,122 +1,105 @@
 # Pentest Workbench
 
-An AI-assisted website security assessment workspace built with **Next.js, React, TypeScript, FastAPI, PostgreSQL, OWASP ZAP and Nmap**. Results stay grouped by assessment. Human assessors review evidence, record decisions, read attributed AI guidance and export printable PDF/HTML reports.
+AI-assisted website assessment with Next.js, FastAPI, PostgreSQL, OWASP ZAP and Nmap. Findings, human review decisions, AI guidance and printable reports stay grouped by assessment.
 
-**Project target:** [Contnental Fitness Gym](https://contnental-gym.vercel.app/). Assess only the applications and methods for which you have permission. Application ownership does not authorize testing a hosting provider's shared infrastructure.
+**Target:** [Contnental Fitness Gym](https://contnental-gym.vercel.app/). Run only the checks covered by the target owner's permission.
 
-## Contents
+## Easy local setup (Windows PowerShell)
 
-- [Requirements](#requirements)
-- [First-time setup](#first-time-setup-windows-powershell)
-- [Local demo login](#local-demo-login)
-- [Get a Groq API key](#get-a-groq-api-key)
-- [Environment variables](#environment-variables)
-- [Run an assessment](#run-an-assessment)
-- [Everyday commands](#everyday-commands)
-- [Change the administrator](#change-the-administrator)
-- [Monitoring](#monitoring)
-- [Troubleshooting](#troubleshooting)
-- [Development and tests](#development-and-tests)
-- [Architecture and limits](#architecture-and-limits)
+Install [Git](https://git-scm.com/downloads) and [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/), then open Docker Desktop and wait for it to start. Docker installs the other required software for you.
 
-## Requirements
-
-1. Install [Git](https://git-scm.com/downloads).
-2. Install and start [Docker Desktop](https://www.docker.com/products/docker-desktop/). On Windows, use Linux containers and the WSL 2 setup in the [official installation instructions](https://docs.docker.com/desktop/setup/install/windows-install/).
-3. Internet access for image/package downloads, the authorized target and optional Groq requests.
-4. Your own **Groq API key** for AI reports/confidence estimates. Without it, scanning and human review remain available and AI shows an unavailable status.
-
-Docker includes Node.js, Python, PostgreSQL, Nmap and ZAP. You do **not** need to install those separately, create a Supabase account or configure GitHub OAuth. Supabase belongs to the separately hosted Gym target; the Workbench uses PostgreSQL.
-
-Check Docker in PowerShell:
-
-```powershell
-git --version
-docker --version
-docker compose version
-docker info
-```
-
-If `docker info` cannot connect, open Docker Desktop and wait for its engine to start.
-
-## First-time setup (Windows PowerShell)
-
-Run each step in **PowerShell**, starting in a folder where you keep school projects.
-
-### 1. Clone the repository
+### 1. Download the project
 
 ```powershell
 git clone https://github.com/Cevastien/Web-Assessment-Workbench.git
 cd Web-Assessment-Workbench
 ```
 
-All following commands run from this repository root, beside `docker-compose.yml`.
+### 2. Generate all local keys and `.env`
 
-### 2. Generate `.env` and the administrator
-
-This uses the official Python Docker image; host Python is optional:
+Copy this **one command**. You do not need Python installed on your computer:
 
 ```powershell
 docker run --rm -v "${PWD}:/workspace" -w /workspace python:3.12-slim python scripts/setup_local.py --demo
 ```
 
-The script creates `.env` from [.env.example](.env.example), sets up the demo administrator, and generates **new database, session, scanner and monitoring secrets for your installation**. It stores a salted password hash rather than the plaintext password. Existing `.env` files are left untouched.
+It creates `.env`, configures the demo login, and generates the ZAP API key, monitoring key, session secret and matching database credentials. **Do not generate or copy these keys separately.** If `.env` already exists, the script preserves it; continue using that file.
 
-If Python 3.12 is installed, the equivalent command is:
+### 3. Add your Groq key for AI
 
-```powershell
-python scripts/setup_local.py --demo
-```
-
-To choose your own credentials on the **first setup**, omit `--demo`:
-
-```powershell
-docker run --rm -it -v "${PWD}:/workspace" -w /workspace python:3.12-slim python scripts/setup_local.py
-```
-
-Passwords are hidden while typing and require at least 12 characters. For an existing installation, use [Change the administrator](#change-the-administrator) instead of regenerating its secrets.
-
-### 3. Add your own Groq key
+Create your own key at [Groq API Keys](https://console.groq.com/keys), then open:
 
 ```powershell
 notepad .env
 ```
 
-Paste your key after `GROQ_API_KEY=`. Leave generated secrets and the database URL intact, save, then close Notepad. See [Get a Groq API key](#get-a-groq-api-key). Leave it empty to run without AI.
+Paste the key after `GROQ_API_KEY=`, save and close Notepad. Leave the other generated entries alone. Groq is the **only key you obtain from an external account** for the normal local setup. You can leave it blank to use scanning and human review without AI.
 
-### 4. Build and start
+### 4. Start the app
 
 ```powershell
-docker compose config --quiet
 docker compose up -d --build
 docker compose ps
 ```
 
-The first build downloads dependencies and can take several minutes. Normal startup runs four services: **frontend, backend, database and zap**. PostgreSQL uses a persistent Docker volume. ZAP can take longer than the web page to become ready.
-
-### 5. Open the application
-
-| Service | Address |
-| --- | --- |
-| Workbench | [http://localhost:3000](http://localhost:3000) |
-| Backend health | [http://localhost:8011/health](http://localhost:8011/health) |
-| API documentation | [http://localhost:8011/docs](http://localhost:8011/docs) |
-| PostgreSQL / ZAP | Internal Docker network; no published host port |
-
-Protected API operations still require an administrator session. The frontend proxies requests through `/backend`, using `http://backend:8000` **inside Docker**. Do not enter the container hostname in your browser.
-
-## Local demo login
-
-Use these credentials when you ran setup with `--demo`:
+Open **[http://localhost:3000](http://localhost:3000)**. The first build can take several minutes; ZAP needs additional startup time.
 
 ```text
 Username: admin
 Password: n6HnbPxYtRFkx3hjohPBrr1XeRM
 ```
 
-This is a **public classroom demo account**, deliberately documented for local use. Choose a different password before sharing or hosting an installation. Default host ports bind to `127.0.0.1`; this guide does not expose the app publicly. A trailing backslash is not part of either credential.
+These are public classroom demo credentials set by `--demo`. A fresh installation has empty assessment history. Keep the generated `.env` private; choose your own administrator password before hosting or sharing an installation. The standard ports bind only to `127.0.0.1`.
 
-A fresh clone has its own empty assessment history. Private `.env` files, API keys, database dumps, old findings and sessions are not included. The configured Contnental target is created automatically; review its scope in Settings before scanning.
+## Which APIs and keys does the system use?
+
+| Service / API | What it does | What classmates must do |
+| --- | --- | --- |
+| **Groq API** | Generates consolidated AI guidance and finding-confidence estimates. Backend calls `api.groq.com`. | Create your own `GROQ_API_KEY` and paste it in `.env`. The model is `openai/gpt-oss-120b` through Groq; no separate OpenAI key is needed. |
+| **OWASP ZAP API** | The backend controls crawling, passive scanning and the optional SQL-only policy through ZAP's JSON API. Docker address: `http://zap:8080`. | Nothing extra: setup generates `ZAP_API_KEY`, and Compose configures the same key in ZAP and the backend. No ZAP account, website registration or manual daemon command is needed. |
+| **Workbench API (FastAPI)** | Handles login, targets, assessments, findings, decisions and exports. Health: `http://localhost:8011/health`; docs: `http://localhost:8011/docs`. | Sign in normally. The frontend uses `/backend`; protected operations use the admin session, not an extra purchased API key. |
+| **Monitoring ingestion API** | Accepts signed Workbench/Gym events at `/monitoring/ingest` for alerts and analytics. | Setup generates `MONITOR_INGEST_KEY`. Local Workbench events use it automatically; Gym events require a separate approved log connection. |
+| **GitHub API / OAuth (optional)** | Supports repository access and matching source context in the optional GitHub connection flow. | Not required in local administrator mode. Do not create GitHub OAuth credentials just to run the class demonstration. |
+| **Supabase APIs (Gym target)** | The separately hosted Gym uses Supabase for authentication/database services. | Not part of Workbench setup. Classmates do not need the Gym's Supabase keys to run this application. |
+
+**Not additional APIs:** Nmap is an installed command-line tool, and PostgreSQL is a database connection. `AUTH_SESSION_SECRET` signs login sessions; it is generated locally and is not an external API key. Setup also creates `ASSESSMENT_DB_PASSWORD` and the matching `DATABASE_URL`.
+
+**About `-join`:** If this is the command you remember, `-join` is a PowerShell operator that combines strings and can appear in random-secret generation commands. It is not an API or another setup requirement. The setup command in step 2 replaces that manual key-generation work.
+
+Never expose ZAP's API port or paste real API keys into the README. `.env.example` contains only placeholders. Docker keeps ZAP and PostgreSQL inside its network.
+
+## After setup
+
+- Open **Settings → AI provider → Check server connection** to check Groq.
+- Review **Settings → Website**, then choose **New assessment**. Use Quick for crawling/passive checks; active SQL checks and Nmap need the appropriate permission.
+- Use **Findings → Review** for evidence and human decisions. Open a saved assessment for PDF/HTML exports.
+- Gym monitoring remains waiting until real server logs are connected; scanning does not reveal its visitors.
+
+## Everyday commands
+
+Run these from the same project folder:
+
+```powershell
+# Start again, preserving your saved data
+docker compose up -d
+
+# Apply an edited .env and rebuild after code updates
+docker compose up -d --build
+
+# Stop without deleting data
+docker compose stop
+
+# Show status or recent scanner/backend logs
+docker compose ps
+docker compose logs --tail=60 backend zap
+```
+
+Do not add `--volumes` / `-v` to `docker compose down` unless you intend to delete that installation's saved database. If you change only `GROQ_API_KEY`, `docker compose up -d --force-recreate backend` loads the new value.
+
+<details>
+<summary><strong>More options: API details, .env reference, custom login, troubleshooting and tests</strong></summary>
+
+The sections below are reference material, not extra steps for normal setup.
 
 ## Get a Groq API key
 
@@ -192,6 +175,16 @@ docker compose config --quiet
 docker compose up -d --build
 ```
 
+### Prefer your own administrator on first setup?
+
+Omit `--demo` and answer the hidden password prompts:
+
+```powershell
+docker run --rm -it -v "${PWD}:/workspace" -w /workspace python:3.12-slim python scripts/setup_local.py
+```
+
+If host Python 3.12 is installed, `python scripts/setup_local.py --demo` is an equivalent alternative to step 2. Pick one method, not both.
+
 ## Run an assessment
 
 1. Sign in. Open **Settings → Website** and review the saved target, permitted paths and exclusions.
@@ -206,7 +199,7 @@ Active SQL checks require `ENABLE_ACTIVE_SCANS=true`, a backend recreation and e
 
 You do not need to rescan a remote target merely to check installation: sign-in, health, Settings and empty history can be verified first. The pipeline shows crawler, Nmap, passive ZAP, optional SQL checks and automatic AI analysis with separate selected/skipped states.
 
-## Everyday commands
+### More maintenance commands
 
 Use the same repository directory and `.env` each time:
 
@@ -343,3 +336,7 @@ AI guidance and code are suggestions, not observed source evidence or automatica
 The crawler does not provide complete authenticated or JavaScript-only coverage. Suggested [OWASP Top 10:2025](https://top10.owasp.org/2025/) mappings do not prove complete testing. A hosted frontend cannot run local scanner binaries. This guide describes the **local Docker installation**, not internet deployment.
 
 Normal startup excludes optional profiles: `juice-shop` uses `lab`; legacy `ollama`/`ollama-model` services use `legacy-ai`. The current report/confidence pipeline requires Groq, and the legacy profile does not replace it. Classmates need neither profile for normal setup.
+
+Legacy Gemini/Hugging Face/Ollama provider code is retained in the repository, but it is not used by the current automatic Groq report/confidence workflow. Do not obtain those provider keys for this local setup.
+
+</details>
