@@ -3392,7 +3392,7 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db), request: Requ
     if request is not None:
         record_activity(db, request_identity(request), "report_exported", scan=scan, target=target, details={"format": "HTML"})
         db.commit()
-    return HTMLResponse(report, headers={"Cache-Control": "private, no-store", "Content-Disposition": "attachment; filename=assessment-" + scan_id + ".html", "X-Content-Type-Options": "nosniff"})
+    return HTMLResponse(report, headers={"Cache-Control": "private, no-store", "Pragma": "no-cache", "Expires": "0", "X-Assessment-Id": scan.id, "X-Report-Generated-At": summary["generated_at"], "Content-Disposition": "attachment; filename=assessment-" + scan_id + ".html", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/reports/{scan_id}/pdf")
@@ -3415,7 +3415,8 @@ def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db), request: 
         db.commit()
     return Response(pdf, media_type="application/pdf", headers={
         "Content-Disposition": "attachment; filename=assessment-" + scan.id + ".pdf",
-        "Cache-Control": "private, no-store",
+        "Cache-Control": "private, no-store", "Pragma": "no-cache", "Expires": "0",
+        "X-Assessment-Id": scan.id, "X-Report-Generated-At": summary["generated_at"],
     })
 
 

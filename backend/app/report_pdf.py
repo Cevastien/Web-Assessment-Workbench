@@ -89,7 +89,7 @@ def _metrics(summary, width):
     decisions = _mapping(summary.get("verification_counts"))
     metrics = [("Total findings", summary.get("total", 0)), ("To review", decisions.get("needs_review", 0)),
                ("Confirmed", decisions.get("confirmed", 0)), ("False positive", decisions.get("rejected", 0)),
-               ("Solved", summary.get("solved", 0))]
+               ("Verified fixes", summary.get("solved", 0))]
     cells = [[Paragraph(name.upper(), _LABEL), Paragraph(_safe(count), _COUNT)] for name, count in metrics]
     return Table([cells], colWidths=[width / len(cells)] * len(cells), style=TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), _SOFT),
@@ -122,8 +122,12 @@ def _register(findings, width):
         color = _RISK_COLORS.get(severity, "#51596a")
         decision = _DECISIONS.get(item.get("verification"), "Not recorded")
         review = [Paragraph(f"<b>{decision}</b>", _CELL)]
+        if item.get("verified_by_surname"):
+            review.append(Paragraph("Reviewed by " + _safe(item["verified_by_surname"]), _CELL))
+        if item.get("verified_at"):
+            review.append(Paragraph(_timestamp(item["verified_at"]), _CELL))
         if item.get("is_solved"):
-            review.append(Paragraph("Solved", _CELL))
+            review.append(Paragraph("Verified fix", _CELL))
         elif item.get("lifecycle_status"):
             review.append(Paragraph(_safe(item["lifecycle_status"]), _CELL))
         if item.get("retest_status") in {"passed", "failed"}:
@@ -230,6 +234,8 @@ def render_assessment_pdf(scan: dict, target: dict | None, findings: list[dict],
              Paragraph(_safe(target.get("url")), _BODY), Spacer(1, 14),
              Paragraph("<b>Report reference</b> " + _safe(scan.get("id")), _BODY),
              Paragraph("<b>Assessment date</b> " + _timestamp(scan.get("created_at")), _BODY),
+             Paragraph("<b>Exported at</b> " + generated, _BODY),
+             Paragraph("Counts and decisions cover this assessment only, including all finding statuses. Export again after saving changes; downloaded files remain snapshots.", _BODY),
              Paragraph("<b>Prepared by</b> " + _safe(scan.get("uploaded_by_surname")), _BODY),
              Spacer(1, 14), _metrics(summary, width),
              Paragraph("Executive summary", _HEADING),

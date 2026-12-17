@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base
 from app.main import (
     ApiVerificationRequest, FindingLifecycleRequest, FindingSeverityRequest, VerificationRequest,
-    assessment_report_pdf, delete_scan, list_scans, override_finding_severity, update_finding_lifecycle,
+    assessment_report, assessment_report_pdf, delete_scan, list_scans, override_finding_severity, update_finding_lifecycle,
     verify_finding, verify_finding_api, workspace_snapshot,
 )
 from app.models import Finding, Scan, Target
@@ -65,6 +65,15 @@ class WorkspaceSnapshotTests(unittest.TestCase):
         self.assertEqual(pdf_summary, {**scan["summary"], "generated_at": pdf_summary["generated_at"]})
         self.assertEqual(scan["findings_count"], len(rows))
         self.assertEqual(scan["severity_counts"], pdf_summary["severity_counts"])
+        self.assertEqual(response.headers["x-assessment-id"], scan["id"])
+        self.assertEqual(response.headers["x-report-generated-at"], pdf_summary["generated_at"])
+        with self.sessions() as db, patch("app.report_html.render_assessment_html", return_value="<html>snapshot</html>") as html:
+            html_response = assessment_report("report", db)
+        self.assertEqual(html.call_args.args[3]["verification_counts"], pdf_summary["verification_counts"])
+        self.assertEqual(html.call_args.args[2], pdf_rows)
+        self.assertEqual(html_response.headers["x-assessment-id"], scan["id"])
+        self.assertEqual(html_response.headers["pragma"], "no-cache")
+
         self.assertEqual(sum(pdf_summary["severity_counts"].values()), len(rows))
         self.assertEqual(sum(pdf_summary["verification_counts"].values()), len(rows))
         self.assertCountEqual([row["id"] for row in pdf_rows], [row["id"] for row in rows])
@@ -141,3 +150,22 @@ class WorkspaceSnapshotTests(unittest.TestCase):
         summary, rows, _ = self.assert_synced()
         self.assertEqual(summary["validated_count"], 1)
         self.assertEqual(summary["solved"], 0)
+
+    def test_exports_keep_two_runs_of_same_target_separate(self):
+        self.add_finding()
+        with self.sessions.begin() as db:
+            db.add(Scan(id="second", target_id="site", configuration={}, raw_output={}))
+            db.flush()
+            db.add(Finding(id="other", scan_id="second", title="Other run", category="Example",url="https://example.test/",scanner_severity="low",risk_level="Low",scanner_observation={},classification={}))
+        with self.sessions() as db:
+            verify_finding("row", VerificationRequest(verification="confirmed", comment="Checked original run"), self.request, db)
+        self.assertEqual(self.assert_synced()[0]["validated_count"], 1)
+        with self.sessions() as db, patch("app.report_pdf.render_assessment_pdf", wraps=render_assessment_pdf) as render:
+            assessment_report_pdf("second", db)
+        self.assertEqual(render.call_args.args[3]["verification_counts"], {"needs_review":1,"confirmed":0,"rejected":0})
+        self.assertEqual([row["id"] for row in render.call_args.args[2]], ["other"])
+        with self.sessions() as db:
+            verify_finding("row", VerificationRequest(verification="rejected", comment="Rechecked evidence"), self.request, db)
+        summary, rows, _ = self.assert_synced()
+        self.assertEqual(summary["verification_counts"], {"needs_review":0,"confirmed":0,"rejected":1})
+        self.assertEqual(rows[0]["assessor_comment"], "Rechecked evidence")

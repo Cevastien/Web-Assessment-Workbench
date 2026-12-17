@@ -422,3 +422,5 @@ body { font-variant-numeric: tabular-nums; }
 @media(max-width:1200px) { :root[data-theme] .shell .dashboard-stats { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 @media(max-width:700px) { :root[data-theme] .shell .dashboard-stats { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .finding-confidence { white-space:nowrap; }
+
+.report-export-control { display:inline-flex; flex-direction:column; gap:6px; }.report-export-control small { color:var(--err); }.review-export-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin:16px 0; font-size:13px; color:var(--text-muted); }.review-report-note { display:block; margin-top:7px; color:var(--text-muted); font-size:12px; }

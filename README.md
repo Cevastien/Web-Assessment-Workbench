@@ -72,7 +72,7 @@ Never expose ZAP's API port or paste real API keys into the README. `.env.exampl
 
 - Open **Settings → AI provider → Check server connection** to check Groq.
 - Review **Settings → Website**, then choose **New assessment**. Quick includes the crawler, Nmap web-port scan, and passive ZAP checks. Select only checks covered by your authorization.
-- Use **Findings → Review** for evidence and human decisions. Open a saved assessment for PDF/HTML exports.
+- Use **Findings → Review** for evidence and human decisions. Export PDF from that review or a selected assessment; PDF/HTML downloads always generate a fresh snapshot of saved decisions for that run. Confirmations do not transfer between scans of the same website. Previously downloaded files remain snapshots, so export again after changes.
 - Gym monitoring remains waiting until real server logs are connected; scanning does not reveal its visitors.
 
 ### Account audit log
