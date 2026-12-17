@@ -75,6 +75,12 @@ Never expose ZAP's API port or paste real API keys into the README. `.env.exampl
 - Use **Findings → Review** for evidence and human decisions. Open a saved assessment for PDF/HTML exports.
 - Gym monitoring remains waiting until real server logs are connected; scanning does not reveal its visitors.
 
+### Account audit log
+
+Open **Audit log** under Workspace to review recorded account actions. Search by account, target, finding or scan ID; filter by action; choose 10, 25 or 50 rows per page; use Refresh to load new events. Details include the event reference and available assessment/finding references.
+
+The history includes recorded sign-ins, scan starts/stops, finding decisions, severity changes, fixes and retests. New sign-outs, target/scope saves and successful PDF/HTML exports are also recorded. Older actions appear only if they were logged at the time. The authenticated page is read-only and does not display credentials or unrestricted raw event payloads. A shared administrator login identifies that account, not the individual classmate using it. This is account activity history, not visitor monitoring or a tamper-proof external logging service.
+
 ### Directory discovery (Dir Bruter)
 
 Standard scans include Dir Bruter; select it individually in Custom. It makes at most 40 sequential GET requests across up to three approved scope paths, with a short pause between requests and a 45-second stage limit. It uses a bundled common-path list, so no extra installation, API key or downloaded wordlist is needed. Quick scans leave it off.

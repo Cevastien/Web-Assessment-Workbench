@@ -15,10 +15,10 @@ from datetime import datetime, timezone
 from urllib.parse import unquote, urlsplit
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Body, Request, Response, File, Form, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Body, Request, Response, File, Form, UploadFile, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, inspect as sa_inspect, literal_column, select, text
+from sqlalchemy import delete, func, inspect as sa_inspect, literal_column, select, text, or_
 from sqlalchemy.orm import Session
 
 from .database import Base, SessionLocal, engine
@@ -492,8 +492,11 @@ async def refresh_finding_repository_context(finding_id: str, request: Request, 
     return finding_payload(finding, db)
 
 @app.post("/auth/logout")
-async def logout(request: Request, response: Response):
+async def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     check_same_origin(request)
+    if session_identity(request.cookies.get(AUTH_COOKIE), auth_configuration()):
+        record_activity(db, request_identity(request), "signed_out")
+        db.commit()
     secure_cookie = os.getenv("AUTH_COOKIE_SECURE", "true").lower() == "true"
     response.delete_cookie(AUTH_COOKIE, path="/", httponly=True, secure=secure_cookie, samesite="lax")
     return {"authenticated": False}
@@ -785,7 +788,7 @@ async def health():
             "services": {"api": {"status": "connected", "detail": "Responding"}, "database": database, "zap": zap, "ai": ai}}
 
 @app.post("/targets/validate")
-def validate_target(target: TargetRequest, db: Session = Depends(get_db)):
+def validate_target(target: TargetRequest, db: Session = Depends(get_db), request: Request = None):
     if not target.authorized:
         raise HTTPException(status_code=400, detail="Explicit authorization is required before registering a target.")
     root = validate_public_http_url(target.url)
@@ -825,6 +828,9 @@ def validate_target(target: TargetRequest, db: Session = Depends(get_db)):
                        out_of_scope=normalized_out, authorization_confirmed=True)
         db.add(saved)
         message = "Authorization and public URL checks passed. Target saved; no scan was started."
+    if request is not None:
+        record_activity(db, request_identity(request), "target_updated" if existing else "target_registered", target=saved,
+                        details={"in_scope_count": len(normalized_scope), "excluded_count": len(normalized_out)})
     db.commit()
     return {"valid": True, "target": target_payload(saved), "message": message}
 
@@ -1327,6 +1333,44 @@ def list_activity(limit: int = 300, db: Session = Depends(get_db)):
              "finding_title": event.finding_title, "target_name": event.target_name, "target_url": event.target_url,
              "details": event.details or {}, "created_at": event.created_at.isoformat() if event.created_at else None}
             for event in events]
+
+
+@app.get("/audit-log")
+def audit_log(page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=50),
+              search: str = Query("", max_length=200), action: str = Query("", max_length=80),
+              db: Session = Depends(get_db)):
+    """Authenticated, read-only pagination over recorded account actions."""
+    filters = []
+    if search.strip():
+        term = search.strip().lower()
+        filters.append(or_(*(func.lower(column).contains(term, autoescape=True) for column in (
+            ActivityEvent.user_email, ActivityEvent.user_surname, ActivityEvent.action,
+            ActivityEvent.target_name, ActivityEvent.finding_title, ActivityEvent.scan_id))))
+    if action:
+        filters.append(ActivityEvent.action == action)
+    total = db.scalar(select(func.count()).select_from(ActivityEvent).where(*filters)) or 0
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    events = db.scalars(select(ActivityEvent).where(*filters)
+        .order_by(ActivityEvent.created_at.desc(), ActivityEvent.id.desc())
+        .offset((page - 1) * page_size).limit(page_size)).all()
+    detail_keys = {"decision", "risk", "severity_override", "scanner_severity", "passed", "provider", "role",
+                   "format", "scope_urls", "in_scope_count", "excluded_count", "findings_imported",
+                   "findings_deleted", "findings_reviewed", "mode", "section", "duration_seconds"}
+    rows = []
+    for event in events:
+        timestamp = event.created_at
+        if timestamp and timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        rows.append({"id": event.id, "user_email": event.user_email, "user_surname": event.user_surname,
+            "action": event.action, "scan_id": event.scan_id, "finding_id": event.finding_id,
+            "finding_title": redact_sensitive_text(event.finding_title or "", 500),
+            "target_name": redact_sensitive_text(event.target_name or "", 100),
+            "target_url": redact_sensitive_text(event.target_url or "", 2048),
+            "details": sanitize_json({key: value for key, value in (event.details or {}).items() if key in detail_keys}),
+            "created_at": timestamp.isoformat() if timestamp else None})
+    return {"events": rows, "total": total, "page": page, "page_size": page_size, "pages": pages,
+            "actions": list(db.scalars(select(ActivityEvent.action).distinct().order_by(ActivityEvent.action)).all())}
 
 def _consistent_read(db: Session) -> None:
     """Pin all queries for a workspace load or report to the same committed version."""
@@ -3327,7 +3371,7 @@ def _report_findings(scan_id: str, db: Session) -> list[Finding]:
 
 
 @app.get("/reports/{scan_id}")
-def assessment_report(scan_id: str, db: Session = Depends(get_db)):
+def assessment_report(scan_id: str, db: Session = Depends(get_db), request: Request = None):
     from .report_html import render_assessment_html
     from fastapi.responses import HTMLResponse
     _consistent_read(db)
@@ -3341,11 +3385,14 @@ def assessment_report(scan_id: str, db: Session = Depends(get_db)):
     summary = {**metadata["summary"], "generated_at": datetime.now(timezone.utc).isoformat()}
     rows = [finding_payload(item, scan_row=metadata) for item in findings]
     report = render_assessment_html(metadata, target_payload(target) if target else None, rows, summary)
+    if request is not None:
+        record_activity(db, request_identity(request), "report_exported", scan=scan, target=target, details={"format": "HTML"})
+        db.commit()
     return HTMLResponse(report, headers={"Cache-Control": "private, no-store", "Content-Disposition": "attachment; filename=assessment-" + scan_id + ".html", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/reports/{scan_id}/pdf")
-def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db)):
+def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db), request: Request = None):
     from .report_pdf import render_assessment_pdf
 
     _consistent_read(db)
@@ -3359,6 +3406,9 @@ def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db)):
     summary = {**metadata["summary"], "generated_at": datetime.now(timezone.utc).isoformat()}
     rows = [finding_payload(item, scan_row=metadata) for item in findings]
     pdf = render_assessment_pdf(metadata, target_payload(target) if target else None, rows, summary)
+    if request is not None:
+        record_activity(db, request_identity(request), "report_exported", scan=scan, target=target, details={"format": "PDF"})
+        db.commit()
     return Response(pdf, media_type="application/pdf", headers={
         "Content-Disposition": "attachment; filename=assessment-" + scan.id + ".pdf",
         "Cache-Control": "private, no-store",
@@ -3366,13 +3416,13 @@ def assessment_report_pdf(scan_id: str, db: Session = Depends(get_db)):
 
 
 @app.get("/api/reports/generate")
-def generate_report_api(scan_id: str | None = None, db: Session = Depends(get_db)):
+def generate_report_api(scan_id: str | None = None, db: Session = Depends(get_db), request: Request = None):
     if not scan_id:
         scan = db.scalar(select(Scan).order_by(Scan.created_at.desc()))
         if not scan:
             raise HTTPException(status_code=404, detail="No assessment is available to report.")
         scan_id = scan.id
-    return assessment_report(scan_id, db)
+    return assessment_report(scan_id, db, request)
 
 
 class PresentationSelectionRequest(BaseModel):

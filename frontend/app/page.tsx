@@ -2,6 +2,7 @@
 import { ConfidenceLabel } from "@/components/findings/confidence-label";
 import { scannerConfidence, findingAiConfidence } from "@/lib/finding-confidence";
 import { MetricCard } from "@/components/metric-card";
+import { AuditLog } from "@/components/audit-log";
 import { WorkbenchSelect } from "@/components/workbench-select";
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -78,7 +79,8 @@ const nav = [
   { group: "Assessment", label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
   { label: "Assessments", name: "Assessments", icon: IconListDetails },
   { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
-  { group: "Workspace", label: "Settings", name: "Settings", icon: IconSettings },
+  { group: "Workspace", label: "Audit log", name: "Audit log", icon: IconClipboardList },
+  { label: "Settings", name: "Settings", icon: IconSettings },
 ];
 
 type Service = { status: string; detail: string };
@@ -1444,6 +1446,7 @@ export default function Home() {
     "Vulnerability Findings": "Findings",
     "AI Review": "AI analysis",
     "Pentest activity": "Pentest activity",
+    "Audit log": "Audit log",
     Settings: "Settings",
   };
   const pageTitle = section === "Settings" && settingsView === "AI provider" ? "AI settings" : titles[section];
@@ -1656,9 +1659,9 @@ export default function Home() {
       <div className="sidebottom"><a className="github-link" href="https://github.com/Cevastien/Web-Assessment-Workbench" target="_blank" rel="noreferrer" aria-label="Open our GitHub repository" title="GitHub"><IconBrandGithub size={20} strokeWidth={1.8} /></a><button className="auth-logout" onClick={() => void signOut()} title="Sign out" aria-label="Sign out"><IconLogout size={16} /><span>Sign out</span></button></div>
     </aside>
 
-    <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb"><span>{["Security Alerts","Traffic Analytics"].includes(section)?"Monitoring":section==="Settings"?"Workspace":"Assessment"}</span><div className="crumb-path">{["Scan Results","Assessment Progress","Vulnerability Findings"].includes(section)&&<><button onClick={()=>setSection("Assessments")}>Assessments</button><IconChevronRight size={13}/></>}<b>{pageTitle}</b></div></div><button className="desktopmenu" aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}><IconMenu2 size={18}/></button></header>
+    <main><header className="topbar"><button className="mobilemenu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><IconMenu2 size={18} /></button><div className="crumb"><span>{["Security Alerts","Traffic Analytics"].includes(section)?"Monitoring":["Settings","Audit log"].includes(section)?"Workspace":"Assessment"}</span><div className="crumb-path">{["Scan Results","Assessment Progress","Vulnerability Findings"].includes(section)&&<><button onClick={()=>setSection("Assessments")}>Assessments</button><IconChevronRight size={13}/></>}<b>{pageTitle}</b></div></div><button className="desktopmenu" aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}><IconMenu2 size={18}/></button></header>
       <div key={section} className="content wb-view-enter">
-        {!["Assessment Progress", "Scan Results", "Vulnerability Findings"].includes(section) && <div className="pagehead"><div><div className="eyebrow">{["Security Alerts","Traffic Analytics"].includes(section)?"MONITORING":section==="Settings"?"WORKSPACE":"ASSESSMENT"}</div><h1>{pageTitle}</h1><p>{section === "Security Alerts" ? "Review suspicious activity from connected server logs." : section === "Traffic Analytics" ? "Track recorded traffic, failed logins, and alert outcomes." : section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "Choose an assessment to review its findings, AI analysis, and reports." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Pentest activity" && section !== "AI Review" && section !== "Security Alerts" && section !== "Traffic Analytics" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
+        {!["Assessment Progress", "Scan Results", "Vulnerability Findings"].includes(section) && <div className="pagehead"><div><div className="eyebrow">{["Security Alerts","Traffic Analytics"].includes(section)?"MONITORING":["Settings","Audit log"].includes(section)?"WORKSPACE":"ASSESSMENT"}</div><h1>{pageTitle}</h1><p>{section === "Security Alerts" ? "Review suspicious activity from connected server logs." : section === "Traffic Analytics" ? "Track recorded traffic, failed logins, and alert outcomes." : section === "Settings" && settingsView === "AI provider" ? "Manage the Groq key used for AI finding reviews." : section === "AI Review" ? "Read AI explanations and check findings before confirming them." : section === "Dashboard" ? "See what needs attention." : section === "New Assessment" ? "Run the crawler, Nmap, OWASP ZAP, and SQL injection checks." : section === "Vulnerability Findings" ? "Review findings and evidence from live website assessments." : section === "Assessments" ? "Choose an assessment to review its findings, AI analysis, and reports." : section === "Audit log" ? "Review recorded sign-ins, scans, assessor decisions, and administrative changes." : section === "Pentest activity" ? "See who uploaded reports and which pentests are complete." : "Manage your website and AI settings."}</p></div>{section !== "New Assessment" && section !== "Audit log" && section !== "Pentest activity" && section !== "AI Review" && section !== "Security Alerts" && section !== "Traffic Analytics" && !(section === "Settings" && settingsView === "AI provider") && <Button variant="primary" className="page-action" onClick={section === "Settings" ? openRegisterForm : startNewAssessment}><IconPlus size={18} />{section === "Settings" ? "Add website" : "New assessment"}</Button>}</div>}
         {notice && <div className={`notice${noticeError ? " error" : ""}`} role={noticeError ? "alert" : "status"}><span>{notice}</span><button className="notice-close" aria-label="Dismiss message" onClick={() => { setNotice(""); setNoticeError(false); }}><IconX size={15} /></button></div>}
 
         {section === "Dashboard" && <>
@@ -1673,6 +1676,8 @@ export default function Home() {
           <p className="section-description">Your three latest runs. Open an assessment for findings, AI analysis, and exports.</p>
           {assessmentTable(visibleScans.slice(0,3), true)}
         </>}
+
+        {section === "Audit log" && <AuditLog />}
 
         {section === "Pentest activity" && <>
           <div className="stat-grid dashboard-stats activity-stats">
