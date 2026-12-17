@@ -2,7 +2,7 @@
 import { WorkbenchSelect } from "@/components/workbench-select";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, ChevronDown, Globe, LoaderCircle, Radar, ShieldCheck, SlidersHorizontal, X, Zap } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, FolderSearch, Globe, LoaderCircle, Radar, ShieldCheck, SlidersHorizontal, X, Zap } from "lucide-react";
 import { normalizeScanUrl, scanPresets, scanTools, toggleScanTool, type ScanSetup, type ScanType, type ToolId } from "@/lib/scan-config";
 import styles from "./new-assessment-dialog.module.css";
 
@@ -12,7 +12,7 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
 }) {
   const [url, setUrl] = useState(initial?.url ?? "");
   const [type, setType] = useState<ScanType>(initial?.type ?? "standard");
-  const [tools, setTools] = useState<ToolId[]>(initial?.tools ?? ["crawler", "nmap", "zap", "sqli"]);
+  const [tools, setTools] = useState<ToolId[]>(initial?.tools ?? scanPresets.find(preset => preset.id === (initial?.type ?? "standard"))!.tools);
   const [depth, setDepth] = useState(initial?.depth ?? 2);
   const [children, setChildren] = useState(initial?.children ?? 10);
   const [excluded, setExcluded] = useState("");
@@ -48,7 +48,8 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
     setTools(preset.tools); setDepth(preset.depth); setChildren(preset.children);
   }
   const active = tools.includes("sqli");
-  const icons = { crawler: Globe, nmap: Radar, zap: ShieldCheck, sqli: Zap };
+  const probing = tools.includes("dir_bruter");
+  const icons = { crawler: Globe, nmap: Radar, zap: ShieldCheck, sqli: Zap, dir_bruter: FolderSearch };
 
   return <div className={styles.overlay} onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
     <form ref={form} className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="new-scan-title" onSubmit={async event => {
@@ -83,10 +84,10 @@ export function NewAssessmentDialog({ initial, busy, error, onClose, onStart }: 
           <div className={styles.optionGrid}><label>Crawl depth<WorkbenchSelect value={depth} onValueChange={nextValue => { setDepth(Number(nextValue)); setType("custom"); }} disabled={busy}>{[1,2,3].map(value => <option key={value} value={value}>{value} link level{value > 1 ? "s" : ""}</option>)}</WorkbenchSelect></label><label>Child pages per node<input type="number" min={1} max={10} value={children} onChange={event => { setChildren(Number(event.target.value)); setType("custom"); }} required disabled={busy} /></label></div>
           <label>Pages to skip <span>Optional · one path or URL per line</span><textarea value={excluded} onChange={event => setExcluded(event.target.value)} rows={2} placeholder={"/logout\n/billing"} disabled={busy} /></label>
         </div></details>
-        <label className={styles.consent}><input type="checkbox" checked={authorized} onChange={event => setAuthorized(event.target.checked)} required disabled={busy} /><span>I own this website or have permission to run the selected checks.{active && <small>This includes active SQL injection tests.</small>}</span></label>
+        <label className={styles.consent}><input type="checkbox" checked={authorized} onChange={event => setAuthorized(event.target.checked)} required disabled={busy} /><span>I own this website or have permission to run the selected checks.{active && <small>This includes active SQL injection tests.</small>}{probing && <small>Directory discovery sends up to 40 requests to common paths.</small>}</span></label>
         {(formError || error) && <div className={styles.error} role="alert">{formError || error}</div>}
       </div>
-      <footer className={styles.footer}><span>{tools.length} tools · {active ? "Includes active tests" : "No active attack tests"}</span><div><button type="button" className={styles.cancel} onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className={styles.start} disabled={busy || !url.trim() || !authorized}>{busy ? <LoaderCircle size={17} className={styles.spinner} /> : <ArrowRight size={17} />}{busy ? "Starting scan…" : "Start scan"}</button></div></footer>
+      <footer className={styles.footer}><span>{tools.length} tools · {active || probing ? "Includes active checks" : "No active attack tests"}</span><div><button type="button" className={styles.cancel} onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className={styles.start} disabled={busy || !url.trim() || !authorized}>{busy ? <LoaderCircle size={17} className={styles.spinner} /> : <ArrowRight size={17} />}{busy ? "Starting scan…" : "Start scan"}</button></div></footer>
     </form>
   </div>;
 }

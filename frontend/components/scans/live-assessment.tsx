@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Globe, LoaderCircle, Radar, ShieldCheck, Square, Sparkles, Database } from "lucide-react";
+import { Check, Globe, LoaderCircle, Radar, ShieldCheck, Square, Sparkles, Database, FolderSearch } from "lucide-react";
 import styles from "./live-assessment.module.css";
 
 type Execution = {
@@ -15,6 +15,7 @@ const stages = [
   { id: "nmap", name: "Nmap port scan", description: "TCP connect scan of the host’s web ports", icon: Radar },
   { id: "zap", name: "OWASP ZAP", description: "Passive HTTP-response security checks", icon: ShieldCheck },
   { id: "sqli", name: "SQL injection", description: "Active tests using ZAP SQL rule 40018", icon: Database },
+  { id: "dir_bruter", name: "Dir Bruter", description: "Bounded common-path discovery; wildcard responses filtered", icon: FolderSearch },
   { id: "ai", name: "AI analysis", description: "One consolidated report after the scan tools", icon: Sparkles },
 ] as const;
 

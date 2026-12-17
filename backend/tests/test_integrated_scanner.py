@@ -129,7 +129,7 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/JSON/pscan/action/enableAllScanners/", paths)
 
     async def test_invalid_tool_combinations_are_rejected_before_scanner_contact(self):
-        for config in (main.ScanRequest(passive_scan=False, active_scan=True), main.ScanRequest(scan_type="quick", nmap_scan=True)):
+        for config in (main.ScanRequest(passive_scan=False, active_scan=True), main.ScanRequest(scan_type="quick", nmap_scan=True), main.ScanRequest(scan_type="quick", directory_scan=True)):
             with patch("app.scanner.zap_call", new_callable=AsyncMock) as zap:
                 with self.assertRaises(HTTPException) as error:
                     await main.start_passive_scan(self.target.id, config, self.request, BackgroundTasks(), self.db)
@@ -226,13 +226,31 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
         scan = self.db.get(Scan, result["scan_id"])
         self.assertEqual(scan.status, "complete", scan.raw_output)
         tools = scan.raw_output["tool_results"]
-        self.assertEqual(set(tools), {"crawler", "nmap", "zap", "sqli", "ai"})
+        self.assertEqual(set(tools), {"crawler", "nmap", "zap", "sqli", "dir_bruter", "ai"})
         self.assertTrue(all(tools[key]["status"] == "complete" for key in ("crawler", "nmap", "zap", "sqli")))
         self.assertEqual(tools["ai"]["status"], "unavailable")
         self.assertEqual(tools["sqli"]["findings"], 1)
         self.assertEqual(tools["nmap"]["findings"], 1)
         enabled = [params["ids"] for path,params in self.calls if path == "/JSON/ascan/action/enableScanners/"]
         self.assertEqual(enabled, ["40018"])
+
+    async def test_directory_discovery_is_saved_with_scoped_results_and_tool_counts(self):
+        alert = {"alert": "Path discovered: /app/admin/ [403]", "name": "Directory discovery",
+                 "url": self.target.url + "/admin/", "risk": "Informational", "pluginId": "dir-discovery"}
+        tasks = BackgroundTasks()
+        with patch("app.scanner.zap_call", side_effect=self.zap), patch("app.directory_scan.discover_directories", new=AsyncMock(return_value={"alerts": [alert], "requests": 34})):
+            result = await main.start_passive_scan(self.target.id, main.ScanRequest(directory_scan=True), self.request, tasks, self.db)
+            await tasks()
+        self.db.expire_all()
+        scan = self.db.get(Scan, result["scan_id"])
+        self.assertEqual(scan.status, "complete")
+        self.assertTrue(scan.configuration["directory_scan"])
+        self.assertEqual(scan.raw_output["tool_results"]["dir_bruter"]["findings"], 1)
+        self.assertIn(alert["url"], scan.raw_output["discovered_endpoints"])
+        findings = self.db.scalars(select(Finding).where(Finding.scan_id == scan.id)).all()
+        directory = next(row for row in findings if row.category == "Directory discovery")
+        self.assertEqual(directory.scanner_severity, "informational")
+        self.assertEqual(directory.verification, "needs_review")
 
     async def test_active_checks_require_additional_authorization(self):
         with self.assertRaises(HTTPException) as error:

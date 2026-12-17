@@ -68,7 +68,9 @@ async def crawl_and_analyze(target, configuration: dict, progress: Callable, sca
     active_finished = False
     extra_alerts: list[dict] = []
     network_ports: list[dict] = []
-    tools = {key: {"status": "pending", "findings": 0} for key in ("crawler", "nmap", "zap", "sqli")}
+    tools = {key: {"status": "pending", "findings": 0} for key in ("crawler", "nmap", "zap", "sqli", "dir_bruter")}
+    if not configuration.get("directory_scan"):
+        tools["dir_bruter"] = {"status": "skipped", "findings": 0, "detail": "Not selected for this assessment."}
     passive_enabled = configuration.get("passive_scan", True)
     if not passive_enabled:
         tools["zap"] = {"status": "skipped", "findings": 0, "detail": "Not selected for this assessment."}
@@ -138,6 +140,25 @@ async def crawl_and_analyze(target, configuration: dict, progress: Callable, sca
                     raise RuntimeError("The website crawler exceeded its three-minute limit.")
             crawl_finished = True
             tools["crawler"] = {"status": "complete", "findings": 0, "detail": f"{len(discovered)} URLs discovered"}
+            if configuration.get("directory_scan"):
+                from .directory_scan import discover_directories
+                tools["dir_bruter"]["status"] = "running"
+                def directory_progress(requests, findings):
+                    tools["dir_bruter"].update(findings=findings, detail=f"{requests} of at most 40 requests")
+                    progress("dir_bruter", 52, {"discovered_endpoints": discovered})
+                try:
+                    result = await discover_directories(target, directory_progress)
+                    extra_alerts.extend(result["alerts"])
+                    for alert in result["alerts"]:
+                        if alert["url"] not in discovered and len(discovered) < 250:
+                            discovered.append(alert["url"])
+                    tools["dir_bruter"] = {"status": "complete", "findings": len(result["alerts"]),
+                        "detail": f"{result['requests']} requests · wildcard responses filtered"}
+                    progress("dir_bruter", 54, {"discovered_endpoints": discovered})
+                except Exception:
+                    tools["dir_bruter"]["status"] = "failed"
+                    progress("dir_bruter", 52, {})
+                    raise
             if configuration.get("active_scan"):
                 # Use a dedicated policy with only the released SQL injection rule.
                 # Other active rules are never enabled by this assessment.

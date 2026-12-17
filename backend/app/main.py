@@ -660,6 +660,7 @@ class ScanRequest(BaseModel):
     active_scan: bool = False
     active_scan_authorized: bool = False
     nmap_scan: bool = False
+    directory_scan: bool = False
     passive_scan: bool = True
     scan_type: str = Field(default="custom", pattern="^(quick|standard|custom)$")
 
@@ -1156,7 +1157,7 @@ async def start_passive_scan(target_id: str, config: ScanRequest, request: Reque
     identity = request_identity(request)
     if config.active_scan and not config.passive_scan:
         raise HTTPException(400, "SQL injection checks require the OWASP ZAP stage.")
-    if config.scan_type == "quick" and (config.active_scan or config.nmap_scan or not config.passive_scan):
+    if config.scan_type == "quick" and (config.active_scan or config.nmap_scan or config.directory_scan or not config.passive_scan):
         raise HTTPException(400, "Quick scans include only the crawler and passive ZAP checks.")
     if config.active_scan and (not config.active_scan_authorized or os.getenv("ENABLE_ACTIVE_SCANS", "false").lower() != "true"):
         raise HTTPException(400, "SQL injection checks require explicit active-testing permission and ENABLE_ACTIVE_SCANS=true on the backend.")
@@ -1192,12 +1193,12 @@ async def start_passive_scan(target_id: str, config: ScanRequest, request: Reque
         scan = Scan(
             id=str(uuid.uuid4()), target_id=target.id, source="OWASP ZAP API scan", status="running",
             configuration={"source": "workbench_zap_api", "active_scan": config.active_scan, "nmap_scan": config.nmap_scan,
-                           "passive_scan": config.passive_scan, "scan_type": config.scan_type,
+                           "passive_scan": config.passive_scan, "directory_scan": config.directory_scan, "scan_type": config.scan_type,
                            "max_depth": config.max_depth, "max_children": config.max_children,
                            "mode": "recon_passive_active" if config.active_scan else "bounded_spider_and_passive_checks"},
             raw_output={"stage": "queued", "progress": 0, "discovered_endpoints": [], "tool_results": {
                 key: {"status": "pending" if enabled else "skipped", "findings": 0}
-                for key, enabled in {"crawler": True, "nmap": config.nmap_scan, "zap": config.passive_scan, "sqli": config.active_scan, "ai": True}.items()
+                for key, enabled in {"crawler": True, "nmap": config.nmap_scan, "zap": config.passive_scan, "sqli": config.active_scan, "dir_bruter": config.directory_scan, "ai": True}.items()
             }},
             uploaded_by_email=identity["email"], uploaded_by_surname=identity["surname"],
         )

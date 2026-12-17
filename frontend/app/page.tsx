@@ -872,7 +872,7 @@ export default function Home() {
       const response = await apiFetch(`${API}/targets/${saved.id}/scans`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ max_depth: setup.depth, max_children: setup.children, scan_type: setup.type,
-          nmap_scan: setup.tools.includes("nmap"), passive_scan: setup.tools.includes("zap"),
+          directory_scan: setup.tools.includes("dir_bruter"), nmap_scan: setup.tools.includes("nmap"), passive_scan: setup.tools.includes("zap"),
           active_scan: setup.tools.includes("sqli"), active_scan_authorized: setup.tools.includes("sqli") }),
       });
       const result = await readApiJson(response);
@@ -1585,6 +1585,7 @@ export default function Home() {
     if (config.nmap_scan) tools.push("nmap");
     if (config.passive_scan !== false) tools.push("zap");
     if (config.active_scan) tools.push("sqli");
+    if (config.directory_scan) tools.push("dir_bruter");
     setRescanSetup({ url: targetFor(scan)?.url ?? "", type: "custom", tools,
       depth: Number(config.max_depth ?? 2), children: Number(config.max_children ?? 10) });
     setNotice(""); setNoticeError(false); setFormMode("assessment"); setShowForm(true);

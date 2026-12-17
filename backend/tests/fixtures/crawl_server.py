@@ -11,6 +11,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlsplit(self.path)
+        if parsed.path in {"/admin/", "/health"}:
+            self.send_response(403 if parsed.path == "/admin/" else 200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"Administrator access required" if parsed.path == "/admin/" else b"Fixture healthy")
+            return
         if parsed.path != "/search":
             return super().do_GET()
         value = parse_qs(parsed.query).get("id", ["1"])[0]

@@ -5,7 +5,7 @@ import { DropdownMenu } from "radix-ui";
 import { WorkbenchSelect } from "@/components/workbench-select";
 
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { ArrowLeft, ArrowRight, Download, GitCompareArrows, RotateCw, ShieldCheck, Trash2, Sparkles, Globe, Radar, Database, ListChecks, CircleAlert, TriangleAlert, Info, ShieldAlert, OctagonAlert, Ellipsis, ChevronDown } from "lucide-react";
+import { ArrowLeft, ArrowRight, Download, GitCompareArrows, RotateCw, ShieldCheck, Trash2, Sparkles, Globe, Radar, Database, ListChecks, CircleAlert, TriangleAlert, Info, ShieldAlert, OctagonAlert, Ellipsis, ChevronDown, FolderSearch } from "lucide-react";
 import { severityOrder } from "@/lib/assessment-stats";
 import { scanResults, type ResultFinding, type ResultScan } from "@/lib/scan-results";
 import { AiSource } from "./ai-source";
@@ -13,7 +13,7 @@ import { InlineGuidance } from "./inline-guidance";
 import { OwaspCards } from "./owasp-cards";
 import styles from "./scan-results.module.css";
 
-const tools = [{ id:"crawler", name:"Website crawler",icon:Globe }, { id:"nmap", name:"Nmap",icon:Radar }, { id:"zap", name:"OWASP ZAP",icon:ShieldCheck }, { id:"sqli", name:"SQL injection",icon:Database }, { id:"ai", name:"AI analysis",icon:Sparkles }];
+const tools = [{ id:"crawler", name:"Website crawler",icon:Globe }, { id:"nmap", name:"Nmap",icon:Radar }, { id:"zap", name:"OWASP ZAP",icon:ShieldCheck }, { id:"sqli", name:"SQL injection",icon:Database }, { id:"dir_bruter", name:"Dir Bruter",icon:FolderSearch }, { id:"ai", name:"AI analysis",icon:Sparkles }];
 const severityIcons = {critical:OctagonAlert, high:TriangleAlert, medium:CircleAlert, low:ShieldAlert, informational:Info, unknown:CircleAlert};
 const label = (value: string) => value === "informational" ? "Info" : value.charAt(0).toUpperCase() + value.slice(1);
 

@@ -75,6 +75,12 @@ Never expose ZAP's API port or paste real API keys into the README. `.env.exampl
 - Use **Findings → Review** for evidence and human decisions. Open a saved assessment for PDF/HTML exports.
 - Gym monitoring remains waiting until real server logs are connected; scanning does not reveal its visitors.
 
+### Directory discovery (Dir Bruter)
+
+Standard scans include Dir Bruter; select it individually in Custom. It makes at most 40 sequential GET requests across up to three approved scope paths, with a short pause between requests and a 45-second stage limit. It uses a bundled common-path list, so no extra installation, API key or downloaded wordlist is needed. Quick scans leave it off.
+
+Excluded paths remain excluded, redirects are not followed, and two random missing paths per scope path help filter wildcard and soft-404 responses. Discoveries appear in the pipeline, findings, automatic AI analysis and printable reports. Response bodies are not saved. A path returning 200, a redirect, 401 or 403 is an **informational observation**, not proof of a vulnerability; an assessor must verify exposure before raising its severity. A failed or interrupted discovery stage is marked incomplete.
+
 ## Everyday commands
 
 Run these from the same project folder:
@@ -189,7 +195,7 @@ If host Python 3.12 is installed, `python scripts/setup_local.py --demo` is an e
 
 1. Sign in. Open **Settings → Website** and review the saved target, permitted paths and exclusions.
 2. Choose **New assessment**, enter `https://contnental-gym.vercel.app/`, and select **Quick**, **Standard** or **Custom**.
-3. Confirm permission and start. Quick uses crawling and passive ZAP checks; Standard selects all four tools; Custom allows individual checks. Optional depth, child-page and excluded-path controls bound crawling.
+3. Confirm permission and start. Quick uses crawling and passive ZAP checks; Standard selects all five tools; Custom allows individual checks. Optional depth, child-page and excluded-path controls bound crawling.
 4. Watch the saved tool states. Failed or skipped does not mean clean.
 5. After scanning, AI automatically prepares a consolidated report and confidence estimates if Groq is available. These stay attached to the assessment.
 6. Use **Findings → Review** to inspect evidence, write notes, and choose **Confirm** or **False positive**. AI does not make the decision.
