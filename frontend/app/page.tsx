@@ -448,6 +448,25 @@ export default function Home() {
   const [processingPhase, setProcessingPhase] = useState<"upload" | "analysis" | "complete">("upload");
   const [processingDataReady, setProcessingDataReady] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState("");
+  useEffect(() => {
+    if (!mobileNav) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    sidebarRef.current?.querySelector<HTMLElement>(".nav[aria-current=page]")?.focus();
+    function keys(event: KeyboardEvent) {
+      if (event.key === "Escape") { setMobileNav(false); return; }
+      if (event.key !== "Tab") return;
+      const nodes = Array.from(sidebarRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled),a[href]") ?? []).filter(node => node.getClientRects().length);
+      const first=nodes[0],last=nodes.at(-1);
+      if (event.shiftKey && document.activeElement===first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement===last) { event.preventDefault(); first?.focus(); }
+    }
+    document.addEventListener("keydown",keys);
+    return () => { document.body.style.overflow=previous; document.removeEventListener("keydown",keys); document.querySelector<HTMLElement>(".mobilemenu")?.focus(); };
+  },[mobileNav]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -614,6 +633,7 @@ export default function Home() {
   }, []);
 
   async function signOut() {
+    workspaceVersion.current++; setWorkspaceLoaded(false); setMobileNav(false);
     try { await fetch(`${API}/auth/logout`, { method: "POST", credentials: "same-origin" }); } catch { /* Clear the local view even if the server is unavailable. */ }
     setActivities([]); setUserSurname("");
     setAuthenticated(false);
@@ -679,6 +699,7 @@ export default function Home() {
       setRegistered(state.targets[0] ?? null);
       setFindings(state.findings);
       setScans(state.scans);
+      setWorkspaceLoaded(true); setWorkspaceLoadError("");
       return;
     }
     const snapshotResponse = await apiFetch(`${API}/workspace`, { cache: "no-store" });
@@ -697,6 +718,7 @@ export default function Home() {
       setScans(snapshot.scans ?? []);
       setFindings(snapshot.findings ?? []);
       setActivities(snapshot.activities ?? []);
+      setWorkspaceLoaded(true); setWorkspaceLoadError("");
       return;
     }
     const [targetResponse, scanResponse, findingResponse, activityResponse] = await Promise.all([
@@ -718,6 +740,7 @@ export default function Home() {
     setScans(scanRows as Scan[]);
     setFindings(findingRows as Finding[]);
     setActivities(activityRows as ActivityEvent[]);
+    setWorkspaceLoaded(true); setWorkspaceLoadError("");
   }
 
   async function refreshActivity() {
@@ -765,10 +788,11 @@ export default function Home() {
   }, [authenticated]);
 
   useEffect(() => {
-    if (!authenticated) return;
+    if (!authenticated) { workspaceVersion.current++; setWorkspaceLoaded(false); return; }
     void loadWorkspace().catch(() => {
       setNoticeError(true);
       setNotice("Could not load assessments from the API. Refresh to try again.");
+      setWorkspaceLoadError("Could not load saved assessments. Your data has not been cleared.");
     });
   }, [authenticated]);
 
@@ -1633,7 +1657,7 @@ export default function Home() {
     return <FindingDetail
       finding={findingDetailModel(item)}
       lifecycleActions={findingActionsMenu(item)}
-      reportExport={<ReportExport scanId={item.scan_id}/> }
+      reportExport={(saving) => <ReportExport scanId={item.scan_id} disabled={saving}/> }
       onDecide={async (decision: FindingDecision, note: string) => {
         const verification = decision === 'confirmed' ? 'confirmed' : decision === 'false_positive' ? 'rejected' : 'needs_review';
         const comment = decision === 'accepted_risk'
@@ -1662,7 +1686,7 @@ export default function Home() {
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || "Sign-in failed.");
         setLoginPassword(""); setShowLoginPassword(false); setUserSurname(result.surname); setUserEmail(result.email); setAuthenticated(true);
-      } catch (error) { setLoginError(error instanceof Error ? error.message : "Could not reach the local sign-in service."); }
+      } catch (error) { setLoginError(error instanceof TypeError ? "The sign-in service is temporarily unavailable. Please try again." : error instanceof Error ? error.message : "Could not reach the local sign-in service."); }
       finally { setLoginBusy(false); }
     }}>
       <div className="signin-brand"><Logo className="signin-logo" title="Pentest Workbench" /><div><b>PENTEST WORKBENCH</b><span>WEB SECURITY ASSESSMENT</span></div></div>
@@ -1678,9 +1702,11 @@ export default function Home() {
     </form>
   </main>;
 
+  if (!workspaceLoaded) return <main className="signin-page"><section className="signin-main" role="status"><Logo className="signin-logo" title="Pentest Workbench"/><h1 className="signin-title">{workspaceLoadError ? "Workspace unavailable" : "Loading saved assessments"}</h1><p>{workspaceLoadError || "Retrieving your assessments and latest review decisions…"}</p>{workspaceLoadError ? <button className="primary" onClick={() => { setWorkspaceLoadError(""); void loadWorkspace().catch(() => setWorkspaceLoadError("Could not load saved assessments. Please try again.")); }}>Retry</button> : <div className="signin-loader" aria-hidden="true"/>}</section></main>;
+
   return <div className={`shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
     {mobileNav && <button className="nav-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
-    <aside className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
+    <aside ref={sidebarRef} className={`sidebar ${mobileNav ? "mobile-open" : ""}`}>
       <div className="brand"><Logo className="brandmark" title="Pentest Workbench" /><div><b>PENTEST WORKBENCH</b><small>WEB SECURITY ASSESSMENT</small></div><button className="mobileclose" aria-label="Close navigation" onClick={() => setMobileNav(false)}><IconX size={18} /></button></div>
       <nav aria-label="Workspace navigation">{nav.map((item) => <div className="nav-item" key={item.label}>{item.group && <div className="workspace-label">{item.group}</div>}<button aria-label={item.name ?? item.label} title={item.name ?? item.label} onClick={() => { if (item.label === "Settings") setSettingsView("Target & scope"); if (item.label === "Vulnerability Findings") { setFindingScanFilter(value=>value||scans[0]?.id||""); setSelectedFindingId(""); } setSection(item.label); setMobileNav(false); window.scrollTo({top:0}); }} aria-current={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress", "AI Review"].includes(section) && item.label === "Assessments") ? "page" : undefined} className={section === item.label || (["New Assessment", "Scan Results", "Assessment Progress", "AI Review"].includes(section) && item.label === "Assessments") ? "nav active" : "nav"}><item.icon size={18} strokeWidth={1.7} /><span>{item.name ?? item.label}</span>{item.label === "Vulnerability Findings" && <em>{findingsToReview}</em>}</button></div>)}</nav>
       <div className="sidebar-appearance"><ThemeToggle/></div>

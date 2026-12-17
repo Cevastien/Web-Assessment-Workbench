@@ -1,4 +1,5 @@
 """AI evidence-support estimates, independent of severity and assessor decisions."""
+import asyncio
 import json
 import os
 from datetime import datetime, timezone
@@ -52,9 +53,18 @@ async def estimate_confidence(findings, sanitize, progress=None):
                 batch=profiles[offset:offset+BATCH_SIZE]
                 schema={"type":"object","properties":{"assessments":{"type":"object","properties":{p["profile_id"]:{"type":"object","properties":{"percent":{"type":"integer","minimum":0,"maximum":100},"reason":{"type":"string"}},"required":["percent","reason"],"additionalProperties":False} for p in batch},"required":[p["profile_id"] for p in batch],"additionalProperties":False}},"required":["assessments"],"additionalProperties":False}
                 format={"type":"json_schema","json_schema":{"name":"finding_confidence","strict":True,"schema":schema}} if model.startswith("openai/gpt-oss-") else {"type":"json_object"}
-                response=await client.post("https://api.groq.com/openai/v1/chat/completions",headers={"Authorization":"Bearer "+key},json={"model":model,"temperature":0.2,"max_completion_tokens":4000,"response_format":format,
-                    "messages":[{"role":"system","content":system},{"role":"user","content":json.dumps([{ "profile_id":p["profile_id"],**p["evidence"]} for p in batch])}],**({"reasoning_effort":"low"} if model.startswith("openai/gpt-oss-") else {})})
-                if not response.is_success: raise ValueError("Provider unavailable")
+                for attempt in range(2):
+                    response=await client.post("https://api.groq.com/openai/v1/chat/completions",headers={"Authorization":"Bearer "+key},json={"model":model,"temperature":0.2,"max_completion_tokens":4000,"response_format":format,
+                        "messages":[{"role":"system","content":system},{"role":"user","content":json.dumps([{ "profile_id":p["profile_id"],**p["evidence"]} for p in batch])}],**({"reasoning_effort":"low"} if model.startswith("openai/gpt-oss-") else {})})
+                    if response.status_code in {429,500,502,503,504} and attempt == 0:
+                        retry_after=response.headers.get("retry-after", "2")
+                        delay=min(60,max(1,float(retry_after))) if retry_after.replace(".","",1).isdigit() else 2
+                        await asyncio.sleep(delay)
+                        continue
+                    break
+                if not response.is_success:
+                    result["failure_code"] = "provider_rate_limit" if response.status_code == 429 else "provider_http_" + str(response.status_code)
+                    raise ValueError("Provider unavailable")
                 choice=response.json()["choices"][0]
                 if choice.get("finish_reason")=="length":raise ValueError("Incomplete response")
                 items=json.loads(choice["message"]["content"])["assessments"]
@@ -64,6 +74,9 @@ async def estimate_confidence(findings, sanitize, progress=None):
                     estimate={**validated[profile["profile_id"]],"profile_id":profile["profile_id"],"shared_observations":len(profile["finding_ids"])}
                     for finding_id in profile["finding_ids"]:result["estimates"][finding_id]=estimate
                 result["coverage"]["assessed_findings"]=len(result["estimates"])
-    except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):
+    except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError) as error:
+        result.setdefault("failure_code", "provider_connection" if isinstance(error,httpx.HTTPError) else "invalid_provider_response")
         result.update(status="partial" if result["estimates"] else "failed",detail="AI confidence was not available for every finding. Unassessed findings have no percentage; saved scanner evidence is unchanged.")
+    if result.get("failure_code") == "provider_rate_limit":
+        result["detail"] = "Groq rate limit reached after an automatic retry. Available estimates and scanner evidence are saved; missing confidence percentages remain unavailable."
     return sanitize(result)

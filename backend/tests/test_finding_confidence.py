@@ -33,8 +33,8 @@ class FindingConfidenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"],"failed");self.assertEqual(result["estimates"],{})
     async def test_partial_provider_failure_preserves_only_completed_estimates(self):
         client=AsyncMock();client.__aenter__.return_value=client
-        client.post.side_effect=[response({"c1":{"percent":0,"reason":"Evidence does not establish this issue."}}),httpx.Response(429)]
-        with patch.dict(os.environ,{"GROQ_API_KEY":"test-key","AI_PROVIDER":"groq"}),patch("app.finding_confidence.httpx.AsyncClient",return_value=client),patch("app.finding_confidence.BATCH_SIZE",1):
+        client.post.side_effect=[response({"c1":{"percent":0,"reason":"Evidence does not establish this issue."}}),httpx.Response(429),httpx.Response(429)]
+        with patch.dict(os.environ,{"GROQ_API_KEY":"test-key","AI_PROVIDER":"groq"}),patch("app.finding_confidence.httpx.AsyncClient",return_value=client),patch("app.finding_confidence.BATCH_SIZE",1),patch("app.finding_confidence.asyncio.sleep",new_callable=AsyncMock):
             result=await estimate_confidence([row("a"),row("b","https://example.test/app.js")],main.sanitize_json)
         self.assertEqual(result["status"],"partial");self.assertEqual(set(result["estimates"]),{"a"});self.assertEqual(result["estimates"]["a"]["percent"],0)
     async def test_missing_key_has_no_fake_scores_or_network_calls(self):
@@ -70,3 +70,13 @@ class FindingConfidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["ai_report"]["summary"],cached["summary"])
         self.assertTrue(output["ai_report"]["code_upgrade_failed"])
         self.assertEqual(output["ai_confidence"],confidence)
+
+    async def test_rate_limit_retries_once_without_fabricating_confidence(self):
+        client=AsyncMock();client.__aenter__.return_value=client
+        client.post.side_effect=[httpx.Response(429,headers={"retry-after":"999"}),response({"c1":{"percent":61,"reason":"Limited supplied evidence supports the observation."}})]
+        with patch.dict(os.environ,{"GROQ_API_KEY":"test-key","AI_PROVIDER":"groq"}),patch("app.finding_confidence.httpx.AsyncClient",return_value=client),patch("app.finding_confidence.asyncio.sleep",new_callable=AsyncMock) as sleep:
+            result=await estimate_confidence([row("a")],main.sanitize_json)
+        self.assertEqual(result["status"],"complete")
+        self.assertEqual(client.post.await_count,2)
+        sleep.assert_awaited_once_with(60)
+        self.assertEqual(result["estimates"]["a"]["percent"],61)

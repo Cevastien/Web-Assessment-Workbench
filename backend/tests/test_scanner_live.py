@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import main
+from app.scan_ai import analyze_scan
 from app.database import Base
 from app.models import Finding, Scan, Target
 
@@ -25,6 +26,8 @@ class LiveScannerTests(unittest.IsolatedAsyncioTestCase):
         Base.metadata.create_all(engine)
         sessions = sessionmaker(bind=engine, expire_on_commit=False)
         scan_id = str(uuid.uuid4())
+        live_ai = os.getenv("LIVE_AI_INTEGRATION") == "true"
+        ai_call = AsyncMock(wraps=analyze_scan) if live_ai else AsyncMock(return_value={"status":"unavailable", "detail":"Scanner-only integration test"})
         try:
             with sessions() as db:
                 target = Target(id=str(uuid.uuid4()), name="Local fixture", url="http://juice-shop:3000/",
@@ -34,9 +37,10 @@ class LiveScannerTests(unittest.IsolatedAsyncioTestCase):
                 db.add(Scan(id=scan_id, target_id=target.id, source="OWASP ZAP API scan", status="running",
                             configuration={"max_depth": 2, "max_children": 10,
                                            "nmap_scan": os.getenv("FOUR_TOOL_INTEGRATION") == "true",
-                                           "active_scan": os.getenv("FOUR_TOOL_INTEGRATION") == "true"}, raw_output={}))
+                                           "active_scan": os.getenv("FOUR_TOOL_INTEGRATION") == "true",
+                                           "directory_scan": os.getenv("FIVE_TOOL_INTEGRATION") == "true"}, raw_output={}))
                 db.commit()
-            with patch("app.main.SessionLocal", sessions), patch("app.scan_ai.analyze_scan", new=AsyncMock(return_value={"status": "unavailable", "detail": "Scanner-only integration test"})), patch.dict(os.environ, {
+            with patch("app.main.SessionLocal", sessions), patch("app.scan_ai.analyze_scan", new=ai_call), patch.dict(os.environ, {
                 "ZAP_BASE_URL": os.environ["ZAP_INTEGRATION_URL"], "ENABLE_TRAINING_LAB": "true", "ZAP_API_HOST_HEADER": "zap",
             }):
                 await main.run_passive_zap_scan(scan_id)
@@ -54,11 +58,17 @@ class LiveScannerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(any(item.scanner_observation.get("pluginId") for item in findings))
                 if os.getenv("FOUR_TOOL_INTEGRATION") == "true":
                     tools = scan.raw_output["tool_results"]
-                    self.assertEqual(len(tools), 5)
+                    self.assertEqual(len(tools), 6)
                     self.assertTrue(all(tools[key]["status"] == "complete" for key in ("crawler", "nmap", "zap", "sqli")), tools)
                     self.assertGreater(tools["nmap"]["findings"], 0)
                     self.assertGreater(tools["sqli"]["findings"], 0)
-                    print("Real four-tool validation:", {name: {"status": value["status"], "findings": value["findings"]} for name,value in tools.items()})
+                    if os.getenv("FIVE_TOOL_INTEGRATION") == "true":
+                        self.assertEqual(tools["dir_bruter"]["status"], "complete", tools)
+                        self.assertGreater(tools["dir_bruter"]["findings"], 0)
+                    print("Real scanner validation:", {name: {"status": value["status"], "findings": value["findings"]} for name,value in tools.items()})
+                if live_ai:
+                    self.assertEqual(scan.raw_output["ai_report"]["status"], "complete", scan.raw_output["ai_report"])
+                    print("Real AI validation:", scan.raw_output["ai_report"]["status"], {k:v for k,v in scan.raw_output.get("ai_confidence",{}).items() if k in {"status","failure_code","detail","coverage"}})
                 print(f"Real ZAP validation: {len(endpoints)} URLs, {len(findings)} recorded observations")
         finally:
             engine.dispose()

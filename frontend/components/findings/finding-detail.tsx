@@ -95,7 +95,7 @@ export function FindingDetail({
   sectionLoading?: string;
   sectionError?: string;
   lifecycleActions?: React.ReactNode;
-  reportExport?: React.ReactNode;
+  reportExport?: (saving:boolean) => React.ReactNode;
   onDecide?: (decision: Decision, note: string) => Promise<boolean> | void;
   onBack?: () => void;
   onScanAnalysis?: () => void;
@@ -257,7 +257,7 @@ export function FindingDetail({
           <button type="button" className="primary" disabled={saving} onClick={() => void saveDecision("confirmed")}><Check size={16} />{saving?"Saving…":"Confirm"}</button>
           <button type="button" className="secondary" disabled={saving} onClick={() => void saveDecision("false_positive")}>False positive</button>
         </div>
-        {reportExport && <div>{reportExport}<small className="review-report-note">Exports the latest saved decisions for this assessment.</small></div>}
+        {reportExport && <div>{reportExport(saving)}<small className="review-report-note">Exports the latest saved decisions for this assessment.</small></div>}
         {lifecycleActions && <div className="finding-lifecycle-actions">Follow-up actions {lifecycleActions}</div>}
         {decisionError&&<p role="alert">{decisionError}</p>}
       </aside>}
