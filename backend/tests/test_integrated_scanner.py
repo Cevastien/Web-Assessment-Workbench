@@ -128,8 +128,23 @@ class IntegratedScannerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/JSON/pscan/action/disableAllScanners/", paths)
         self.assertNotIn("/JSON/pscan/action/enableAllScanners/", paths)
 
+    async def test_quick_runs_nmap_and_passive_zap_without_active_tools(self):
+        tasks = BackgroundTasks()
+        config = main.ScanRequest(scan_type="quick", nmap_scan=True)
+        with patch("shutil.which", return_value="nmap"), patch("app.network_scan.scan_web_ports", new=AsyncMock(return_value={"ports": [], "ports_requested": [80,443], "alerts": []})), patch("app.scanner.zap_call", side_effect=self.zap):
+            result = await main.start_passive_scan(self.target.id, config, self.request, tasks, self.db)
+            await tasks()
+        self.db.expire_all()
+        scan = self.db.get(Scan, result["scan_id"])
+        self.assertEqual(scan.status, "complete", scan.raw_output)
+        tools = scan.raw_output["tool_results"]
+        self.assertTrue(all(tools[key]["status"] == "complete" for key in ("crawler", "nmap", "zap")))
+        self.assertEqual(tools["sqli"]["status"], "skipped")
+        self.assertEqual(tools["dir_bruter"]["status"], "skipped")
+        self.assertNotIn("/JSON/ascan/action/scan/", [path for path, _ in self.calls])
+
     async def test_invalid_tool_combinations_are_rejected_before_scanner_contact(self):
-        for config in (main.ScanRequest(passive_scan=False, active_scan=True), main.ScanRequest(scan_type="quick", nmap_scan=True), main.ScanRequest(scan_type="quick", directory_scan=True)):
+        for config in (main.ScanRequest(passive_scan=False, active_scan=True), main.ScanRequest(scan_type="quick", nmap_scan=False), main.ScanRequest(scan_type="quick", directory_scan=True)):
             with patch("app.scanner.zap_call", new_callable=AsyncMock) as zap:
                 with self.assertRaises(HTTPException) as error:
                     await main.start_passive_scan(self.target.id, config, self.request, BackgroundTasks(), self.db)

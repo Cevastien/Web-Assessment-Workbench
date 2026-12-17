@@ -1163,8 +1163,8 @@ async def start_passive_scan(target_id: str, config: ScanRequest, request: Reque
     identity = request_identity(request)
     if config.active_scan and not config.passive_scan:
         raise HTTPException(400, "SQL injection checks require the OWASP ZAP stage.")
-    if config.scan_type == "quick" and (config.active_scan or config.nmap_scan or config.directory_scan or not config.passive_scan):
-        raise HTTPException(400, "Quick scans include only the crawler and passive ZAP checks.")
+    if config.scan_type == "quick" and (config.active_scan or config.directory_scan or not config.passive_scan or not config.nmap_scan):
+        raise HTTPException(400, "Quick scans require the crawler, Nmap, and passive ZAP checks; SQL injection and directory discovery are available in Standard or Custom.")
     if config.active_scan and (not config.active_scan_authorized or os.getenv("ENABLE_ACTIVE_SCANS", "false").lower() != "true"):
         raise HTTPException(400, "SQL injection checks require explicit active-testing permission and ENABLE_ACTIVE_SCANS=true on the backend.")
     if config.nmap_scan:

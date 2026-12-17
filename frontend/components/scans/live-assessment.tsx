@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Globe, LoaderCircle, Radar, ShieldCheck, Square, Sparkles, Database, FolderSearch } from "lucide-react";
+import { selectedPipelineStages } from "@/lib/scan-config";
 import styles from "./live-assessment.module.css";
 
 type Execution = {
@@ -84,8 +85,9 @@ export function LiveAssessment({ scanId, targetName, onReview, onBack, onComplet
   const complete = status === "complete";
   const interrupted = status === "failed" || status === "cancelled";
   const percent = execution?.progress ?? 0;
-  const completedTools = Object.values(execution?.tool_results ?? {}).filter(tool => tool.status === "complete").length;
-  const selectedTools = Object.values(execution?.tool_results ?? {}).filter(tool => tool.status !== "skipped").length;
+  const visibleStages = selectedPipelineStages(stages, execution?.tool_results);
+  const completedTools = visibleStages.filter(stage => execution?.tool_results?.[stage.id]?.status === "complete").length;
+  const selectedTools = execution ? visibleStages.length : 0;
   const urls = execution?.discovered_endpoints ?? [];
   return <section className={`panel ${styles.root}`} aria-live="polite">
     <div className={styles.header}>
@@ -96,7 +98,7 @@ export function LiveAssessment({ scanId, targetName, onReview, onBack, onComplet
     <progress className={styles.progress} value={percent} max={100} aria-label="Assessment progress" />
     <p>{selectedTools ? `${completedTools} / ${selectedTools} pipeline stages completed` : "Loading tool status…"}</p>
     <div className={styles.pipeline}>
-      {stages.map(stage => {
+      {visibleStages.map(stage => {
         const tool = execution?.tool_results?.[stage.id];
         const done = tool?.status === "complete";
         const active = status === "running" && tool?.status === "running";
