@@ -39,7 +39,7 @@ class AssessmentPdfTests(unittest.TestCase):
                    "severity_counts": {"critical": 1, "unknown": 2}, "solved": 1, "high_risk": 1,
                    "ai_reviewed": 1, "assessment_status": "Needs Review", "generated_at": "2026-11-02T13:15:16+02:00"}
         pdf = self.render(findings, summary, {"name": "Example <img src='missing'>", "in_scope": None})
-        for text in ("Needs Review", "Critical", "Low", "Solved", "Retest passed", "Recheck completed",
+        for text in ("Needs Review", "Critical", "Low", "Verified fix", "Retest passed", "Recheck completed",
                      "Awaiting feedback", "To review", "False positive", "Reviewed manually", "Updated assessor note",
                      "Latest suggestion", "Compare values.", "A & B", "img src='missing'", "Imported sample report.",
                      "02 Nov 2026, 11:15:16 UTC"):
