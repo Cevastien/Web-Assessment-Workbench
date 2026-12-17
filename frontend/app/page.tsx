@@ -78,8 +78,6 @@ const nav = [
   { group: "Assessment", label: "Dashboard", name: "Overview", icon: IconLayoutDashboard },
   { label: "Assessments", name: "Assessments", icon: IconListDetails },
   { label: "Vulnerability Findings", name: "Findings", icon: IconAlertTriangle },
-  { group: "Monitoring", label: "Security Alerts", name: "Alerts", icon: IconAlertTriangle },
-  { label: "Traffic Analytics", name: "Alert analytics", icon: IconActivity },
   { group: "Workspace", label: "Settings", name: "Settings", icon: IconSettings },
 ];
 
