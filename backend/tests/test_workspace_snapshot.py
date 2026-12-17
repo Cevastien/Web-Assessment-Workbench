@@ -129,3 +129,15 @@ class WorkspaceSnapshotTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as missing:
                 assessment_report_pdf("report", db)
             self.assertEqual(missing.exception.status_code, 404)
+
+    def test_reconfirming_requires_new_retest(self):
+        self.add_finding()
+        with self.sessions() as db:
+            verify_finding("row", VerificationRequest(verification="confirmed"), self.request, db)
+            update_finding_lifecycle("row", FindingLifecycleRequest(action="fix_implemented"), self.request, db)
+            update_finding_lifecycle("row", FindingLifecycleRequest(action="retested", passed=True), self.request, db)
+            verify_finding("row", VerificationRequest(verification="needs_review"), self.request, db)
+            verify_finding("row", VerificationRequest(verification="confirmed"), self.request, db)
+        summary, rows, _ = self.assert_synced()
+        self.assertEqual(summary["validated_count"], 1)
+        self.assertEqual(summary["solved"], 0)

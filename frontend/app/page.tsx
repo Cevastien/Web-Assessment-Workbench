@@ -1,4 +1,5 @@
 "use client";
+import { DropdownMenu } from "radix-ui";
 import { ConfidenceLabel } from "@/components/findings/confidence-label";
 import { scannerConfidence, findingAiConfidence } from "@/lib/finding-confidence";
 import { MetricCard } from "@/components/metric-card";
@@ -487,7 +488,7 @@ export default function Home() {
   const [shortcutModifier, setShortcutModifier] = useState("Ctrl");
   const [assessmentFilter, setAssessmentFilter] = useState("All");
   const [uploaderFilter, setUploaderFilter] = useState("all");
-  const [issueUploaderFilter, setIssueUploaderFilter] = useState("mine");
+  const [issueUploaderFilter, setIssueUploaderFilter] = useState("all");
   const assessmentSearchRef = useRef<HTMLInputElement>(null);
   const reportSearchRef = useRef<HTMLInputElement>(null);
   const findingSearchRef = useRef<HTMLInputElement>(null);
@@ -668,7 +669,9 @@ export default function Home() {
     } finally { setGithubBusy(false); }
   }
 
+  const workspaceVersion = useRef(0);
   async function loadWorkspace() {
+    const version = ++workspaceVersion.current;
     if (DEMO_MODE) {
       const state = loadDemoState();
       setTargets(state.targets);
@@ -686,6 +689,7 @@ export default function Home() {
         findings?: Finding[];
         activities?: ActivityEvent[];
       };
+      if (version !== workspaceVersion.current) return;
       const targetRows = snapshot.targets ?? [];
       setTargets(targetRows);
       setRegistered((current) => current ? targetRows.find((row) => row.id === current.id) ?? current : targetRows[0] ?? null);
@@ -705,6 +709,7 @@ export default function Home() {
       readApiJson(targetResponse), readApiJson(scanResponse), readApiJson(findingResponse),
       activityResponse?.ok ? readApiJson(activityResponse) : [],
     ]);
+    if (version !== workspaceVersion.current) return;
     setTargets(targetRows as RegisteredTarget[]);
     setRegistered((current) =>
       current ? (targetRows as RegisteredTarget[]).find((row) => row.id === current.id) ?? current : (targetRows as RegisteredTarget[])[0] ?? null,
@@ -896,6 +901,7 @@ export default function Home() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not save decision");
+      workspaceVersion.current++;
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
       void refreshActivity().catch(() => undefined);
       setNoticeError(false);
@@ -1002,6 +1008,7 @@ export default function Home() {
         }
         throw new Error(`HTTP ${response.status}: ${detail}`);
       }
+      workspaceVersion.current++;
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
       return true;
     } catch (error) {
@@ -1019,6 +1026,7 @@ export default function Home() {
       const response = await apiFetch(`${API}/findings/${item.id}/repository-context`, { method: "POST" });
       const data = await readApiJson(response);
       if (!response.ok) throw new Error(data.detail || "Could not load repository source evidence.");
+      workspaceVersion.current++;
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
     } catch (error) {
       setRepositoryEvidenceErrors((errors) => ({ ...errors, [item.id]: error instanceof Error ? error.message : "Could not load repository source evidence." }));
@@ -1044,16 +1052,18 @@ export default function Home() {
       });
       const data = await readApiJson(response);
       if (!response.ok) throw new Error(data.detail || "Could not update finding lifecycle.");
+      workspaceVersion.current++;
       setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
       await refreshActivity();
       setNoticeError(false);
       setNotice(payload.action === "fix_implemented" ? "Fix implementation recorded for assessor follow-up." : `Retest recorded as ${payload.passed ? "passed" : "failed"}.`);
     };
-    if (["Add task", "Snooze", "Mark as solved", "Retest", "Adjust severity"].includes(action) && value === undefined) {
-      setFindingActionDialog({ findingId: item.id, action, value: action === "Snooze" ? "7" : action === "Adjust severity" ? item.severity_override || displaySeverityLabel(item.scanner_severity) : action === "Retest" ? "passed" : "", notes: "" });
+    if (["Add task", "Snooze", "Record fix implemented", "Retest", "Adjust severity"].includes(action) && value === undefined) {
+      setFindingActionDialog({ findingId: item.id, action, value: action === "Snooze" ? "7" : action === "Adjust severity" ? item.severity_override || displaySeverityLabel(item.scanner_severity) : action === "Retest" ? "" : "", notes: "" });
       return;
     }
     try {
+      if (action === "Reopen for review") { await decideFinding(item, "needs_review"); return; }
       if (action === "View AutoFix") { setAutoFixView("autofix"); setAutoFixFindingId(item.id); if (!item.ai_review_sections?.fix && !DEMO_MODE) await reviewFindingSection(item, "fix"); return; }
       if (action === "View attack analysis") { setAutoFixView("analysis"); setAutoFixFindingId(item.id); if (!item.ai_review_sections?.explain && !DEMO_MODE) await reviewFindingSection(item, "explain"); return; }
       if (action === "Regenerate AutoFix" || action === "Review again") { setAutoFixView("autofix"); setAutoFixFindingId(item.id); await reviewFindingSection(item, "fix", true); return; }
@@ -1067,7 +1077,7 @@ export default function Home() {
         updateMetadata({ snoozed_until: new Date(Date.now() + Number(days) * 86400000).toISOString() });
         setNotice(`Finding snoozed for ${days} days on this browser.`); setNoticeError(false); return;
       }
-      if (action === "Ignore" || action === "Not an issue" || action === "Ignore / False positive") { await decideFinding(item, "rejected"); return; }
+      if (action === "Ignore" || action === "Not an issue" || action === "Mark false positive") { await decideFinding(item, "rejected"); return; }
       if (action === "Adjust severity") {
         const normalized = (value || "").trim().toLowerCase();
         const chosen = ({ critical: "Critical", high: "High", medium: "Medium", low: "Low", informational: "Informational", info: "Informational" } as Record<string, string>)[normalized];
@@ -1075,14 +1085,15 @@ export default function Home() {
         const response = await apiFetch(`${API}/findings/${item.id}/severity`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ severity: chosen }) });
         const data = await readApiJson(response);
         if (!response.ok) throw new Error(data.detail || "Could not adjust severity.");
-        setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
+        workspaceVersion.current++;
+      setFindings((rows) => rows.map((row) => row.id === item.id ? data as Finding : row));
         setNoticeError(false); setNotice(`Assessor severity set to ${chosen}; the original ZAP severity remains recorded.`); return;
       }
       if (action === "Copy link") {
         await navigator.clipboard.writeText(`${window.location.origin}/?finding=${encodeURIComponent(item.id)}`);
         setNotice("Direct finding link copied."); setNoticeError(false); return;
       }
-      if (action === "Mark as solved") {
+      if (action === "Record fix implemented") {
         if (item.verification !== "confirmed") throw new Error("Confirm the finding first, then record that its fix was implemented.");
         if (value !== "confirmed") throw new Error("Confirm that a human has implemented the fix before continuing.");
         await saveLifecycle({ action: "fix_implemented", notes: notes || "Human assessor confirmed fix implementation." }); return;
@@ -1096,19 +1107,26 @@ export default function Home() {
     } catch (error) {
       setNoticeError(true);
       setNotice(error instanceof Error ? error.message : "Could not complete this finding action.");
+      return false;
     }
   }
 
   function findingActionsMenu(item: Finding) {
-    return <details className="finding-actions-menu"><summary aria-label={`Actions for ${item.title}`} title="Actions"><IconMore size={18} /></summary><div className="finding-actions-popover" role="menu"><span>Actions</span>{["View AutoFix", "Review again", "Mark as solved", "Retest", "Ignore / False positive", "Adjust severity", "Copy link"].map((action) => <button type="button" role="menuitem" key={action} disabled={(action === "Mark as solved" && item.verification !== "confirmed") || (action === "Retest" && !item.fix_implemented_at)} onClick={(event) => { const menu = event.currentTarget.closest("details"); if (menu) menu.open = false; void runFindingAction(action, item); }}>{action}</button>)}</div></details>;
+    return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button type="button" className="finding-menu-trigger" aria-label={`Actions for ${item.title}`}><IconMore size={18}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="scan-actions-menu" align="end" sideOffset={8} collisionPadding={12}>
+      {["Record fix implemented", "Retest", "Mark false positive", "Reopen for review", "Adjust severity", "Copy link"].map(action => <DropdownMenu.Item key={action} disabled={(action === "Record fix implemented" && item.verification !== "confirmed") || (action === "Retest" && (!item.fix_implemented_at || item.verification !== "confirmed"))} onSelect={() => { void runFindingAction(action,item); }}>{action}</DropdownMenu.Item>)}
+    </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>;
   }
 
+  const [findingActionSaving, setFindingActionSaving] = useState(false);
   async function submitFindingActionDialog() {
-    if (!findingActionDialog) return;
+    if (!findingActionDialog || findingActionSaving) return;
     const item = findings.find((finding) => finding.id === findingActionDialog.findingId);
     if (!item) { setFindingActionDialog(null); return; }
-    await runFindingAction(findingActionDialog.action, item, findingActionDialog.value, findingActionDialog.notes);
-    setFindingActionDialog(null);
+    setFindingActionSaving(true);
+    try {
+      const saved = await runFindingAction(findingActionDialog.action, item, findingActionDialog.value, findingActionDialog.notes);
+      if (saved !== false) setFindingActionDialog(null);
+    } finally { setFindingActionSaving(false); }
   }
 
   async function prioritizeFindingsWithGroq() {
@@ -1308,7 +1326,7 @@ export default function Home() {
     const searchable = `${info?.name ?? ""} ${info?.url ?? ""} ${scan.source} ${scan.id} ${uploaderName(scan)} ${scan.status}`.toLowerCase();
     return searchable.includes(assessmentQuery);
   });
-  const overviewStats = summarizeFindings(matchingAssessments.flatMap((scan) => findingsFor(scan.id)));
+  const overviewStats = summarizeFindings(visibleScans.flatMap((scan) => findingsFor(scan.id)));
   const assessmentCounts = { All: matchingAssessments.length, Processing: 0, "Needs Review": 0, Completed: 0, Failed: 0 };
   for (const scan of matchingAssessments) assessmentCounts[assessments.get(scan.id)!.status]++;
   const filteredAssessments = matchingAssessments.filter((scan) =>
@@ -1603,9 +1621,17 @@ export default function Home() {
     setSection("Vulnerability Findings");
   }
 
+  function openReviewQueue(status: string) {
+    setFindingPathFilter(""); setIssueUploaderFilter("all");
+    setSelectedFindingId(""); setFindingScanFilter(""); setFindingSearch("");
+    setFindingSeverityFilter("Any risk level"); setFindingReviewFilter(status); setFindingPage(1);
+    setSection("Vulnerability Findings");
+  }
+
   function renderFindingCard(item: Finding) {
     return <FindingDetail
       finding={findingDetailModel(item)}
+      lifecycleActions={findingActionsMenu(item)}
       onDecide={async (decision: FindingDecision, note: string) => {
         const verification = decision === 'confirmed' ? 'confirmed' : decision === 'false_positive' ? 'rejected' : 'needs_review';
         const comment = decision === 'accepted_risk'
@@ -1667,9 +1693,11 @@ export default function Home() {
         {section === "Dashboard" && <>
           <div className="stat-grid dashboard-stats">
             <MetricCard label="TOTAL SCANS" value={assessmentCounts.All} description="Saved assessments" icon={<IconListDetails size={17}/>}/>
-            <MetricCard label="NEEDS REVIEW" value={overviewStats.needsReview} description="Awaiting your decision" icon={<IconAlertTriangle size={17}/>} className="stat-review" active={overviewStats.needsReview>0}/>
-            <MetricCard label="VERIFIED FIXES" value={overviewStats.solved} description="Confirmed by a passed retest" icon={<IconCircleCheck size={17}/>} className="stat-verified" active={overviewStats.solved>0}/>
-            <MetricCard label="CRITICAL & HIGH" value={overviewStats.criticalHigh} description="Recorded observations" icon={<IconRadar size={17}/>} className="stat-attention" active={overviewStats.criticalHigh>0}/>
+            <MetricCard onClick={() => openReviewQueue("needs_review")} label="NEEDS REVIEW" value={overviewStats.needsReview} description="Awaiting your decision" icon={<IconAlertTriangle size={17}/>} className="stat-review" active={overviewStats.needsReview>0}/>
+            <MetricCard onClick={() => openReviewQueue("confirmed")} label="CONFIRMED FINDINGS" value={overviewStats.confirmed} description="Verified by an assessor; fix may still be needed" icon={<IconCircleCheck size={17}/>} active={overviewStats.confirmed>0}/>
+
+            <MetricCard onClick={() => openReviewQueue("solved")} label="VERIFIED FIXES" value={overviewStats.solved} description="Implemented fix with a passed human retest" icon={<IconCircleCheck size={17}/>} active={overviewStats.solved>0}/>
+            <MetricCard label="CRITICAL & HIGH" value={overviewStats.criticalHigh} description="Scanner observations; may include unconfirmed findings" icon={<IconRadar size={17}/>} className="stat-attention" active={overviewStats.criticalHigh>0}/>
 
           </div>
           <div className="sectionrow assessment-toolbar"><div><h2>Recent assessments</h2></div><button className="textbutton" onClick={() => setSection("Assessments")}>See all <IconChevronRight size={15} /></button></div>
@@ -1800,14 +1828,14 @@ export default function Home() {
                   const fixMinutes = item.estimated_fix_minutes ?? item.ai_analysis?.result?.estimated_fix_minutes ?? null;
                   const fixTimeText = fixMinutes == null ? "—" : fixMinutes >= 60 ? `${Math.floor(fixMinutes / 60)} hr${fixMinutes % 60 ? ` ${fixMinutes % 60} min` : ""}` : `${fixMinutes} min`;
                   const targetName = item.repository_identity || item.repository_context?.repository_identity || (sourceScan ? targetFor(sourceScan)?.name : null) || "Target website";
-                  const findingStatus = isSolved(item) ? "Solved" : item.verification === "rejected" ? "False positive" : item.verification === "confirmed" ? "Confirmed" : "To review";
+                  const findingStatus = isSolved(item) ? "Verified fix" : item.verification === "rejected" ? "False positive" : item.verification === "confirmed" ? "Confirmed" : "To review";
                   return <tr key={item.id}>
 
                     <td className="finding-name-cell"><b title={item.title}>{item.title}</b><small className="finding-file" title={item.url}>{item.url}</small></td>
-                    <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td><td><ConfidenceLabel finding={item} scan={sourceScan}/><small>AI estimate</small></td>
+                    <td><span className={severityChipClass(displaySeverity)}>{displaySeverityText}</span></td><td><ConfidenceLabel finding={item} scan={sourceScan}/></td>
                     <td className="finding-location-cell"><span title={targetName}>{targetName}</span>{duplicates.length > 0 && <small className="finding-duplicate-badge">{duplicates.length} {duplicates.length === 1 ? "other" : "others"}</small>}</td>
                     <td><b>{item.scan_id.slice(0,8)}</b><small>{sourceScan?new Date(sourceScan.created_at).toLocaleDateString():""}</small></td>
-                    <td><span className={`decision ${findingStatus === "Solved" || findingStatus === "Confirmed" ? "confirmed" : findingStatus === "False positive" ? "rejected" : "needs_review"}`}>{findingStatus}</span>{item.verified_by_surname&&<small>{item.verified_by_surname}{item.verified_at?` · ${new Date(item.verified_at).toLocaleDateString()}`:""}</small>}</td>
+                    <td><span className={`decision ${findingStatus === "Verified fix" || findingStatus === "Confirmed" ? "confirmed" : findingStatus === "False positive" ? "rejected" : "needs_review"}`}>{findingStatus}</span>{item.verified_by_surname&&<small>{item.verified_by_surname}{item.verified_at?` · ${new Date(item.verified_at).toLocaleDateString()}`:""}</small>}</td>
                     <td><div className="finding-row-actions"><button type="button" className="secondary finding-open-action" onClick={() => setSelectedFindingId(item.id)}>Review</button>{findingActionsMenu(item)}</div></td>
                   </tr>;
                 })}</tbody>
@@ -1863,7 +1891,7 @@ export default function Home() {
       </form>
     </div>}
 
-    {findingActionDialog && <div className="modal-backdrop finding-action-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFindingActionDialog(null); }}><form className="modal finding-action-dialog" role="dialog" aria-modal="true" aria-labelledby="finding-action-title" onSubmit={(event) => { event.preventDefault(); void submitFindingActionDialog(); }}><div className="modalhead"><div><div className="eyebrow">FINDING ACTION</div><h2 id="finding-action-title">{findingActionDialog.action}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setFindingActionDialog(null)}><IconX /></button></div><p className="formintro">{findingActionDialog.action === "Mark as solved" ? "Confirm that a person implemented the fix. The finding will still need a retest." : findingActionDialog.action === "Retest" ? "Record a human retest result. This does not run a scan." : findingActionDialog.action === "Add task" ? "This task is saved in this browser for your signed-in account." : findingActionDialog.action === "Snooze" ? "Hide the reminder temporarily on this browser." : "Change the assessor severity only; the original ZAP rating remains saved."}</p>{findingActionDialog.action === "Add task" && <label>Task<textarea autoFocus rows={3} value={findingActionDialog.value} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.value })} placeholder="What needs to be done?" /></label>}{findingActionDialog.action === "Snooze" && <label>Snooze for<WorkbenchSelect value={findingActionDialog.value} onValueChange={(nextValue) => setFindingActionDialog({ ...findingActionDialog, value: nextValue })}><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option></WorkbenchSelect></label>}{findingActionDialog.action === "Adjust severity" && <label>Assessor severity<WorkbenchSelect aria-label="Assessor severity" value={findingActionDialog.value} onValueChange={(nextValue) => setFindingActionDialog({ ...findingActionDialog, value: nextValue })}>{["Critical", "High", "Medium", "Low", "Informational"].map((risk) => <option key={risk} value={risk}>{risk}</option>)}</WorkbenchSelect></label>}{findingActionDialog.action === "Mark as solved" && <label className="finding-action-attest"><input type="checkbox" checked={findingActionDialog.value === "confirmed"} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.checked ? "confirmed" : "" })} /> I verified that the fix has been implemented.</label>}{findingActionDialog.action === "Retest" && <><label>Retest result<WorkbenchSelect value={findingActionDialog.value} onValueChange={(nextValue) => setFindingActionDialog({ ...findingActionDialog, value: nextValue })}><option value="passed">Passed</option><option value="failed">Failed</option></WorkbenchSelect></label><label>Notes (optional)<textarea rows={2} value={findingActionDialog.notes} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, notes: event.target.value })} placeholder="What did you verify?" /></label></>}<div className="modalactions"><button type="button" className="secondary" onClick={() => setFindingActionDialog(null)}>Cancel</button><button type="submit" className="primary" disabled={findingActionDialog.action === "Mark as solved" && findingActionDialog.value !== "confirmed"}>{findingActionDialog.action === "Add task" && !findingActionDialog.value.trim() ? "Save task" : findingActionDialog.action === "Snooze" ? "Snooze finding" : findingActionDialog.action === "Retest" ? "Save retest" : findingActionDialog.action === "Mark as solved" ? "Confirm fix implemented" : findingActionDialog.action === "Adjust severity" ? "Save severity" : "Save"}</button></div></form></div>}
+    {findingActionDialog && <div className="modal-backdrop finding-action-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFindingActionDialog(null); }}><form className="modal finding-action-dialog" role="dialog" aria-modal="true" aria-labelledby="finding-action-title" onSubmit={(event) => { event.preventDefault(); void submitFindingActionDialog(); }}><div className="modalhead"><div><div className="eyebrow">FINDING ACTION</div><h2 id="finding-action-title">{findingActionDialog.action}</h2></div><button type="button" className="close" aria-label="Close" onClick={() => setFindingActionDialog(null)}><IconX /></button></div><p className="formintro">{findingActionDialog.action === "Record fix implemented" ? "Confirm that a person implemented the fix. The finding will still need a retest." : findingActionDialog.action === "Retest" ? "Record a human retest result. This does not run a scan." : findingActionDialog.action === "Add task" ? "This task is saved in this browser for your signed-in account." : findingActionDialog.action === "Snooze" ? "Hide the reminder temporarily on this browser." : "Change the assessor severity only; the original ZAP rating remains saved."}</p>{findingActionDialog.action === "Add task" && <label>Task<textarea autoFocus rows={3} value={findingActionDialog.value} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.value })} placeholder="What needs to be done?" /></label>}{findingActionDialog.action === "Snooze" && <label>Snooze for<WorkbenchSelect value={findingActionDialog.value} onValueChange={(nextValue) => setFindingActionDialog({ ...findingActionDialog, value: nextValue })}><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option></WorkbenchSelect></label>}{findingActionDialog.action === "Adjust severity" && <label>Assessor severity<WorkbenchSelect aria-label="Assessor severity" value={findingActionDialog.value} onValueChange={(nextValue) => setFindingActionDialog({ ...findingActionDialog, value: nextValue })}>{["Critical", "High", "Medium", "Low", "Informational"].map((risk) => <option key={risk} value={risk}>{risk}</option>)}</WorkbenchSelect></label>}{findingActionDialog.action === "Record fix implemented" && <label className="finding-action-attest"><input type="checkbox" checked={findingActionDialog.value === "confirmed"} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, value: event.target.checked ? "confirmed" : "" })} /> I verified that the fix has been implemented.</label>}{findingActionDialog.action === "Retest" && <><label>Retest result<WorkbenchSelect value={findingActionDialog.value} onValueChange={(nextValue) => setFindingActionDialog({ ...findingActionDialog, value: nextValue })}><option value="">Choose result</option><option value="passed">Passed</option><option value="failed">Failed</option></WorkbenchSelect></label><label>Notes (optional)<textarea rows={2} value={findingActionDialog.notes} onChange={(event) => setFindingActionDialog({ ...findingActionDialog, notes: event.target.value })} placeholder="What did you verify?" /></label></>}<div className="modalactions"><button type="button" className="secondary" onClick={() => setFindingActionDialog(null)}>Cancel</button><button type="submit" className="primary" disabled={findingActionSaving || (findingActionDialog.action === "Record fix implemented" && findingActionDialog.value !== "confirmed") || (findingActionDialog.action === "Retest" && !findingActionDialog.value)}>{findingActionDialog.action === "Add task" && !findingActionDialog.value.trim() ? "Save task" : findingActionDialog.action === "Snooze" ? "Snooze finding" : findingActionDialog.action === "Retest" ? "Save retest" : findingActionDialog.action === "Record fix implemented" ? "Confirm fix implemented" : findingActionDialog.action === "Adjust severity" ? "Save severity" : "Save"}</button></div></form></div>}
 
     {repositoryEvidenceFinding && <div className="modal-backdrop repository-evidence-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setRepositoryEvidenceModalId(""); }}>
       <section className="modal repository-evidence-dialog" role="dialog" aria-modal="true" aria-labelledby="repository-evidence-title">

@@ -3221,6 +3221,8 @@ def verify_finding(finding_id: str, decision: VerificationRequest, request: Requ
     if decision.verification == "confirmed" and not (finding.ai_analysis or finding.ai_review_sections or scan_has_ai_report(db, finding.scan_id)):
         raise HTTPException(status_code=409, detail="Run an AI review and check its evidence and fix guidance before confirming this finding.")
     actor = request_identity(request) if isinstance(request, Request) else {"email": "assessor@example.invalid", "surname": "Assessor"}
+    if decision.verification != "confirmed" and finding.verification == "confirmed":
+        finding.retest_status = "not_retested"
     finding.verification = decision.verification
     # Decisions do not change a previously saved severity adjustment.
     finding.assessor_comment = decision.comment
@@ -3259,6 +3261,8 @@ def verify_finding_api(finding_id: str, decision: ApiVerificationRequest, reques
         raise HTTPException(status_code=404, detail="Finding not found.")
     if decision.action == "Confirm" and not (finding.ai_analysis or finding.ai_review_sections or scan_has_ai_report(db, finding.scan_id)):
         raise HTTPException(status_code=409, detail="Run an AI review and check its evidence and fix guidance before confirming this finding.")
+    if decision.action != "Confirm" and finding.verification == "confirmed":
+        finding.retest_status = "not_retested"
     finding.verification = "confirmed" if decision.action == "Confirm" else "rejected"
     finding.status = "Confirmed" if decision.action == "Confirm" else "Rejected"
     finding.verified_at = datetime.now(timezone.utc)

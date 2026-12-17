@@ -67,7 +67,7 @@ export type Finding = {
 };
 
 const decisionLabels: Record<Decision | "solved", string> = {
-  solved: "Solved",
+  solved: "Verified fix",
   confirmed: "Confirmed",
   false_positive: "False positive",
   accepted_risk: "Accepted risk",
@@ -84,6 +84,7 @@ export function FindingDetail({
   sectionLoading = "",
   sectionError = "",
   onDecide,
+  lifecycleActions,
   onBack,
   onScanAnalysis,
   scanAi,
@@ -92,6 +93,7 @@ export function FindingDetail({
   onReviewSection: (section: "explain" | "check" | "fix", refresh: boolean) => Promise<boolean>;
   sectionLoading?: string;
   sectionError?: string;
+  lifecycleActions?: React.ReactNode;
   onDecide?: (decision: Decision, note: string) => Promise<boolean> | void;
   onBack?: () => void;
   onScanAnalysis?: () => void;
@@ -246,13 +248,14 @@ export function FindingDetail({
       </header>
       <div className="finding-review-workspace">
       {onDecide && <aside className="finding-detail-decision">
-        <h2>Your review decision</h2><p className="review-save-hint">Saving returns to the queue and updates its counts.</p>
+        <h2>Your review decision</h2><p className="review-save-hint">Confirm verifies the finding. A verified fix requires recorded implementation and a passed human retest.</p>
         <label htmlFor={`finding-note-${finding.id}`}>What did you check?</label>
         <textarea ref={noteRef} id={`finding-note-${finding.id}`} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Write a short note about what you verified." rows={3} />
         <div className="finding-detail-decision-actions">
           <button type="button" className="primary" disabled={saving} onClick={() => void saveDecision("confirmed")}><Check size={16} />{saving?"Saving…":"Confirm"}</button>
           <button type="button" className="secondary" disabled={saving} onClick={() => void saveDecision("false_positive")}>False positive</button>
         </div>
+        {lifecycleActions && <div className="finding-lifecycle-actions">Follow-up actions {lifecycleActions}</div>}
         {decisionError&&<p role="alert">{decisionError}</p>}
       </aside>}
       <div className="finding-review-evidence">
