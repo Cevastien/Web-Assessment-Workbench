@@ -419,9 +419,6 @@ button:disabled, [aria-disabled="true"] {{ background: var(--disabled-bg); color
 :root[data-theme] .result-actions > .secondary {{ min-height: 40px; height: 40px; margin: 0; }}
 :root[data-theme] .result-actions > .progress-review {{ margin-top: 0; }}
 
-/* Keep the approved sign-in heading size and breathing room above Google auth. */
-:root[data-theme] .signin-title {{ margin: 0 0 var(--space-8); color: var(--text); font: 500 clamp(38px, 8vw, 48px)/1.1 var(--font-sans); letter-spacing: -.02em; }}
-
 /* Sidebar sign-out feedback matches the shared button system. */
 :root[data-theme] .auth-logout {{ border: 1px solid transparent; background: transparent; color: var(--text-muted); cursor: pointer; transition: background-color .16s ease, border-color .16s ease, color .16s ease, transform .12s ease; }}
 :root[data-theme] .auth-logout:hover {{ border-color: var(--border); background: var(--surface-hover); color: var(--text); }}

@@ -26,6 +26,9 @@ import {
   ClipboardList as IconClipboardList,
   TriangleAlert as IconAlertTriangle,
   ArrowLeft as IconArrowLeft,
+  ArrowRight as IconArrowRight,
+  Eye as IconEye,
+  EyeOff as IconEyeOff,
   BrainCircuit as IconBrain,
   ChevronRight as IconChevronRight,
   CircleCheck as IconCircleCheck,
@@ -430,6 +433,7 @@ export default function Home() {
   const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [section, setSection] = useState("Dashboard");
   // Every destination starts at its heading, including drill-downs from long lists.
   const [health, setHealth] = useState<Health | null>(null);
@@ -1617,27 +1621,30 @@ export default function Home() {
       onBack={() => setSelectedFindingId("")}
     />;
   }
-  if (authLoading) return <main className="signin-page"><div className="signin-main" aria-live="polite"><Logo className="signin-logo" title="Pentest Workbench" /><h1 className="signin-title">Signing you in</h1><div className="signin-loader" /></div></main>;
+  if (authLoading) return <main className="signin-page"><div className="signin-main signin-loading" role="status"><Logo className="signin-logo" title="Pentest Workbench" /><h1 className="signin-title">Opening your workspace</h1><div className="signin-loader" aria-hidden="true" /></div></main>;
 
   if (!authenticated) return <main className="signin-page">
-    <form className="signin-main" onSubmit={async event => {
-      event.preventDefault(); setLoginBusy(true); setLoginError("");
+    <div className="signin-appearance"><ThemeToggle /></div>
+    <form className="signin-main" aria-labelledby="signin-title" aria-busy={loginBusy} onSubmit={async event => {
+      event.preventDefault(); if (loginBusy) return; setLoginBusy(true); setLoginError("");
       try {
         const response = await fetch(`${API}/auth/local/login`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: loginUsername, password: loginPassword }) });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || "Sign-in failed.");
-        setLoginPassword(""); setUserSurname(result.surname); setUserEmail(result.email); setAuthenticated(true);
+        setLoginPassword(""); setShowLoginPassword(false); setUserSurname(result.surname); setUserEmail(result.email); setAuthenticated(true);
       } catch (error) { setLoginError(error instanceof Error ? error.message : "Could not reach the local sign-in service."); }
       finally { setLoginBusy(false); }
     }}>
-      <Logo className="signin-logo" title="Pentest Workbench" />
-      <h1 className="signin-title">Admin sign in</h1>
+      <div className="signin-brand"><Logo className="signin-logo" title="Pentest Workbench" /><div><b>PENTEST WORKBENCH</b><span>WEB SECURITY ASSESSMENT</span></div></div>
+      <div className="signin-heading"><span className="signin-eyebrow"><IconLock size={13} aria-hidden="true" /> Administrator access</span><h1 id="signin-title" className="signin-title">Welcome back.</h1><p>Sign in to your assessment workspace.</p></div>
       {!authConfigured && <p className="signin-error" role="alert">Configure the local administrator username and password hash on the backend.</p>}
-      {loginError && <p className="signin-error" role="alert">{loginError}</p>}
-      <label className="signin-field">Username<input name="username" autoComplete="username" required value={loginUsername} onChange={event => setLoginUsername(event.target.value)} /></label>
-      <label className="signin-field">Password<input name="password" type="password" autoComplete="current-password" required value={loginPassword} onChange={event => setLoginPassword(event.target.value)} /></label>
-      <button className="signin-btn" disabled={!authConfigured || loginBusy} type="submit">{loginBusy ? "Signing in…" : "Sign in"}</button>
-      <p className="signin-note">Local administrator access. No GitHub account is required.</p>
+      {loginError && <p id="signin-error" className="signin-error" role="alert">{loginError}</p>}
+      <div className="signin-fields">
+        <label className="signin-field" htmlFor="signin-username">Username<input id="signin-username" name="username" placeholder="Enter your username" autoComplete="username" autoCapitalize="none" spellCheck={false} required disabled={loginBusy} aria-describedby={loginError ? "signin-error" : undefined} value={loginUsername} onChange={event => setLoginUsername(event.target.value)} /></label>
+        <div className="signin-field"><label htmlFor="signin-password">Password</label><div className="signin-password"><input id="signin-password" name="password" placeholder="Enter your password" type={showLoginPassword ? "text" : "password"} autoComplete="current-password" required disabled={loginBusy} aria-describedby={loginError ? "signin-error" : undefined} value={loginPassword} onChange={event => setLoginPassword(event.target.value)} /><button type="button" className="signin-reveal" aria-label={showLoginPassword ? "Hide password" : "Show password"} aria-pressed={showLoginPassword} disabled={loginBusy} onClick={() => setShowLoginPassword(value => !value)}>{showLoginPassword ? <IconEyeOff size={18} /> : <IconEye size={18} />}</button></div></div>
+      </div>
+      <button className="signin-btn" disabled={!authConfigured || loginBusy} type="submit">{loginBusy ? <><span className="signin-loader" aria-hidden="true" /> Signing in…</> : <>Sign in <IconArrowRight size={17} aria-hidden="true" /></>}</button>
+      <p className="signin-note">For authorized assessors and administrators.</p>
     </form>
   </main>;
 

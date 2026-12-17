@@ -89,10 +89,6 @@ body { font-variant-numeric: tabular-nums; }
 :root[data-theme] .row-overflow summary { list-style: none; display: grid; place-items: center; width: 30px; height: 32px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
 .row-overflow summary::-webkit-details-marker { display: none; }
 :root[data-theme] .row-overflow[open] > button { position: absolute; right: 0; top: 36px; z-index: 4; min-width: 140px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--err); box-shadow: var(--shadow); font-size: 12px; text-align: left; }
-:root[data-theme] .signin-page { background: var(--bg); }
-:root[data-theme] .signin-main { background: var(--surface); color: var(--text); padding: 36px; border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow); }
-:root[data-theme] .signin-main .signin-logo { color: var(--text); }
-:root[data-theme] .signin-main .signin-btn { background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); border-radius: var(--radius-control); }
 @media(hover:hover) {
   :root[data-theme] .sidebar .nav:hover { background: #1e1e1e; color: #f9f9f9; }
   :root[data-theme] .sidebar :is(.appearance-switch,.auth-logout,.github-link):hover { background: #222222; color: #f9f9f9; }
